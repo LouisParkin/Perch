@@ -1,0 +1,64 @@
+package perch
+
+import (
+	"context"
+	"time"
+)
+
+type StageRunner interface {
+	Start(context.Context, StageRequest) (Turn, error)
+	Continue(context.Context, StageRequest, string, string) (Turn, error)
+}
+
+type Terminal interface {
+	Show(string) error
+	Answer(context.Context) (string, error)
+}
+
+type Clock interface {
+	Now() time.Time
+}
+
+type WallClock struct{}
+
+func (WallClock) Now() time.Time { return time.Now() }
+
+type StageRequest struct {
+	Directory       string
+	ConfigDirectory string
+	SkillsDirectory string
+	Slot            string
+	Cloud           Cloud
+	Prompt          string
+}
+
+type Cloud struct {
+	Backend   string
+	Model     string
+	APIKeyEnv string
+	Profile   string
+	Region    string
+}
+
+type Usage struct {
+	Input         int64 `json:"input_tokens"`
+	Output        int64 `json:"output_tokens"`
+	CacheCreation int64 `json:"cache_creation_input_tokens"`
+	CacheRead     int64 `json:"cache_read_input_tokens"`
+}
+
+type Turn struct {
+	Text       string
+	Done       bool
+	SessionID  string
+	Usage      Usage
+	Transcript []byte
+}
+
+type Options struct {
+	Directory  string
+	ConfigFile string
+	Runner     StageRunner
+	Terminal   Terminal
+	Clock      Clock
+}

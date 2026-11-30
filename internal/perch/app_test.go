@@ -1,0 +1,336 @@
+package perch_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LouisParkin/Perch/internal/perch"
+)
+
+func TestFeatureGrillCheckpointsConfirmedDesignWithoutChangingCheckout(t *testing.T) {
+	project, config := newProject(t, "true")
+	write(t, filepath.Join(project, "personal.txt"), "uncommitted work\n")
+	before := git(t, project, "rev-parse", "HEAD")
+	runner := &replayRunner{t: t}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve"}}
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal,
+		Clock: fixedClock{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, project, "rev-parse", "HEAD"); got != before {
+		t.Fatal("changed the developer's HEAD")
+	}
+	if got := read(t, filepath.Join(project, "personal.txt")); got != "uncommitted work\n" {
+		t.Fatalf("changed personal work: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(project, "GLOSSARY.md")); !os.IsNotExist(err) {
+		t.Fatal("design leaked into developer checkout")
+	}
+	worktree := filepath.Join(project, ".perch/worktrees/add-rate-limiting")
+	if got := read(t, filepath.Join(worktree, "GLOSSARY.md")); !strings.Contains(got, "Rate limit") {
+		t.Fatalf("missing design changes: %q", got)
+	}
+	history := git(t, project, "log", "-2", "--format=%B", "perch/add-rate-limiting")
+	for _, trailer := range []string{"Perch-Checkpoint: start", "Perch-Checkpoint: grill"} {
+		if !strings.Contains(history, trailer) {
+			t.Fatalf("missing %s in %s", trailer, history)
+		}
+	}
+	if got := git(t, worktree, "status", "--porcelain"); got != "" {
+		t.Fatalf("worktree is not committed: %s", got)
+	}
+	if len(runner.requests) != 2 || runner.requests[0].Cloud.Model != "claude-opus-5-5" ||
+		runner.requests[0].Slot != "frontier" || runner.session != "fixture-session" {
+		t.Fatalf("unexpected routing or continuation: %+v", runner)
+	}
+	if !strings.Contains(terminal.output.String(), "grill: frontier, 2 calls, 30 input tokens, 7 output tokens") {
+		t.Fatalf("missing token report: %s", terminal.output.String())
+	}
+	if !strings.Contains(terminal.output.String(), "uncommitted") {
+		t.Fatal("missing dirty-checkout warning")
+	}
+	transcript := read(t, filepath.Join(project, ".perch/runs/add-rate-limiting/grill-001.jsonl"))
+	if !strings.Contains(transcript, `"session_id":"fixture-session"`) {
+		t.Fatal("transcript was not saved")
+	}
+}
+
+func TestFeatureRedactsTranscriptsAnswersAndRunnerErrors(t *testing.T) {
+	project, config := newProject(t, "true")
+	secret := "sk-ant-test-private-value"
+	runner := &failingRunner{secret: secret}
+	terminal := &scriptedTerminal{answers: []string{"api_key=other-private-value"}}
+	err := perch.Execute(context.Background(), []string{"feature", "redaction"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "runner failed") {
+		t.Fatalf("expected runner failure: %v", err)
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(terminal.output.String(), secret) {
+		t.Fatal("credential leaked to terminal")
+	}
+	dir := filepath.Join(project, ".perch/runs/redaction")
+	for _, name := range []string{"grill-001.jsonl", "grill-002.jsonl", "state.json"} {
+		data := read(t, filepath.Join(dir, name))
+		for _, value := range []string{secret, "other-private-value", "AKIAIOSFODNN7EXAMPLE"} {
+			if strings.Contains(data, value) {
+				t.Fatalf("%s leaked a credential", name)
+			}
+		}
+	}
+	if strings.Contains(git(t, project, "log", "--format=%B", "perch/redaction"), "Perch-Checkpoint: grill") {
+		t.Fatal("failed turn got a grill Checkpoint")
+	}
+}
+
+type failingRunner struct{ secret string }
+
+func (r *failingRunner) Start(context.Context, perch.StageRequest) (perch.Turn, error) {
+	return perch.Turn{Text: "Question " + r.secret, Done: true, SessionID: "redaction",
+		Transcript: []byte(`{"text":"` + r.secret + `","api_key":"other-private-value","aws":"AKIAIOSFODNN7EXAMPLE"}`)}, nil
+}
+
+func (r *failingRunner) Continue(context.Context, perch.StageRequest, string, string) (perch.Turn, error) {
+	return perch.Turn{Transcript: []byte(r.secret)}, fmt.Errorf("runner failed: %s", r.secret)
+}
+
+func TestPreflightRunsCommittedTestsWithoutUncommittedFiles(t *testing.T) {
+	project, config := newProject(t, "test -f passes")
+	write(t, filepath.Join(project, "passes"), "only in developer checkout")
+	terminal := &scriptedTerminal{}
+	runner := &replayRunner{t: t}
+	err := perch.Execute(context.Background(), []string{"feature", "must not start"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "tests failed on base commit") {
+		t.Fatalf("expected base-commit preflight failure: %v", err)
+	}
+	if len(runner.requests) != 0 {
+		t.Fatal("model called despite failed preflight")
+	}
+	if got := git(t, project, "branch", "--list", "perch/*"); got != "" {
+		t.Fatalf("Run branch created before preflight passed: %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".perch/runs")); !os.IsNotExist(err) {
+		t.Fatal("Run was started despite failing tests")
+	}
+}
+
+func TestFeatureAcceptsEditorAnswersThroughTerminal(t *testing.T) {
+	project, config := newProject(t, "true")
+	editor := filepath.Join(t.TempDir(), "editor")
+	write(t, editor, "#!/bin/sh\nprintf 'Use a per-client limit.' > \"$1\"\n")
+	if err := os.Chmod(editor, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	terminal := perch.NewConsole(strings.NewReader("/edit\n/approve\n"), &output, editor)
+	err := perch.Execute(context.Background(), []string{"feature", "editor answers"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
+		Terminal: terminal, Clock: fixedClock{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(git(t, project, "log", "-1", "--format=%B", "perch/editor-answers"), "Perch-Checkpoint: grill") {
+		t.Fatal("editor answer did not reach confirmed grill")
+	}
+}
+
+func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
+	for _, kind := range []string{"not ignored", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			project, config := newProject(t, "true")
+			if kind == "not ignored" {
+				write(t, filepath.Join(project, ".gitignore"), "")
+				git(t, project, "add", ".gitignore")
+				git(t, project, "commit", "-qm", "Remove ignore")
+			} else if err := os.Symlink(t.TempDir(), filepath.Join(project, ".perch")); err != nil {
+				t.Fatal(err)
+			}
+			runner := &replayRunner{t: t}
+			err := perch.Execute(context.Background(), []string{"feature", "unsafe storage"}, perch.Options{
+				Directory: project, ConfigFile: config, Runner: runner,
+				Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{},
+			})
+			if err == nil || len(runner.requests) != 0 {
+				t.Fatalf("unsafe storage should stop before calling the model: %v", err)
+			}
+		})
+	}
+}
+
+func TestFeatureRemovesPrivateClaudeSessionFilesOnFailure(t *testing.T) {
+	project, config := newProject(t, "true")
+	runner := &privateSessionRunner{t: t}
+	err := perch.Execute(context.Background(), []string{"feature", "private session"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner,
+		Terminal: &scriptedTerminal{}, Clock: fixedClock{},
+	})
+	if err == nil {
+		t.Fatal("expected interrupted runner error")
+	}
+	if _, err := os.Stat(filepath.Join(project, ".perch/runs/private-session/claude")); !os.IsNotExist(err) {
+		t.Fatal("raw Claude session files were retained")
+	}
+}
+
+func TestFeatureRejectsAmbiguousMachineConfiguration(t *testing.T) {
+	for _, tt := range []struct{ name, replace, with, want string }{
+		{"unknown credential field", "backend = \"anthropic\"", "backend = \"anthropic\"\napi_key = \"not-a-reference\"", "machine config"},
+		{"model alias", "claude-opus-5-5", "opus", "exact model"},
+		{"invalid credential reference", "PERCH_TEST_API_KEY", "not-an-env-name", "environment variable name"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			project, config := newProject(t, "true")
+			write(t, config, strings.ReplaceAll(read(t, config), tt.replace, tt.with))
+			err := perch.Execute(context.Background(), []string{"feature", "config"}, perch.Options{
+				Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
+				Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{},
+			})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("want %q, got %v", tt.want, err)
+			}
+		})
+	}
+}
+
+type privateSessionRunner struct {
+	replayRunner
+	t *testing.T
+}
+
+func (r *privateSessionRunner) Start(_ context.Context, req perch.StageRequest) (perch.Turn, error) {
+	write(r.t, filepath.Join(req.ConfigDirectory, "projects/raw.jsonl"), `{"api_key":"private-session-key"}`)
+	return perch.Turn{}, fmt.Errorf("interrupted runner")
+}
+
+type replayRunner struct {
+	t        *testing.T
+	requests []perch.StageRequest
+	session  string
+}
+
+func (r *replayRunner) Start(_ context.Context, req perch.StageRequest) (perch.Turn, error) {
+	return r.replay(req, 1)
+}
+
+func (r *replayRunner) Continue(_ context.Context, req perch.StageRequest, session, answer string) (perch.Turn, error) {
+	r.session = session
+	if answer != "Use a per-client limit." {
+		r.t.Fatalf("lost terminal answer: %q", answer)
+	}
+	return r.replay(req, 2)
+}
+
+func (r *replayRunner) replay(req perch.StageRequest, n int) (perch.Turn, error) {
+	r.requests = append(r.requests, req)
+	path := fmt.Sprintf("../../testdata/fixtures/grill/turn-%d.jsonl", n)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var result struct {
+		Result    string      `json:"result"`
+		SessionID string      `json:"session_id"`
+		Usage     perch.Usage `json:"usage"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		r.t.Fatal(err)
+	}
+	if n == 2 {
+		patch, err := filepath.Abs("../../testdata/fixtures/grill/design.patch")
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		git(r.t, req.Directory, "apply", patch)
+	}
+	return perch.Turn{
+		Text: result.Result, SessionID: result.SessionID, Done: true,
+		Usage: result.Usage, Transcript: data,
+	}, nil
+}
+
+type scriptedTerminal struct {
+	answers []string
+	output  strings.Builder
+}
+
+func (s *scriptedTerminal) Show(text string) error {
+	s.output.WriteString(text)
+	return nil
+}
+
+func (s *scriptedTerminal) Answer(context.Context) (string, error) {
+	if len(s.answers) == 0 {
+		return "", fmt.Errorf("no scripted answers left")
+	}
+	answer := s.answers[0]
+	s.answers = s.answers[1:]
+	return answer, nil
+}
+
+type fixedClock struct{}
+
+func (fixedClock) Now() time.Time { return time.Unix(100, 0) }
+
+func newProject(t *testing.T, testCommand string) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git(t, project, "init", "-q")
+	git(t, project, "config", "user.name", "Perch Test")
+	git(t, project, "config", "user.email", "perch@example.invalid")
+	write(t, filepath.Join(project, ".gitignore"), ".perch/\n")
+	write(t, filepath.Join(project, ".perch.toml"), fmt.Sprintf("[commands]\ntest = %q\n", testCommand))
+	write(t, filepath.Join(project, "README.md"), "A sample Project.\n")
+	git(t, project, "add", ".")
+	git(t, project, "commit", "-qm", "Initial Project")
+	config := filepath.Join(root, "config.toml")
+	write(t, config, "[cloud]\nbackend = \"anthropic\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+	t.Setenv("PERCH_TEST_API_KEY", "sk-ant-test-private-value")
+	return project, config
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %s: %v", args, out, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
