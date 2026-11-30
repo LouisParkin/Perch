@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
+	"time"
 )
 
 type Console struct {
@@ -77,9 +79,10 @@ func (c *Console) edit(ctx context.Context) (string, error) {
 	if err := file.Close(); err != nil {
 		return "", err
 	}
-	// The editor is user configuration; the temporary path is a positional
-	// argument, never interpolated as shell source.
-	cmd := processCommand(ctx, "sh", "-c", c.editor+` "$1"`, "perch-editor", file.Name())
+	// Keep the editor in the terminal's foreground group. exec replaces the
+	// shell so cancellation targets the editor; the path stays a separate argument.
+	cmd := exec.CommandContext(ctx, "sh", "-c", "exec "+c.editor+` "$1"`, "perch-editor", file.Name())
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.input, c.output, c.output
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("$EDITOR failed: %w", err)

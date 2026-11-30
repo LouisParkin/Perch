@@ -14,12 +14,14 @@ import (
 )
 
 func TestClaudeRunnerIsolatesEnvironmentAndContinuesRecordedTurn(t *testing.T) {
-	for _, backend := range []string{"anthropic", "bedrock"} {
-		t.Run(backend, func(t *testing.T) {
+	for _, auth := range []string{"api-key", "bedrock"} {
+		t.Run(auth, func(t *testing.T) {
 			runner, req := newClaudeProcess(t)
-			req.Cloud = perch.Cloud{Backend: backend, Model: "exact-model-id", APIKeyEnv: "PERCH_CONTRACT_KEY",
+			req.Cloud = perch.CloudSlotConfig{Auth: auth, Model: "exact-model-id", APIKeyEnv: "PERCH_CONTRACT_KEY",
 				Profile: "perch-test-profile", Region: "eu-west-1"}
 			for _, name := range []string{"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_USE_VERTEX",
+				"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
 				"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE"} {
 				t.Setenv(name, "must-not-inherit")
 			}
@@ -47,7 +49,7 @@ func TestClaudeRunnerIsolatesEnvironmentAndContinuesRecordedTurn(t *testing.T) {
 			if env["CLAUDE_CONFIG_DIR"] != req.ConfigDirectory {
 				t.Fatal("missing isolated config directory")
 			}
-			if backend == "anthropic" {
+			if auth == "api-key" {
 				if env["ANTHROPIC_API_KEY"] != "sk-ant-contract-private-value" || env["CLAUDE_CODE_USE_BEDROCK"] != "" {
 					t.Fatalf("wrong API-key environment")
 				}
@@ -146,7 +148,7 @@ func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			runner, req := newClaudeProcess(t)
-			req.Cloud = perch.Cloud{Backend: "bedrock", Profile: "test", Region: "eu-west-1", Model: "exact"}
+			req.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Profile: "test", Region: "eu-west-1", Model: "exact"}
 			var events []map[string]any
 			for _, line := range strings.Split(strings.TrimSpace(read(t, filepath.Join(req.Directory, "response.jsonl"))), "\n") {
 				var event map[string]any
@@ -173,6 +175,19 @@ func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 	}
 }
 
+func TestClaudeRunnerBoundsChildStderr(t *testing.T) {
+	runner, request := newClaudeProcess(t)
+	request.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Profile: "test", Region: "eu-west-1", Model: "exact"}
+	write(t, filepath.Join(request.Directory, "stderr.txt"), strings.Repeat("x", 256*1024))
+	turn, err := runner.Start(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turn.Transcript) > 128*1024 {
+		t.Fatal("child stderr bypassed its 64 KiB capture limit")
+	}
+}
+
 func TestClaudeProcess(t *testing.T) {
 	index := slices.Index(os.Args, "--")
 	if index < 0 {
@@ -190,6 +205,11 @@ func TestClaudeProcess(t *testing.T) {
 	}
 	data, err := os.ReadFile("response.jsonl")
 	if err != nil {
+		os.Exit(2)
+	}
+	if stderr, err := os.ReadFile("stderr.txt"); err == nil {
+		os.Stderr.Write(stderr)
+	} else if !os.IsNotExist(err) {
 		os.Exit(2)
 	}
 	os.Stdout.Write(data)

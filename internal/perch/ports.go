@@ -28,12 +28,12 @@ type StageRequest struct {
 	ConfigDirectory string
 	SkillsDirectory string
 	Slot            string
-	Cloud           Cloud
+	Cloud           CloudSlotConfig
 	Prompt          string
 }
 
-type Cloud struct {
-	Backend   string
+type CloudSlotConfig struct {
+	Auth      string
 	Model     string
 	APIKeyEnv string
 	Profile   string

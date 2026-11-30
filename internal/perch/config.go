@@ -22,7 +22,7 @@ type commands struct {
 
 type machineConfig struct {
 	Cloud struct {
-		Backend   string `toml:"backend"`
+		Auth      string `toml:"auth"`
 		APIKeyEnv string `toml:"api_key_env"`
 		Profile   string `toml:"profile"`
 		Region    string `toml:"region"`
@@ -33,7 +33,6 @@ type machineConfig struct {
 	Skills struct {
 		Directory string `toml:"directory"`
 	} `toml:"skills"`
-	Commands commands `toml:"commands"`
 }
 
 func loadConfig(path string) (machineConfig, error) {
@@ -61,15 +60,15 @@ func loadConfig(path string) (machineConfig, error) {
 		}
 		model := strings.TrimSpace(settings.Model)
 		valid := anthropicModel.MatchString(model)
-		if config.Cloud.Backend == "bedrock" {
+		if config.Cloud.Auth == "bedrock" {
 			valid = bedrockModel.MatchString(model) || bedrockProfile.MatchString(model)
 		}
 		if !valid || model != settings.Model {
 			return config, fmt.Errorf("slots.%s.model must be an exact model ID or inference-profile ARN, not an alias", slot)
 		}
 	}
-	switch config.Cloud.Backend {
-	case "anthropic":
+	switch config.Cloud.Auth {
+	case "api-key":
 		if config.Cloud.APIKeyEnv == "" {
 			config.Cloud.APIKeyEnv = "ANTHROPIC_API_KEY"
 		}
@@ -80,11 +79,14 @@ func loadConfig(path string) (machineConfig, error) {
 			return config, fmt.Errorf("credential environment variable %s is empty", config.Cloud.APIKeyEnv)
 		}
 	case "bedrock":
-		if config.Cloud.Profile == "" || config.Cloud.Region == "" {
-			return config, fmt.Errorf("Bedrock requires cloud.profile and cloud.region")
+		if config.Cloud.Profile == "" && config.Cloud.Region == "" {
+			return config, fmt.Errorf("Bedrock requires cloud.profile or cloud.region")
+		}
+		if config.Cloud.Profile == "" {
+			config.Cloud.Profile = "default"
 		}
 	default:
-		return config, fmt.Errorf("cloud.backend must be anthropic or bedrock")
+		return config, fmt.Errorf("cloud.auth must be api-key or bedrock")
 	}
 	if !filepath.IsAbs(config.Skills.Directory) {
 		return config, fmt.Errorf("skills.directory must be the absolute path to the pinned Skills checkout")
@@ -92,9 +94,9 @@ func loadConfig(path string) (machineConfig, error) {
 	return config, nil
 }
 
-func (c machineConfig) frontier() Cloud {
-	return Cloud{
-		Backend: c.Cloud.Backend, Model: c.Slots["frontier"].Model,
+func (c machineConfig) frontier() CloudSlotConfig {
+	return CloudSlotConfig{
+		Auth: c.Cloud.Auth, Model: c.Slots["frontier"].Model,
 		APIKeyEnv: c.Cloud.APIKeyEnv, Profile: c.Cloud.Profile, Region: c.Cloud.Region,
 	}
 }

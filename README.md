@@ -29,7 +29,7 @@ Create `~/.config/perch/config.toml` (or `$XDG_CONFIG_HOME/perch/config.toml`):
 directory = "/absolute/path/to/pinned/skills"
 
 [cloud]
-backend = "anthropic"
+auth = "api-key"
 api_key_env = "ANTHROPIC_API_KEY"
 
 [slots.frontier]
@@ -41,7 +41,7 @@ For Bedrock, replace `[cloud]` with:
 
 ```toml
 [cloud]
-backend = "bedrock"
+auth = "bedrock"
 profile = "your-aws-profile"
 region = "eu-west-1"
 ```
@@ -50,6 +50,9 @@ Set `slots.frontier.model` to the exact model ID or inference-profile ARN availa
 to that profile. `workhorse` and `fast` slots may also be configured but are not used
 by grill. Ambient AWS credentials, endpoint overrides, and parent Claude settings
 are deliberately not inherited.
+With a named profile, `region` may be omitted to use its configured region.
+With only `region`, Perch explicitly selects the AWS `default` profile, never the
+parent shell's profile. API keys and AWS credential values remain outside Perch config.
 
 In your **Project**, commit `.perch/` to `.gitignore` and a `.perch.toml`:
 
@@ -58,9 +61,9 @@ In your **Project**, commit `.perch/` to `.gitignore` and a `.perch.toml`:
 test = "go test ./..."
 ```
 
-Alternatively, put `[commands].test` in machine config. The committed Project
-command overrides it. Only the configuration fields shown here are supported
-in this skeleton; machine config rejects unknown fields.
+Test commands belong to the committed Project config, not machine config.
+Only the configuration fields shown here are supported in this skeleton;
+machine config rejects unknown fields.
 
 From the Project, run the built binary:
 
@@ -99,9 +102,28 @@ gofmt -l cmd internal
 ```
 
 Entry-point tests use real temporary Git repositories and scripted Terminal,
-Clock and Stage runner adapters. The replay runner applies a synthetic design
-patch alongside turn transcripts. Real-runner contract tests launch a local
-process replaying the recorded Bedrock spike; tests make no Cloud calls.
+Clock and Stage runner adapters. `TestFeatureReplaysRecordedLiveGrill` replays
+the recorded Bedrock turns and incremental worktree patches in
+`testdata/fixtures/grill-live/`. Smaller synthetic fixtures cover edge cases.
+Real-runner contract tests launch a local process replaying the recorded Bedrock
+spike. Ordinary tests make no Cloud calls.
+
+The grill-only live acceptance check uses a disposable clone of
+`LouisParkin/perch-demo-api`, the real Stage runner and Console (including an editor
+answer), and scripted developer input. It verifies committed glossary/ADR edits.
+It does not push to the demo repository. Run it explicitly with a valid AWS profile:
+
+```sh
+PERCH_LIVE=1 \
+PERCH_LIVE_SKILLS=/absolute/path/to/pinned/skills \
+PERCH_LIVE_MODEL=eu.anthropic.claude-opus-5-5 \
+PERCH_LIVE_CAPTURE=/absolute/path/to/a-new-recording-directory \
+go test ./internal/perch -run '^TestLiveFeatureGrill$' -count=1 -v
+```
+
+This makes paid Cloud calls and has a four-minute timeout. The capture directory
+must not exist. Captures retain redacted `system/init` and `result` events plus
+incremental design patches; upstream Skill text and tool bodies are omitted.
 
 ## Planned full Workflow
 

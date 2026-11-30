@@ -202,7 +202,7 @@ func validateInit(data []byte) error {
 		return fmt.Errorf("invalid Claude system/init: %w", err)
 	}
 	if init.Version != testedClaudeVersion {
-		return fmt.Errorf("unsupported Claude Code version %q; tested version is %s (rerun the runner contract/spike before updating)", init.Version, testedClaudeVersion)
+		return fmt.Errorf("unsupported Claude Code version %q; this Perch release supports %s", init.Version, testedClaudeVersion)
 	}
 	if init.PermissionMode != "dontAsk" {
 		return fmt.Errorf("Claude must use dontAsk permission mode, got %q", init.PermissionMode)
@@ -241,20 +241,27 @@ func cloudEnvironment(request StageRequest) ([]string, error) {
 	}
 	env = append(env, "CLAUDE_CONFIG_DIR="+request.ConfigDirectory,
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
-	switch request.Cloud.Backend {
-	case "anthropic":
+	switch request.Cloud.Auth {
+	case "api-key":
 		value := os.Getenv(request.Cloud.APIKeyEnv)
 		if value == "" {
 			return nil, fmt.Errorf("credential environment variable %s is empty", request.Cloud.APIKeyEnv)
 		}
 		env = append(env, "ANTHROPIC_API_KEY="+value)
 	case "bedrock":
-		if request.Cloud.Profile == "" || request.Cloud.Region == "" {
-			return nil, fmt.Errorf("Bedrock requires a profile and region")
+		if request.Cloud.Profile == "" && request.Cloud.Region == "" {
+			return nil, fmt.Errorf("Bedrock requires a profile or region")
 		}
-		env = append(env, "CLAUDE_CODE_USE_BEDROCK=1", "AWS_PROFILE="+request.Cloud.Profile, "AWS_REGION="+request.Cloud.Region)
+		profile := request.Cloud.Profile
+		if profile == "" {
+			profile = "default"
+		}
+		env = append(env, "CLAUDE_CODE_USE_BEDROCK=1", "AWS_PROFILE="+profile, "AWS_SDK_LOAD_CONFIG=1")
+		if request.Cloud.Region != "" {
+			env = append(env, "AWS_REGION="+request.Cloud.Region)
+		}
 	default:
-		return nil, fmt.Errorf("unsupported Cloud backend %q", request.Cloud.Backend)
+		return nil, fmt.Errorf("unsupported Cloud authentication method %q", request.Cloud.Auth)
 	}
 	for _, name := range []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
 		"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"} {
@@ -264,14 +271,17 @@ func cloudEnvironment(request StageRequest) ([]string, error) {
 }
 
 type limitedBuffer struct {
-	bytes.Buffer
-	limit int
+	buffer bytes.Buffer
+	limit  int
 }
+
+func (b *limitedBuffer) Len() int       { return b.buffer.Len() }
+func (b *limitedBuffer) String() string { return b.buffer.String() }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	size := len(p)
 	if remaining := b.limit - b.Len(); remaining > 0 {
-		b.Buffer.Write(p[:min(remaining, size)])
+		b.buffer.Write(p[:min(remaining, size)])
 	}
 	return size, nil
 }

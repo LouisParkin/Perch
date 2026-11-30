@@ -1,0 +1,39 @@
+diff --git a/GLOSSARY.md b/GLOSSARY.md
+index 4992044..32ac30b 100644
+--- a/GLOSSARY.md
++++ b/GLOSSARY.md
+@@ -19,3 +19,13 @@ _Avoid_: destination, long URL
+ **Visit**:
+ One time someone follows a **Link**'s **Code** and is redirected to its **Target**. Automated checks that only inspect the redirect are not Visits.
+ _Avoid_: click, hit
++
++## Rate limiting
++
++**Client**:
++The network address a request comes directly from, as seen by the service itself. Addresses claimed in forwarding headers do not identify a Client.
++_Avoid_: user, caller, consumer, visitor
++
++**Rate limit**:
++The most attempts to follow a **Link** that one **Client** may make in a fixed window of time that starts at its first attempt. Attempts over the limit are refused and are not **Visits**.
++_Avoid_: throttle, quota
+diff --git a/docs/adr/0002-per-client-fixed-window-rate-limit.md b/docs/adr/0002-per-client-fixed-window-rate-limit.md
+new file mode 100644
+index 0000000..44790f3
+--- /dev/null
++++ b/docs/adr/0002-per-client-fixed-window-rate-limit.md
+@@ -0,0 +1,15 @@
++# Rate limit Visits per Client with a fixed window
++
++Following a Link (`GET /{code}`) is limited to 60 requests per minute for each Client. A Client is the direct remote IP, and forwarding headers are not trusted. Each Client's window starts at its first request. The limit is kept in memory in the single process (ADR 0001). Creating Links, reading Link details and `/health` are not limited.
++
++## Considered Options
++
++- **Global limit vs per-Client limit.** A single global budget is simpler, but one noisy Client could use it up and lock every other Client out of every Link. Per-Client limits keep the harm with the offender, at the cost of one counter per Client. The known downside is that people sharing an IP, such as behind a NAT or corporate proxy, also share a budget.
++- **Fixed window vs token bucket or sliding window.** A fixed window needs only a count and a start time per Client, and it's easy to explain and test. Because each window starts at the Client's first request rather than on wall-clock minute boundaries, Clients don't all reset at the same moment. The trade-off we accept: a Client can make up to 60 requests at the end of one window and 60 more at the start of the next, so about 120 in a short span. A token bucket or sliding window would smooth this, but would add state and complexity this demo service doesn't need.
++- **Trusting `X-Forwarded-For`.** Rejected. Without a known trusted proxy, any Client could fake the header and get unlimited budgets.
++
++## Consequences
++
++- At most 10000 Clients are tracked. Entries whose window has ended expire. When the table is full, expired entries are removed first. If none have expired, a new Client is refused with 429 rather than evicting a Client whose window is still live, because that would hand the evicted Client a fresh budget.
++- A refused request gets a JSON 429 error with `Retry-After`, isn't redirected, and isn't counted as a Visit.
++- Counters are lost on restart and aren't shared across instances. Running more than one instance would need a new decision.

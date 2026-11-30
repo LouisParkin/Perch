@@ -8,9 +8,11 @@ import (
 	"strings"
 )
 
-var keyPattern = regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?key|secret|token|password|authorization)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Bearer|Basic)\s+)?([^"'\s,}\\]+)`)
+const credentialNames = `(?:api[_-]?key|(?:aws[_-]?)?(?:access[_-]?key[_-]?id|secret[_-]?access[_-]?key|session[_-]?token)|access[_-]?key|access[_-]?token|secret|token|password|(?:proxy[-_])?authorization|x[-_]api[-_]key|x[-_]amz[-_]security[-_]token)`
+
+var keyPattern = regexp.MustCompile(`(?i)\b(` + credentialNames + `)\b(?:\\?["'])?\s*[:=]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?:Bearer|Basic)\s+)?[^"'\s,}\\]+)`)
 var tokenPattern = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16})\b`)
-var sensitiveField = regexp.MustCompile(`(?i)^(?:api[_-]?key|(?:aws[_-]?)?(?:access[_-]?key[_-]?id|secret[_-]?access[_-]?key|session[_-]?token)|access[_-]?token|secret|token|password|authorization)$`)
+var sensitiveField = regexp.MustCompile(`(?i)^` + credentialNames + `$`)
 
 type redaction struct{ secrets []string }
 
@@ -57,7 +59,12 @@ func (r redaction) scrub(text string) string {
 	text = tokenPattern.ReplaceAllString(text, "[REDACTED]")
 	return keyPattern.ReplaceAllStringFunc(text, func(match string) string {
 		indices := keyPattern.FindStringSubmatchIndex(match)
-		return match[:indices[4]] + "[REDACTED]"
+		value := match[indices[4]:indices[5]]
+		replacement := "[REDACTED]"
+		if value[0] == '"' || value[0] == '\'' {
+			replacement = string(value[0]) + replacement + string(value[0])
+		}
+		return match[:indices[4]] + replacement
 	})
 }
 

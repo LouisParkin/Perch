@@ -2,6 +2,7 @@ package perch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -17,7 +18,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		}
 	}()
 	if len(args) != 2 || args[0] != "feature" || strings.TrimSpace(args[1]) == "" {
-		return fmt.Errorf("usage: perch feature \"<description>\" (only grill is implemented)")
+		return fmt.Errorf("usage: perch feature \"<description>\"")
 	}
 	if options.Runner == nil || options.Terminal == nil || options.Clock == nil {
 		return fmt.Errorf("Stage runner, Terminal and Clock are required")
@@ -53,7 +54,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		return err
 	}
 	if existing != "" {
-		return fmt.Errorf("branch perch/%s already exists; this walking skeleton does not adopt or resume existing Runs", slug)
+		return fmt.Errorf("branch perch/%s already exists; choose a different feature description (resume is not available yet)", slug)
 	}
 	dirty, err := gitCommand(ctx, project, "status", "--porcelain")
 	if err != nil {
@@ -64,7 +65,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	if err := preflight(ctx, project, base, config.Commands); err != nil {
+	if err := preflight(ctx, project, base); err != nil {
 		return err
 	}
 	runDir := filepath.Join(project, ".perch", "runs", slug)
@@ -72,16 +73,20 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		return err
 	}
 	if err := os.Mkdir(runDir, 0700); err != nil {
-		return fmt.Errorf("create Run (existing Runs cannot be resumed by this walking skeleton): %w", err)
+		return fmt.Errorf("create Run (choose a different feature description for an existing Run): %w", err)
 	}
 	worktree := filepath.Join(project, ".perch", "worktrees", slug)
 	if _, err := gitCommand(ctx, project, "worktree", "add", "-b", "perch/"+slug, worktree, base); err != nil {
 		return err
 	}
-	if err := checkpoint(ctx, worktree, "start"); err != nil {
+	description, err := json.Marshal(redact(args[1]))
+	if err != nil {
 		return err
 	}
-	state := runState{Description: args[1], BaseCommit: base}
+	if err := checkpoint(ctx, worktree, "start", "Perch-Description: "+string(description)); err != nil {
+		return err
+	}
+	state := runState{}
 	stateFile := filepath.Join(runDir, "state.json")
 	if err := saveState(stateFile, state, redact); err != nil {
 		return err
@@ -119,12 +124,20 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		if !turn.Done || turn.SessionID == "" {
 			return fmt.Errorf("grill: incomplete turn or missing session ID")
 		}
+		state.Dialogue = append(state.Dialogue, exchange{Question: turn.Text})
+		if err := saveState(stateFile, state, redact); err != nil {
+			return err
+		}
 		if err := options.Terminal.Show(redact(turn.Text) + "\n\nAnswer inline, /edit for $EDITOR, /approve to confirm our shared understanding, or /quit.\n"); err != nil {
 			return err
 		}
 		answer, err := options.Terminal.Answer(ctx)
 		if err != nil {
 			return fmt.Errorf("grill input: %w", err)
+		}
+		state.Dialogue[len(state.Dialogue)-1].Answer = answer
+		if err := saveState(stateFile, state, redact); err != nil {
+			return err
 		}
 		switch strings.TrimSpace(answer) {
 		case "/approve":
@@ -139,10 +152,6 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return fmt.Errorf("grill stopped without approval; work is kept at %s", worktree)
 		case "":
 			return fmt.Errorf("grill answer must not be empty")
-		}
-		state.Answers = append(state.Answers, answer)
-		if err := saveState(stateFile, state, redact); err != nil {
-			return err
 		}
 		turn, turnErr = options.Runner.Continue(ctx, request, turn.SessionID, answer)
 	}

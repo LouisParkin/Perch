@@ -50,7 +50,7 @@ func TestFeatureGrillCheckpointsConfirmedDesignWithoutChangingCheckout(t *testin
 	if got := git(t, worktree, "status", "--porcelain"); got != "" {
 		t.Fatalf("worktree is not committed: %s", got)
 	}
-	if len(runner.requests) != 2 || runner.requests[0].Cloud.Model != "claude-opus-5-5" ||
+	if len(runner.requests) != 2 || runner.requests[0].Cloud.Model != "claude-opus-5-5" || runner.requests[0].Cloud.Auth != "api-key" ||
 		runner.requests[0].Slot != "frontier" || runner.session != "fixture-session" {
 		t.Fatalf("unexpected routing or continuation: %+v", runner)
 	}
@@ -63,6 +63,19 @@ func TestFeatureGrillCheckpointsConfirmedDesignWithoutChangingCheckout(t *testin
 	transcript := read(t, filepath.Join(project, ".perch/runs/add-rate-limiting/grill-001.jsonl"))
 	if !strings.Contains(transcript, `"session_id":"fixture-session"`) {
 		t.Fatal("transcript was not saved")
+	}
+	var state struct {
+		Dialogue []struct{ Question, Answer string }
+	}
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(project, ".perch/runs/add-rate-limiting/state.json"))), &state); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Dialogue) != 2 || state.Dialogue[0].Question != "Should the rate limit be global or per client?" ||
+		state.Dialogue[0].Answer != "Use a per-client limit." || state.Dialogue[1].Answer != "/approve" {
+		t.Fatalf("incomplete Q&A log: %+v", state)
+	}
+	if !strings.Contains(history, `Perch-Description: "Add rate limiting"`) {
+		t.Fatal("Run identity is not recoverable from git")
 	}
 }
 
@@ -98,12 +111,13 @@ func TestFeatureRedactsTranscriptsAnswersAndRunnerErrors(t *testing.T) {
 	}
 }
 
-type failingRunner struct{ secret string }
+type failingRunner struct{ secret, extra string }
 
 func (r *failingRunner) Start(context.Context, perch.StageRequest) (perch.Turn, error) {
 	transcript, _ := json.Marshal(map[string]string{
 		"text": r.secret, "api_key": "other-private-value", "aws": "AKIAIOSFODNN7EXAMPLE",
 		"embedded": `{"api_key":"nested-private-value"}`, "header": "Authorization: Bearer bearer-private-value",
+		"extra": r.extra,
 	})
 	return perch.Turn{Text: "Question " + r.secret, Done: true, SessionID: "redaction",
 		Transcript: transcript}, nil
@@ -111,6 +125,42 @@ func (r *failingRunner) Start(context.Context, perch.StageRequest) (perch.Turn, 
 
 func (r *failingRunner) Continue(context.Context, perch.StageRequest, string, string) (perch.Turn, error) {
 	return perch.Turn{Transcript: []byte(r.secret)}, fmt.Errorf("runner failed: %s", r.secret)
+}
+
+func TestFeatureRedactsCredentialAssignmentsAndHeaders(t *testing.T) {
+	for _, tt := range []struct {
+		name, text string
+		secrets    []string
+	}{
+		{"AWS assignments", "aws_secret_access_key=profile-private-value AWS_SESSION_TOKEN=profile-session-value",
+			[]string{"profile-private-value", "profile-session-value"}},
+		{"quoted password", `password="correct horse battery staple" token='a long \'quoted\' token'`,
+			[]string{"correct", "horse", "battery", "staple", "long", "quoted"}},
+		{"JSON headers", `{"headers":{"x-api-key":"service-private-value","X-Amz-Security-Token":"header-session-value"}}`,
+			[]string{"service-private-value", "header-session-value"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			project, config := newProject(t, "true")
+			err := perch.Execute(context.Background(), []string{"feature", "credential redaction"}, perch.Options{
+				Directory: project, ConfigFile: config, Runner: &failingRunner{secret: "synthetic-failure", extra: tt.text},
+				Terminal: &scriptedTerminal{answers: []string{tt.text}}, Clock: fixedClock{},
+			})
+			if err == nil {
+				t.Fatal("expected synthetic failure after the answer")
+			}
+			for _, file := range []string{"state.json", "grill-001.jsonl"} {
+				text := read(t, filepath.Join(project, ".perch/runs/credential-redaction", file))
+				for _, secret := range tt.secrets {
+					if strings.Contains(text, secret) {
+						t.Fatalf("%s retained a credential fragment", file)
+					}
+				}
+				if !json.Valid([]byte(text)) {
+					t.Fatalf("%s is not valid JSON", file)
+				}
+			}
+		})
+	}
 }
 
 func TestPreflightRunsCommittedTestsWithoutUncommittedFiles(t *testing.T) {
@@ -196,7 +246,7 @@ func TestFeatureRemovesPrivateClaudeSessionFilesOnFailure(t *testing.T) {
 
 func TestFeatureRejectsAmbiguousMachineConfiguration(t *testing.T) {
 	for _, tt := range []struct{ name, replace, with, want string }{
-		{"unknown credential field", "backend = \"anthropic\"", "backend = \"anthropic\"\napi_key = \"not-a-reference\"", "machine config"},
+		{"unknown credential field", "auth = \"api-key\"", "auth = \"api-key\"\napi_key = \"not-a-reference\"", "machine config"},
 		{"model alias", "claude-opus-5-5", "opus", "exact model"},
 		{"best alias", "claude-opus-5-5", "best", "exact model"},
 		{"fable alias", "claude-opus-5-5", "fable", "exact model"},
@@ -213,6 +263,43 @@ func TestFeatureRejectsAmbiguousMachineConfiguration(t *testing.T) {
 			})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("want %q, got %v", tt.want, err)
+			}
+		})
+	}
+}
+
+func TestFeatureKeepsTestCommandsInProjectConfig(t *testing.T) {
+	project, config := newProject(t, "true")
+	write(t, config, read(t, config)+"\n[commands]\ntest = \"true\"\n")
+	err := perch.Execute(context.Background(), []string{"feature", "project commands"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
+		Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "machine config") {
+		t.Fatalf("machine-level test command should be rejected: %v", err)
+	}
+}
+
+func TestFeatureBedrockAcceptsProfileOrRegion(t *testing.T) {
+	for _, tt := range []struct{ name, config, profile, region string }{
+		{"profile", `profile = "named-profile"`, "named-profile", ""},
+		{"region", `region = "eu-west-1"`, "default", "eu-west-1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			project, config := newProject(t, "true")
+			write(t, config, "[cloud]\nauth = \"bedrock\"\n"+tt.config+
+				"\n[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+			runner := &replayRunner{t: t}
+			err := perch.Execute(context.Background(), []string{"feature", "bedrock credentials"}, perch.Options{
+				Directory: project, ConfigFile: config, Runner: runner,
+				Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runner.requests[0].Cloud.Profile != tt.profile || runner.requests[0].Cloud.Region != tt.region ||
+				runner.requests[0].Cloud.Auth != "bedrock" {
+				t.Fatalf("incorrect credential source: %+v", runner.requests[0].Cloud)
 			}
 		})
 	}
@@ -353,7 +440,7 @@ func newProject(t *testing.T, testCommand string) (string, string) {
 	git(t, project, "add", ".")
 	git(t, project, "commit", "-qm", "Initial Project")
 	config := filepath.Join(root, "config.toml")
-	write(t, config, "[cloud]\nbackend = \"anthropic\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 	t.Setenv("PERCH_TEST_API_KEY", "sk-ant-test-private-value")
 	return project, config
 }

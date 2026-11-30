@@ -16,11 +16,14 @@ import (
 var slugSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
 type runState struct {
-	Description string   `json:"description"`
-	BaseCommit  string   `json:"base_commit"`
-	Answers     []string `json:"answers"`
-	Usage       Usage    `json:"usage"`
-	Calls       int      `json:"calls"`
+	Dialogue []exchange `json:"dialogue"`
+	Usage    Usage      `json:"usage"`
+	Calls    int        `json:"calls"`
+}
+
+type exchange struct {
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
 }
 
 func gitCommand(ctx context.Context, dir string, args ...string) (string, error) {
@@ -38,7 +41,7 @@ func gitCommand(ctx context.Context, dir string, args ...string) (string, error)
 	return strings.TrimSpace(string(output)), nil
 }
 
-func preflight(ctx context.Context, project, base string, fallback commands) (err error) {
+func preflight(ctx context.Context, project, base string) (err error) {
 	dir, err := os.MkdirTemp("", "perch-preflight-")
 	if err != nil {
 		return err
@@ -68,11 +71,8 @@ func preflight(ctx context.Context, project, base string, fallback commands) (er
 		return err
 	}
 	test := config.Commands.Test
-	if test == "" {
-		test = fallback.Test
-	}
 	if strings.TrimSpace(test) == "" {
-		return fmt.Errorf("configure commands.test in committed .perch.toml or machine config")
+		return fmt.Errorf("configure commands.test in the committed .perch.toml")
 	}
 	cmd := processCommand(ctx, "sh", "-c", test)
 	cmd.Dir = dir
@@ -83,12 +83,15 @@ func preflight(ctx context.Context, project, base string, fallback commands) (er
 	return nil
 }
 
-func checkpoint(ctx context.Context, worktree, stage string) error {
+func checkpoint(ctx context.Context, worktree, stage string, trailers ...string) error {
 	if _, err := gitCommand(ctx, worktree, "add", "--all"); err != nil {
 		return err
 	}
-	_, err := gitCommand(ctx, worktree, "commit", "--allow-empty", "-m",
-		"Perch: "+stage+"\n\nPerch-Checkpoint: "+stage)
+	message := "Perch: " + stage + "\n\nPerch-Checkpoint: " + stage
+	if len(trailers) > 0 {
+		message += "\n" + strings.Join(trailers, "\n")
+	}
+	_, err := gitCommand(ctx, worktree, "commit", "--allow-empty", "-m", message)
 	return err
 }
 
