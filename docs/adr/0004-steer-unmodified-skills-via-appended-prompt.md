@@ -4,5 +4,6 @@ Upstream Skills are written for a human at the keyboard: `tdd` stops to confirm 
 
 ## Consequences
 
-- Steering is advisory, not enforced; a Skill that ignores it (more likely on Local models) is caught by Stage checks such as tests and expected output files, then escalated.
+- Every steering prompt names Skills by their full plugin-namespaced name (headless `--bare` runs don't advertise the Skill list), tells the model to read the Project's AGENTS.md or CLAUDE.md first (`--bare` doesn't load them), and forbids sub-agents.
+- Steering is advisory, not enforced. Perch verifies each Stage's outcome itself and never trusts the model's report: grill ends on developer confirmation; spec must produce the Spec file with a test-seams section; plan must produce at least one Ticket, each rated; implement and fix must leave the Project's tests passing when Perch runs them, with a Checkpoint commit; review must produce findings covering both axes; deliver must yield a PR URL. A failed check counts against the Attempt and can escalate.
 - An upstream wording change can silently weaken a steering prompt, so fork syncs re-run Perch's Stage tests before the pin is bumped.

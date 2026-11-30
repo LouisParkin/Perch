@@ -35,8 +35,16 @@ _Avoid_: issue, story, subtask
 One execution of a **Workflow** for one feature on a **Project**, resumable until it completes.
 _Avoid_: session, execution, job
 
+**Checkpoint**:
+A commit on a **Run**'s branch marking a **Stage** or **Ticket** complete. A **Run** resumes from its latest Checkpoint.
+_Avoid_: savepoint, snapshot, milestone
+
+**Attempt**:
+One execution of a **Ticket** at one routing level. Failed Attempts count towards **Escalation**.
+_Avoid_: try, retry
+
 **Escalation**:
-Moving a call or **Ticket** from a **Local model** to a **Cloud slot**, or to a higher **Cloud slot**, after its output fails a check. Choosing a **Cloud slot** up front because no **Local model** is available is routing, not Escalation.
+Moving a call or **Ticket** from a **Local model** to a **Cloud slot**, or to a higher **Cloud slot**, after its output fails a check. An **Attempt** stopped by the spending cap is not a failure and does not escalate. Choosing a **Cloud slot** up front because no **Local model** is available is routing, not Escalation.
 _Avoid_: fallback, retry, upgrade
 
 ## Models
@@ -46,7 +54,7 @@ A model answered on hardware the developer controls: their own machine or one on
 _Avoid_: offline model, small model
 
 **Local endpoint**:
-The address **Perch** sends **Local model** calls to.
+The address **Perch** sends **Local model** calls to: either managed, started and stopped by **Perch** on the developer's machine, or external, one the developer points **Perch** at and runs themselves.
 _Avoid_: server, backend, colibri URL
 
 **Tier**:
