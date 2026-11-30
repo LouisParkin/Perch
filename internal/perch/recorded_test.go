@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,8 +53,12 @@ func TestFeatureReplaysRecordedLiveGrill(t *testing.T) {
 	if !strings.Contains(read(t, filepath.Join(worktree, "GLOSSARY.md")), "**Rate limit**") {
 		t.Fatal("recorded glossary edits missing")
 	}
-	if !strings.Contains(read(t, filepath.Join(worktree, "docs/adr/0002-per-client-fixed-window-rate-limit.md")), "fixed") {
+	if !strings.Contains(read(t, filepath.Join(worktree, "docs/adr/0002-per-client-fixed-window-rate-limit.md")),
+		"Following a Link (`GET /{code}`) is limited to 60 requests per minute for each Client.") {
 		t.Fatal("recorded ADR missing")
+	}
+	if !slices.Equal(runner.answers, recording.Answers[:recording.Turns-1]) {
+		t.Fatal("recorded answer did not reach the Stage runner")
 	}
 	if runner.calls != recording.Turns || !strings.Contains(terminal.output.String(), "Checkpoint: perch/add-per-client-rate-limiting (grill)") {
 		t.Fatal("recorded Run did not complete")
@@ -68,16 +73,18 @@ type recordedRunner struct {
 	fixture string
 	calls   int
 	session string
+	answers []string
 }
 
 func (r *recordedRunner) Start(_ context.Context, request perch.StageRequest) (perch.Turn, error) {
 	return r.replay(request)
 }
 
-func (r *recordedRunner) Continue(_ context.Context, request perch.StageRequest, session, _ string) (perch.Turn, error) {
+func (r *recordedRunner) Continue(_ context.Context, request perch.StageRequest, session, answer string) (perch.Turn, error) {
 	if session != r.session {
 		return perch.Turn{}, fmt.Errorf("recorded session was not continued")
 	}
+	r.answers = append(r.answers, answer)
 	return r.replay(request)
 }
 

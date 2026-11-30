@@ -16,7 +16,7 @@ import (
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
-// This is the grill-only acceptance check, not the full Workflow check in #25.
+// This paid acceptance check stops at the confirmed grill Checkpoint.
 func TestLiveFeatureGrill(t *testing.T) {
 	if os.Getenv("PERCH_LIVE") != "1" {
 		t.Skip("set PERCH_LIVE=1 to make paid Bedrock calls")
@@ -77,6 +77,9 @@ func TestLiveFeatureGrill(t *testing.T) {
 	t.Log(output.String())
 	if got := git(t, project, "rev-parse", "HEAD"); got != base {
 		t.Fatal("live Run changed the developer checkout")
+	}
+	if got := git(t, project, "status", "--porcelain"); got != "" {
+		t.Fatal("live Run changed files in the developer checkout")
 	}
 	worktree := filepath.Join(project, ".perch/worktrees/add-per-client-rate-limiting")
 	changed := git(t, worktree, "diff", "--name-only", base, "HEAD")

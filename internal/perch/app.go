@@ -36,7 +36,8 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
-	slug := strings.Trim(slugSeparators.ReplaceAllString(strings.ToLower(args[1]), "-"), "-")
+	redactedDescription := redact(args[1])
+	slug := strings.Trim(slugSeparators.ReplaceAllString(strings.ToLower(redactedDescription), "-"), "-")
 	if slug == "" || len(slug) > 80 {
 		return fmt.Errorf("feature description must yield a slug of 1-80 ASCII letters, digits or hyphens")
 	}
@@ -79,7 +80,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if _, err := gitCommand(ctx, project, "worktree", "add", "-b", "perch/"+slug, worktree, base); err != nil {
 		return err
 	}
-	description, err := json.Marshal(redact(args[1]))
+	description, err := json.Marshal(redactedDescription)
 	if err != nil {
 		return err
 	}
@@ -98,7 +99,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	}
 	defer func() {
 		// Claude's native session files are needed between turns but are not
-		// redacted. Only Perch's redacted transcript and Q&A ledger survive.
+		// redacted. Only Perch's redacted transcript and Q&A log survive.
 		if cleanup := os.RemoveAll(request.ConfigDirectory); cleanup != nil {
 			err = errors.Join(err, fmt.Errorf("remove private Claude session files: %w", cleanup))
 		}

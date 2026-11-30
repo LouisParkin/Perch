@@ -106,6 +106,9 @@ func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 		mutate func([]map[string]any) []map[string]any
 		want   string
 	}{
+		{"valid stream", func(events []map[string]any) []map[string]any {
+			return events
+		}, ""},
 		{"unsupported version", func(events []map[string]any) []map[string]any {
 			events[0]["claude_code_version"] = "99.0.0"
 			return events
@@ -145,31 +148,41 @@ func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 			return events
 		}, "turn failed"},
 	}
-	for _, tt := range cases {
-		t.Run(tt.name, func(t *testing.T) {
-			runner, req := newClaudeProcess(t)
-			req.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Profile: "test", Region: "eu-west-1", Model: "exact"}
-			var events []map[string]any
-			for _, line := range strings.Split(strings.TrimSpace(read(t, filepath.Join(req.Directory, "response.jsonl"))), "\n") {
-				var event map[string]any
-				if err := json.Unmarshal([]byte(line), &event); err != nil {
-					t.Fatal(err)
-				}
-				events = append(events, event)
-			}
-			var data strings.Builder
-			for _, event := range tt.mutate(events) {
-				line, err := json.Marshal(event)
-				if err != nil {
-					t.Fatal(err)
-				}
-				data.Write(line)
-				data.WriteByte('\n')
-			}
-			write(t, filepath.Join(req.Directory, "response.jsonl"), data.String())
-			_, err := runner.Start(context.Background(), req)
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("want %q, got %v", tt.want, err)
+	for _, fixture := range []string{
+		"spike-01/bedrock-isolated.jsonl", "grill-live/turn-1.jsonl", "grill-live/turn-2.jsonl",
+	} {
+		t.Run(fixture, func(t *testing.T) {
+			for _, tt := range cases {
+				t.Run(tt.name, func(t *testing.T) {
+					runner, req := newClaudeProcess(t)
+					req.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Profile: "test", Region: "eu-west-1", Model: "exact"}
+					var events []map[string]any
+					for _, line := range strings.Split(strings.TrimSpace(read(t, filepath.Join("../../testdata/fixtures", fixture))), "\n") {
+						var event map[string]any
+						if err := json.Unmarshal([]byte(line), &event); err != nil {
+							t.Fatal(err)
+						}
+						events = append(events, event)
+					}
+					var data strings.Builder
+					for _, event := range tt.mutate(events) {
+						line, err := json.Marshal(event)
+						if err != nil {
+							t.Fatal(err)
+						}
+						data.Write(line)
+						data.WriteByte('\n')
+					}
+					write(t, filepath.Join(req.Directory, "response.jsonl"), data.String())
+					turn, err := runner.Start(context.Background(), req)
+					if tt.want == "" {
+						if err != nil || !turn.Done {
+							t.Fatalf("valid recording was rejected: %v", err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), tt.want) {
+						t.Fatalf("want %q, got %v", tt.want, err)
+					}
+				})
 			}
 		})
 	}
@@ -183,8 +196,18 @@ func TestClaudeRunnerBoundsChildStderr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(turn.Transcript) > 128*1024 {
-		t.Fatal("child stderr bypassed its 64 KiB capture limit")
+	var captured string
+	for _, line := range strings.Split(strings.TrimSpace(string(turn.Transcript)), "\n") {
+		var event struct{ Type, Text string }
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == "perch_stderr" {
+			captured += event.Text
+		}
+	}
+	if captured != strings.Repeat("x", 64*1024) {
+		t.Fatalf("captured %d bytes of child stderr, want exactly 64 KiB", len(captured))
 	}
 }
 

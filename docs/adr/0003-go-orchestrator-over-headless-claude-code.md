@@ -16,3 +16,6 @@ Perch is a single Go binary. Each agentic Stage runs as one `claude -p --plugin-
 - Interactive Stages are a Perch-owned terminal loop over `stream-json` and `--resume`; the developer never sees Claude Code's UI.
 - Anthropic does not support pointing Claude Code at non-Claude models; it works in practice but is our risk to carry.
 - The Stage runner is an interface so an OpenAI Provider can add a `codex exec` runner later.
+- The tested Claude Code range currently contains only `2.1.332`. The runner rejects other versions until the process contract and live acceptance check establish compatibility; a nearby version number is not evidence of compatibility.
+- `StageRequest.Slot` records the orchestration routing choice; the resolved Cloud configuration tells the runner how to execute it. The runner owns construction of the child environment, so environment isolation is checked through the real subprocess contract, not by exposing credentials to the application-level fake.
+- `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` is set for Cloud as well as Local runs to suppress unrelated background traffic. It does not disable the model calls needed by the Stage.

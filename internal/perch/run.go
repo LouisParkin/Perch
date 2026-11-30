@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -27,7 +27,7 @@ type exchange struct {
 }
 
 func gitCommand(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := processCommand(ctx, "git", args...)
 	cmd.Dir = dir
 	for _, value := range os.Environ() {
 		if !strings.HasPrefix(value, "GIT_") {
@@ -47,17 +47,25 @@ func preflight(ctx context.Context, project, base string) (err error) {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	if _, err = gitCommand(ctx, project, "worktree", "add", "--detach", dir, base); err != nil {
-		return err
-	}
 	defer func() {
-		_, cleanup := gitCommand(context.Background(), project, "worktree", "remove", "--force", dir)
+		worktrees, cleanup := gitCommand(context.Background(), project, "worktree", "list", "--porcelain", "-z")
+		if cleanup == nil && slices.Contains(strings.Split(worktrees, "\x00"), "worktree "+dir) {
+			_, cleanup = gitCommand(context.Background(), project, "worktree", "remove", "--force", dir)
+		}
 		if cleanup != nil {
 			err = fmt.Errorf("preflight cleanup: %v (test result: %v)", cleanup, err)
 		}
 	}()
-	if _, err := gitCommand(ctx, dir, "check-ignore", "--quiet", ".perch/runs/probe"); err != nil {
-		return fmt.Errorf("the base commit must ignore .perch/ before starting a Run")
+	if _, err = gitCommand(ctx, project, "worktree", "add", "--detach", dir, base); err != nil {
+		return err
+	}
+	for _, checkout := range []struct{ directory, name string }{
+		{dir, "base commit"},
+		{project, "developer checkout"},
+	} {
+		if _, err := gitCommand(ctx, checkout.directory, "check-ignore", "--quiet", ".perch/"); err != nil {
+			return fmt.Errorf("the %s must ignore .perch/ before starting a Run: %w", checkout.name, err)
+		}
 	}
 	var config struct {
 		Commands commands `toml:"commands"`

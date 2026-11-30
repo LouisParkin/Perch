@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,13 +132,18 @@ func TestFeatureRedactsCredentialAssignmentsAndHeaders(t *testing.T) {
 	for _, tt := range []struct {
 		name, text string
 		secrets    []string
+		redacted   string
 	}{
 		{"AWS assignments", "aws_secret_access_key=profile-private-value AWS_SESSION_TOKEN=profile-session-value",
-			[]string{"profile-private-value", "profile-session-value"}},
+			[]string{"profile-private-value", "profile-session-value"}, ""},
 		{"quoted password", `password="correct horse battery staple" token='a long \'quoted\' token'`,
-			[]string{"correct", "horse", "battery", "staple", "long", "quoted"}},
+			[]string{"correct", "horse", "battery", "staple", "long", "quoted"}, ""},
 		{"JSON headers", `{"headers":{"x-api-key":"service-private-value","X-Amz-Security-Token":"header-session-value"}}`,
-			[]string{"service-private-value", "header-session-value"}},
+			[]string{"service-private-value", "header-session-value"}, ""},
+		{"escaped JSON in source", `payload := "{\"password\":\"escaped-private-value\",\"token\":\"long \\\"quoted\\\" value\"}"`,
+			[]string{"escaped-private-value", "long", "quoted", "value"}, `payload := "{\"password\":\"[REDACTED]\",\"token\":\"[REDACTED]\"}"`},
+		{"escaped assignments", `password=\"escaped-private-value\" token=\'long \\\'quoted\\\' value\' secret=\"C:\\\\private\\\\\"`,
+			[]string{"escaped-private-value", "long", "quoted", "value", "private"}, `password=\"[REDACTED]\" token=\'[REDACTED]\' secret=\"[REDACTED]\"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")
@@ -158,6 +164,61 @@ func TestFeatureRedactsCredentialAssignmentsAndHeaders(t *testing.T) {
 				if !json.Valid([]byte(text)) {
 					t.Fatalf("%s is not valid JSON", file)
 				}
+				if tt.redacted != "" {
+					var saved struct {
+						Extra    string
+						Dialogue []struct{ Answer string }
+					}
+					if err := json.Unmarshal([]byte(text), &saved); err != nil {
+						t.Fatal(err)
+					}
+					got := saved.Extra
+					if file == "state.json" {
+						got = saved.Dialogue[0].Answer
+					}
+					if got != tt.redacted {
+						t.Fatalf("%s did not preserve the escaped delimiters", file)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestFeatureRedactsDescriptionBeforeNamingRun(t *testing.T) {
+	for _, tt := range []struct{ name, secret string }{
+		{"token prefix", "sk-ant-private-example"},
+		{"configured credential", "configured-private-value"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			secret := tt.secret
+			project, config := newProject(t, "true")
+			t.Setenv("PERCH_TEST_API_KEY", "configured-private-value")
+			terminal := &scriptedTerminal{answers: []string{"/approve"}}
+			err := perch.Execute(context.Background(), []string{"feature", "rotate " + secret}, perch.Options{
+				Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
+				Terminal: terminal, Clock: fixedClock{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := git(t, project, "branch", "--format=%(refname:short)", "--list", "perch/*"); got != "perch/rotate-redacted" {
+				t.Fatal("Run branch was not derived from the redacted description")
+			}
+			if strings.Contains(terminal.output.String(), secret) {
+				t.Fatal("Run identifier exposed a credential in terminal output")
+			}
+			if err := filepath.WalkDir(filepath.Join(project, ".perch"), func(path string, _ fs.DirEntry, err error) error {
+				if strings.Contains(path, secret) {
+					t.Error("Run identifier exposed a credential in a filesystem path")
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			history := git(t, project, "log", "--format=%B", "perch/rotate-redacted")
+			if !strings.Contains(history, `Perch-Description: "rotate [REDACTED]"`) || strings.Contains(history, secret) {
+				t.Fatal("Run identity was not redacted consistently")
 			}
 		})
 	}
@@ -207,16 +268,31 @@ func TestFeatureAcceptsEditorAnswersThroughTerminal(t *testing.T) {
 }
 
 func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
-	for _, kind := range []string{"not ignored", "symlink"} {
+	for _, kind := range []string{"not ignored", "uncommitted ignore removal", "probe-only rule", "uncommitted probe-only rule", "uncommitted ignore addition", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			project, config := newProject(t, "true")
-			if kind == "not ignored" {
+			switch kind {
+			case "not ignored", "uncommitted ignore addition":
 				write(t, filepath.Join(project, ".gitignore"), "")
 				git(t, project, "add", ".gitignore")
 				git(t, project, "commit", "-qm", "Remove ignore")
-			} else if err := os.Symlink(t.TempDir(), filepath.Join(project, ".perch")); err != nil {
-				t.Fatal(err)
+				if kind == "uncommitted ignore addition" {
+					write(t, filepath.Join(project, ".gitignore"), ".perch/\n")
+				}
+			case "uncommitted ignore removal":
+				write(t, filepath.Join(project, ".gitignore"), "")
+			case "probe-only rule", "uncommitted probe-only rule":
+				write(t, filepath.Join(project, ".gitignore"), ".perch/runs/probe\n")
+				if kind == "probe-only rule" {
+					git(t, project, "add", ".gitignore")
+					git(t, project, "commit", "-qm", "Ignore only the probe")
+				}
+			case "symlink":
+				if err := os.Symlink(t.TempDir(), filepath.Join(project, ".perch")); err != nil {
+					t.Fatal(err)
+				}
 			}
+			before := git(t, project, "status", "--porcelain")
 			runner := &replayRunner{t: t}
 			err := perch.Execute(context.Background(), []string{"feature", "unsafe storage"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
@@ -224,6 +300,15 @@ func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
 			})
 			if err == nil || len(runner.requests) != 0 {
 				t.Fatalf("unsafe storage should stop before calling the model: %v", err)
+			}
+			if got := git(t, project, "status", "--porcelain"); got != before {
+				t.Fatal("unsafe storage check changed the developer's checkout")
+			}
+			if _, err := os.Stat(filepath.Join(project, ".perch/runs")); !os.IsNotExist(err) {
+				t.Fatal("unsafe storage check created Run files")
+			}
+			if got := git(t, project, "branch", "--list", "perch/*"); got != "" {
+				t.Fatal("unsafe storage check created a Run branch")
 			}
 		})
 	}
@@ -342,6 +427,58 @@ func TestFeatureCancellationStopsPreflightChildren(t *testing.T) {
 	}
 	if len(strings.Split(git(t, project, "worktree", "list", "--porcelain"), "worktree ")) != 2 {
 		t.Fatal("cancelled preflight left a temporary worktree")
+	}
+}
+
+func TestFeatureCancellationStopsGitHooks(t *testing.T) {
+	for _, hook := range []string{"post-checkout", "pre-commit"} {
+		t.Run(hook, func(t *testing.T) {
+			project, config := newProject(t, "true")
+			childFile := filepath.Join(t.TempDir(), "hook-child.pid")
+			hookFile := filepath.Join(project, ".git/hooks", hook)
+			write(t, hookFile, fmt.Sprintf("#!/bin/sh\nsleep 30 &\necho $! > %q\nwait\n", childFile))
+			if err := os.Chmod(hookFile, 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- perch.Execute(ctx, []string{"feature", "cancel hook"}, perch.Options{
+					Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
+					Terminal: &scriptedTerminal{}, Clock: fixedClock{},
+				})
+			}()
+			deadline := time.Now().Add(5 * time.Second)
+			var pid int
+			for pid == 0 && time.Now().Before(deadline) {
+				if data, err := os.ReadFile(childFile); err == nil {
+					pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if pid == 0 {
+				t.Fatal("Git hook child did not start")
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("cancelled Git hook succeeded")
+				}
+			case <-time.After(time.Second):
+				t.Error("Git hook descendants kept the cancelled command running")
+				process, _ := os.FindProcess(pid)
+				_ = process.Kill()
+				<-done
+			}
+			for _, line := range strings.Split(git(t, project, "worktree", "list", "--porcelain"), "\n") {
+				worktree := strings.TrimPrefix(line, "worktree ")
+				if strings.HasPrefix(line, "worktree ") && worktree != project && !strings.HasPrefix(worktree, project+string(os.PathSeparator)) {
+					t.Fatal("cancelled Git hook left a temporary preflight worktree")
+				}
+			}
+		})
 	}
 }
 
