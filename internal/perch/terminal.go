@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -80,7 +79,7 @@ func (c *Console) edit(ctx context.Context) (string, error) {
 	}
 	// The editor is user configuration; the temporary path is a positional
 	// argument, never interpolated as shell source.
-	cmd := exec.CommandContext(ctx, "sh", "-c", c.editor+` "$1"`, "perch-editor", file.Name())
+	cmd := processCommand(ctx, "sh", "-c", c.editor+` "$1"`, "perch-editor", file.Name())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.input, c.output, c.output
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("$EDITOR failed: %w", err)

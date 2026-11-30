@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -69,7 +70,7 @@ func TestFeatureRedactsTranscriptsAnswersAndRunnerErrors(t *testing.T) {
 	project, config := newProject(t, "true")
 	secret := "sk-ant-test-private-value"
 	runner := &failingRunner{secret: secret}
-	terminal := &scriptedTerminal{answers: []string{"api_key=other-private-value"}}
+	terminal := &scriptedTerminal{answers: []string{`{"api_key":"answer-private-value"} Authorization: Bearer answer-bearer-value`}}
 	err := perch.Execute(context.Background(), []string{"feature", "redaction"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
 	})
@@ -82,10 +83,14 @@ func TestFeatureRedactsTranscriptsAnswersAndRunnerErrors(t *testing.T) {
 	dir := filepath.Join(project, ".perch/runs/redaction")
 	for _, name := range []string{"grill-001.jsonl", "grill-002.jsonl", "state.json"} {
 		data := read(t, filepath.Join(dir, name))
-		for _, value := range []string{secret, "other-private-value", "AKIAIOSFODNN7EXAMPLE"} {
+		for _, value := range []string{secret, "other-private-value", "AKIAIOSFODNN7EXAMPLE",
+			"nested-private-value", "bearer-private-value", "answer-private-value", "answer-bearer-value"} {
 			if strings.Contains(data, value) {
 				t.Fatalf("%s leaked a credential", name)
 			}
+		}
+		if name != "grill-002.jsonl" && !json.Valid([]byte(data)) {
+			t.Fatalf("%s is no longer valid JSON", name)
 		}
 	}
 	if strings.Contains(git(t, project, "log", "--format=%B", "perch/redaction"), "Perch-Checkpoint: grill") {
@@ -96,8 +101,12 @@ func TestFeatureRedactsTranscriptsAnswersAndRunnerErrors(t *testing.T) {
 type failingRunner struct{ secret string }
 
 func (r *failingRunner) Start(context.Context, perch.StageRequest) (perch.Turn, error) {
+	transcript, _ := json.Marshal(map[string]string{
+		"text": r.secret, "api_key": "other-private-value", "aws": "AKIAIOSFODNN7EXAMPLE",
+		"embedded": `{"api_key":"nested-private-value"}`, "header": "Authorization: Bearer bearer-private-value",
+	})
 	return perch.Turn{Text: "Question " + r.secret, Done: true, SessionID: "redaction",
-		Transcript: []byte(`{"text":"` + r.secret + `","api_key":"other-private-value","aws":"AKIAIOSFODNN7EXAMPLE"}`)}, nil
+		Transcript: transcript}, nil
 }
 
 func (r *failingRunner) Continue(context.Context, perch.StageRequest, string, string) (perch.Turn, error) {
@@ -189,6 +198,10 @@ func TestFeatureRejectsAmbiguousMachineConfiguration(t *testing.T) {
 	for _, tt := range []struct{ name, replace, with, want string }{
 		{"unknown credential field", "backend = \"anthropic\"", "backend = \"anthropic\"\napi_key = \"not-a-reference\"", "machine config"},
 		{"model alias", "claude-opus-5-5", "opus", "exact model"},
+		{"best alias", "claude-opus-5-5", "best", "exact model"},
+		{"fable alias", "claude-opus-5-5", "fable", "exact model"},
+		{"planning alias", "claude-opus-5-5", "opusplan", "exact model"},
+		{"context alias", "claude-opus-5-5", "sonnet[1m]", "exact model"},
 		{"invalid credential reference", "PERCH_TEST_API_KEY", "not-an-env-name", "environment variable name"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -202,6 +215,46 @@ func TestFeatureRejectsAmbiguousMachineConfiguration(t *testing.T) {
 				t.Fatalf("want %q, got %v", tt.want, err)
 			}
 		})
+	}
+}
+
+func TestFeatureCancellationStopsPreflightChildren(t *testing.T) {
+	childFile := filepath.Join(t.TempDir(), "child.pid")
+	project, config := newProject(t, fmt.Sprintf("sleep 30 & echo $! > %q; wait", childFile))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- perch.Execute(ctx, []string{"feature", "cancel preflight"}, perch.Options{
+			Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
+			Terminal: &scriptedTerminal{}, Clock: fixedClock{},
+		})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	var pid int
+	for pid == 0 && time.Now().Before(deadline) {
+		if data, err := os.ReadFile(childFile); err == nil {
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pid == 0 {
+		t.Fatal("preflight child did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled preflight succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Error("preflight descendants kept the cancelled command running")
+		process, _ := os.FindProcess(pid)
+		_ = process.Kill()
+		<-done
+	}
+	if len(strings.Split(git(t, project, "worktree", "list", "--porcelain"), "worktree ")) != 2 {
+		t.Fatal("cancelled preflight left a temporary worktree")
 	}
 }
 

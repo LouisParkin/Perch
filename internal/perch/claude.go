@@ -7,11 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"syscall"
-	"time"
 )
 
 const testedClaudeVersion = "2.1.332"
@@ -91,11 +88,8 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 	if executable == "" {
 		executable = "claude"
 	}
-	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd := processCommand(ctx, executable, args...)
 	cmd.Dir, cmd.Env = request.Directory, env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 2 * time.Second
 	// A nil Stdin makes os/exec connect the child to /dev/null.
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

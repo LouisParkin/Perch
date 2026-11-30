@@ -74,7 +74,7 @@ func preflight(ctx context.Context, project, base string, fallback commands) (er
 	if strings.TrimSpace(test) == "" {
 		return fmt.Errorf("configure commands.test in committed .perch.toml or machine config")
 	}
-	cmd := exec.CommandContext(ctx, "sh", "-c", test)
+	cmd := processCommand(ctx, "sh", "-c", test)
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	if err != nil {

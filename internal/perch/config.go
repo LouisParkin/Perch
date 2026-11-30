@@ -12,6 +12,9 @@ import (
 )
 
 var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var anthropicModel = regexp.MustCompile(`^claude-[a-z0-9-]+-[0-9][a-z0-9-]*$`)
+var bedrockModel = regexp.MustCompile(`^(?:(?:us|eu|apac|global|us-gov)\.)?anthropic\.claude-[a-z0-9.-]+(?::[0-9]+)?$`)
+var bedrockProfile = regexp.MustCompile(`^arn:(?:aws|aws-us-gov|aws-cn):bedrock:[a-z0-9-]+:[0-9]{12}:(?:application-inference-profile|inference-profile)/[A-Za-z0-9._:-]+$`)
 
 type commands struct {
 	Test string `toml:"test"`
@@ -57,7 +60,11 @@ func loadConfig(path string) (machineConfig, error) {
 			return config, fmt.Errorf("unknown Cloud slot %q", slot)
 		}
 		model := strings.TrimSpace(settings.Model)
-		if model == "" || model != settings.Model || model == "opus" || model == "sonnet" || model == "haiku" || model == "default" {
+		valid := anthropicModel.MatchString(model)
+		if config.Cloud.Backend == "bedrock" {
+			valid = bedrockModel.MatchString(model) || bedrockProfile.MatchString(model)
+		}
+		if !valid || model != settings.Model {
 			return config, fmt.Errorf("slots.%s.model must be an exact model ID or inference-profile ARN, not an alias", slot)
 		}
 	}
