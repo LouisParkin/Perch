@@ -1,0 +1,66 @@
+# Perch
+
+Perch is a CLI that runs end-to-end software development Workflows on a developer's Project, spreading the model work between Local models and Cloud models so the developer never deals with the underlying tools.
+
+## Language
+
+**Perch**:
+The tool itself. Never the developer's **Project**.
+
+**Project**:
+The developer's repository that **Perch** works on.
+_Avoid_: target, workspace
+
+**Workflow**:
+What a single `perch` command runs, such as `bootstrap`, `feature` or `review`, made of an ordered sequence of **Stages**.
+_Avoid_: pipeline, recipe, job
+
+**Stage**:
+One step of a **Workflow**, such as grill, spec, implement or review.
+_Avoid_: step, phase, task
+
+**Skill**:
+An upstream prompt package that a **Stage** uses. Never exposed to the developer.
+_Avoid_: plugin, prompt
+
+**Spec**:
+The approved written description of one feature, produced in the spec **Stage**, from which **Tickets** are derived.
+_Avoid_: PRD, plan, design doc
+
+**Ticket**:
+An atomic unit of work derived from a **Spec** and carried out during the implement **Stage**. When kept in an issue tracker, a Ticket is stored as an issue; "issue" only ever names that storage.
+_Avoid_: issue, story, subtask
+
+**Run**:
+One execution of a **Workflow** for one feature on a **Project**, resumable until it completes.
+_Avoid_: session, execution, job
+
+**Escalation**:
+Moving a call or **Ticket** from a **Local model** to a **Cloud slot**, or to a higher **Cloud slot**, after its output fails a check. Choosing a **Cloud slot** up front because no **Local model** is available is routing, not Escalation.
+_Avoid_: fallback, retry, upgrade
+
+## Models
+
+**Local model**:
+A model answered on hardware the developer controls: their own machine or one on their local network.
+_Avoid_: offline model, small model
+
+**Local endpoint**:
+The address **Perch** sends **Local model** calls to.
+_Avoid_: server, backend, colibri URL
+
+**Tier**:
+The measured capability of the **Local endpoint** (cloud-only, light or full), which decides what work **Local models** may take.
+_Avoid_: hardware tier, routing tier, level
+
+**Cloud model**:
+A model answered by a hosted provider such as Anthropic or OpenAI.
+_Avoid_: online model, big model
+
+**Provider**:
+A company whose **Cloud models** fill the **Cloud slots**, such as Anthropic, OpenAI or xAI. How the developer reaches a Provider (API key, Bedrock, Vertex) is configuration, not a separate concept.
+_Avoid_: vendor, backend
+
+**Cloud slot**:
+A role a **Cloud model** fills (frontier, workhorse or fast), so routing is stated in slots rather than vendor model names.
+_Avoid_: model size, model class
