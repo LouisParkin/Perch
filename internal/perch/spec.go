@@ -42,7 +42,9 @@ func readSpec(worktree string) (string, error) {
 // refuseUnreviewedChanges fails if the worktree holds any change besides the
 // approved Spec, since approving the Spec must not commit unseen files.
 func refuseUnreviewedChanges(ctx context.Context, worktree, spec string) error {
-	changed, err := gitCommand(ctx, worktree, "diff", "--name-only", "-z", "HEAD")
+	// Without --no-renames, a staged rename onto the Spec path would hide the
+	// source file's deletion behind the Spec's own name.
+	changed, err := gitCommand(ctx, worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD")
 	if err != nil {
 		return err
 	}
@@ -65,14 +67,19 @@ func refuseUnreviewedChanges(ctx context.Context, worktree, spec string) error {
 func hasTestSeams(text string) bool {
 	var fence string
 	var sectionLevel int
+	var inComment bool
 	for _, line := range strings.Split(text, "\n") {
 		marker := markdownFence.FindStringSubmatch(line)
 		if fence != "" {
 			if marker != nil && marker[1][0] == fence[0] && len(marker[1]) >= len(fence) && strings.TrimSpace(marker[2]) == "" {
 				fence = ""
+			} else if sectionLevel > 0 && strings.TrimSpace(line) != "" {
+				return true
 			}
 			continue
 		}
+		line, inComment = withoutHTMLComments(line, inComment)
+		marker = markdownFence.FindStringSubmatch(line)
 		if marker != nil {
 			fence = marker[1]
 			continue
@@ -94,4 +101,28 @@ func hasTestSeams(text string) bool {
 		}
 	}
 	return false
+}
+
+// withoutHTMLComments removes comment text from a line outside fences, since
+// comments render nothing and must not count as headings or content.
+func withoutHTMLComments(line string, inComment bool) (string, bool) {
+	var kept strings.Builder
+	for line != "" {
+		if inComment {
+			end := strings.Index(line, "-->")
+			if end < 0 {
+				return kept.String(), true
+			}
+			line, inComment = line[end+3:], false
+			continue
+		}
+		start := strings.Index(line, "<!--")
+		if start < 0 {
+			kept.WriteString(line)
+			break
+		}
+		kept.WriteString(line[:start])
+		line, inComment = line[start+4:], true
+	}
+	return kept.String(), inComment
 }

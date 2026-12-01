@@ -132,6 +132,43 @@ func TestFeatureSpecRefusesApprovalWithUnreviewedChanges(t *testing.T) {
 	}
 }
 
+func TestFeatureSpecRefusesApprovalThatHidesARenamedSource(t *testing.T) {
+	project, config := newProject(t, "true")
+	spec := "# Old draft\n\n## Test seams\nThe HTTP boundary.\n"
+	write(t, filepath.Join(project, "docs/draft.md"), spec)
+	git(t, project, "add", "docs/draft.md")
+	git(t, project, "commit", "-qm", "Add a draft")
+	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
+		if err := os.Remove(filepath.Join(request.Directory, ".scratch/add-rate-limiting/spec.md")); err != nil {
+			t.Fatal(err)
+		}
+		git(t, request.Directory, "mv", "docs/draft.md", ".scratch/add-rate-limiting/spec.md")
+	}}
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner,
+		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "docs/draft.md") {
+		t.Fatalf("want refusal naming the renamed source, got %v", err)
+	}
+	assertNoSpecCheckpoint(t, project, "add-rate-limiting")
+}
+
+func TestFeatureSpecAcceptsFencedTestSeams(t *testing.T) {
+	project, config := newProject(t, "true")
+	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
+		write(t, filepath.Join(request.Directory, ".scratch/add-rate-limiting/spec.md"),
+			"# Feature\n\n## Test seams\n\n```gherkin\nScenario: the HTTP boundary returns 429\n```\n")
+	}}
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner,
+		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+	})
+	if err != nil {
+		t.Fatalf("fenced scenarios are test-seams content: %v", err)
+	}
+}
+
 func TestFeatureSpecShowsModelReplyWhenNoSpecIsWritten(t *testing.T) {
 	project, config := newProject(t, "true")
 	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
@@ -159,6 +196,9 @@ func TestFeatureSpecRejectsInvalidArtifacts(t *testing.T) {
 		{"prose only", "# Feature\n\nMention ## Test seams in prose.\n", "test-seams section"},
 		{"fenced heading", "# Feature\n\n```markdown\n## Test seams\nExample only.\n```\n", "test-seams section"},
 		{"empty seams", "# Feature\n\n## Test seams\n\n## Out of scope\nNothing else.\n", "test-seams section"},
+		{"comment-only seams", "# Feature\n\n## Test seams\n<!-- TODO -->\n\n## Out of scope\nNothing else.\n", "test-seams section"},
+		{"commented-out heading", "# Feature\n\n<!--\n## Test seams\nDraft only.\n-->\n", "test-seams section"},
+		{"empty fence", "# Feature\n\n## Test seams\n```\n```\n", "test-seams section"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")
