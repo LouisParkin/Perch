@@ -15,6 +15,12 @@ type Terminal interface {
 	Answer(context.Context) (string, error)
 }
 
+// Machine performs changes to the developer's machine that Perch cannot make
+// through ordinary file and network access.
+type Machine interface {
+	InstallClaudeCode(ctx context.Context, version string) error
+}
+
 type Clock interface {
 	Now() time.Time
 }
@@ -59,6 +65,13 @@ type Options struct {
 	Directory  string
 	ConfigFile string
 	Runner     StageRunner
+	Machine    Machine
 	Terminal   Terminal
 	Clock      Clock
+	// SkillsArchive overrides the pinned Skills download; nil means the pin.
+	SkillsArchive *SkillsArchive
+	// AnthropicURL overrides https://api.anthropic.com for credential checks.
+	AnthropicURL string
+	// STSURL overrides the regional AWS STS endpoint for credential checks.
+	STSURL string
 }

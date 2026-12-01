@@ -4,8 +4,9 @@
 
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
-> **Status:** the walking skeleton runs `perch feature` through **grill only**.
-> Setup, subsequent Stages, resume, Local routing and spending caps are not implemented yet.
+> **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials) and
+> `perch feature` runs through **grill only**. Project setup, Local models, later Stages,
+> resume and spending caps are not implemented yet.
 
 ## Run the walking skeleton
 
@@ -17,17 +18,9 @@ startup validation until their compatibility has been checked.
 go build -o perch ./cmd/perch
 ```
 
-Until `perch init` is available, prepare an unmodified checkout of
-[LouisParkin/skills](https://github.com/LouisParkin/skills) at commit
-`255351f0a1d3a3a1b6fcf87200c1110f5e8c5777`, keeping its licence files.
-This must be the whole plugin checkout, not this repository's `.claude/skills/`.
-
 Create `~/.config/perch/config.toml` (or `$XDG_CONFIG_HOME/perch/config.toml`):
 
 ```toml
-[skills]
-directory = "/absolute/path/to/pinned/skills"
-
 [cloud]
 auth = "api-key"
 api_key_env = "ANTHROPIC_API_KEY"
@@ -54,6 +47,31 @@ With a named profile, `region` may be omitted to use its configured region.
 With only `region`, Perch explicitly selects the AWS `default` profile, never the
 parent shell's profile. API keys and AWS credential values remain outside Perch config.
 
+Then set up the machine:
+
+```sh
+/path/to/perch init
+```
+
+`perch init` reports one line per step and exits non-zero if any step fails:
+
+- **Claude Code**: if `claude` is not on `PATH`, Perch installs exactly 2.1.332 with
+  Anthropic's official installer (into `~/.local/bin`). An installed version other than
+  2.1.332 is reported, never changed; run `claude install 2.1.332` to switch.
+- **Skills**: Perch downloads [LouisParkin/skills](https://github.com/LouisParkin/skills)
+  at commit `255351f0a1d3a3a1b6fcf87200c1110f5e8c5777` into
+  `~/.local/share/perch/skills/<commit>/` (or under `$XDG_DATA_HOME`), with its licence.
+  The archive's SHA256 and commit must match the pin; anything else is rejected.
+  `perch feature` uses this copy unless `[skills] directory` points elsewhere.
+- **Cloud credentials**: an API key is checked against Anthropic's free models endpoint;
+  a Bedrock profile is authenticated with AWS STS `GetCallerIdentity` using only the
+  profile and region from this config. No model is called, so this costs nothing.
+  STS proves the profile authenticates, not that it may invoke the configured model.
+
+Rerunning `perch init` skips finished work and resumes after an interruption;
+credentials are checked on every run because they expire. `perch init` does not yet
+write the machine config or set up the Project.
+
 In your **Project**, commit `.perch/` to `.gitignore` and a `.perch.toml`:
 
 ```toml
@@ -62,8 +80,8 @@ test = "go test ./..."
 ```
 
 Test commands belong to the committed Project config, not machine config.
-Only the configuration fields shown here are supported in this skeleton;
-machine config rejects unknown fields.
+Only the configuration fields shown here, plus an optional `[skills] directory`
+for a different Skills checkout, are supported; machine config rejects unknown fields.
 
 From the Project, run the built binary:
 

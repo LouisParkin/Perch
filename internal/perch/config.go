@@ -88,6 +88,13 @@ func loadConfig(path string) (machineConfig, error) {
 	default:
 		return config, fmt.Errorf("cloud.auth must be api-key or bedrock")
 	}
+	if config.Skills.Directory == "" {
+		dir, err := skillsDirectory(pinnedSkills)
+		if err != nil {
+			return config, err
+		}
+		config.Skills.Directory = dir
+	}
 	if !filepath.IsAbs(config.Skills.Directory) {
 		return config, fmt.Errorf("skills.directory must be the absolute path to the pinned Skills checkout")
 	}
