@@ -89,9 +89,11 @@ and prints a separate token report. The approved Spec is included even if the
 Project ignores `.scratch/`; other ignored files are not force-added.
 
 A missing Spec, a symlinked path, or a missing/empty `## Test seams` section fails
-the Stage without a Spec Checkpoint. The heading must be a Markdown heading,
-not prose or a fenced example. Changes to the file while approval is pending
-also prevent checkpointing unseen content. Earlier Checkpoints are retained;
+the Stage without a Spec Checkpoint; if no Spec was written, Perch shows the
+model's reply instead. The heading must be a Markdown heading (any level or
+capitalization), not prose or a fenced example. Changes to the file while approval
+is pending, or any other changed or new file in the Run worktree, also prevent
+checkpointing unseen content. Earlier Checkpoints are retained;
 resume is not implemented yet.
 
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**

@@ -142,14 +142,8 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 		if err := os.WriteFile(transcript, []byte(redact(string(turn.Transcript))), 0600); err != nil {
 			return err
 		}
-		usage.Input += turn.Usage.Input
-		usage.Output += turn.Usage.Output
-		usage.CacheCreation += turn.Usage.CacheCreation
-		usage.CacheRead += turn.Usage.CacheRead
-		state.Usage.Input += turn.Usage.Input
-		state.Usage.Output += turn.Usage.Output
-		state.Usage.CacheCreation += turn.Usage.CacheCreation
-		state.Usage.CacheRead += turn.Usage.CacheRead
+		usage.add(turn.Usage)
+		state.Usage.add(turn.Usage)
 		if err := saveState(stateFile, *state, redact); err != nil {
 			return err
 		}
@@ -164,7 +158,8 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 		if request.Stage == "spec" {
 			spec, err := readSpec(request.Directory)
 			if err != nil {
-				return err
+				// The model may have asked or refused instead of writing.
+				return errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
 			}
 			question = spec
 			instructions = "Request changes inline or with /edit, /approve to approve the Spec including its test seams, or /quit."
@@ -194,6 +189,9 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 				if spec != question {
 					return fmt.Errorf("spec: Spec changed after it was shown; refusing to checkpoint unreviewed content")
 				}
+				if err := refuseUnreviewedChanges(ctx, request.Directory, specPath(request.Directory)); err != nil {
+					return err
+				}
 				// Projects often ignore .scratch; an approved Spec must still be
 				// part of its Checkpoint, without force-adding other ignored files.
 				if _, err := gitCommand(ctx, request.Directory, "add", "--force", "--", specPath(request.Directory)); err != nil {
@@ -204,8 +202,8 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 				return err
 			}
 			return options.Terminal.Show(fmt.Sprintf(
-				"%s: frontier, %d calls, %d input tokens, %d output tokens, %d cache creation tokens, %d cache read tokens, %s\nCheckpoint: perch/%s (%s).\n",
-				request.Stage, calls, usage.Input, usage.Output, usage.CacheCreation,
+				"%s: %s, %d calls, %d input tokens, %d output tokens, %d cache creation tokens, %d cache read tokens, %s\nCheckpoint: perch/%s (%s).\n",
+				request.Stage, request.Slot, calls, usage.Input, usage.Output, usage.CacheCreation,
 				usage.CacheRead, options.Clock.Now().Sub(start), filepath.Base(request.Directory), request.Stage))
 		case "/quit":
 			return fmt.Errorf("%s stopped without approval; work is kept at %s", request.Stage, request.Directory)

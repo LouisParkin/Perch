@@ -32,10 +32,10 @@ func TestFeatureSpecShowsArtifactAndCheckpointsApproval(t *testing.T) {
 	if request.Slot != "frontier" || request.Cloud.Model != "claude-opus-5-5" {
 		t.Fatalf("wrong Spec routing: %+v", request)
 	}
-	for _, context := range []string{"mattpocock-skills:to-spec", ".scratch/add-rate-limiting/spec.md",
+	for _, want := range []string{"mattpocock-skills:to-spec", ".scratch/add-rate-limiting/spec.md",
 		"Add rate limiting", "Should the rate limit be global or per client?", "Use a per-client limit."} {
-		if !strings.Contains(request.Prompt, context) {
-			t.Fatalf("Spec lost approved grill context %q", context)
+		if !strings.Contains(request.Prompt, want) {
+			t.Fatalf("Spec lost approved grill context %q", want)
 		}
 	}
 	spec := git(t, project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/spec.md")
@@ -109,9 +109,52 @@ func TestFeatureSpecRevisesUntilApproved(t *testing.T) {
 	}
 }
 
+func TestFeatureSpecRefusesApprovalWithUnreviewedChanges(t *testing.T) {
+	for _, tt := range []struct{ name, file, content string }{
+		{"new file", "internal/limiter.go", "package limiter\n"},
+		{"edited tracked file", "README.md", "Rewritten while writing the Spec.\n"},
+		{"new ignored-looking scratch file", ".scratch/add-rate-limiting/notes.md", "Unshown notes.\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			project, config := newProject(t, "true")
+			runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
+				write(t, filepath.Join(request.Directory, tt.file), tt.content)
+			}}
+			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+				Directory: project, ConfigFile: config, Runner: runner,
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+			})
+			if err == nil || !strings.Contains(err.Error(), tt.file) {
+				t.Fatalf("want refusal naming unreviewed %s, got %v", tt.file, err)
+			}
+			assertNoSpecCheckpoint(t, project, "add-rate-limiting")
+		})
+	}
+}
+
+func TestFeatureSpecShowsModelReplyWhenNoSpecIsWritten(t *testing.T) {
+	project, config := newProject(t, "true")
+	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
+		if err := os.Remove(filepath.Join(request.Directory, ".scratch/add-rate-limiting/spec.md")); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	terminal := &scriptedTerminal{answers: []string{"/approve"}}
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "read Spec") {
+		t.Fatalf("want missing Spec error, got %v", err)
+	}
+	if !strings.Contains(terminal.output.String(), "The Spec is ready for review.") {
+		t.Fatalf("developer never saw the model's reply: %s", terminal.output.String())
+	}
+	assertNoSpecCheckpoint(t, project, "add-rate-limiting")
+}
+
 func TestFeatureSpecRejectsInvalidArtifacts(t *testing.T) {
 	for _, tt := range []struct{ name, content, want string }{
-		{"missing", "", "Spec"},
+		{"missing", "", "read Spec"},
 		{"no seams", "# Feature\n\nA complete Spec without agreed tests.\n", "test-seams section"},
 		{"prose only", "# Feature\n\nMention ## Test seams in prose.\n", "test-seams section"},
 		{"fenced heading", "# Feature\n\n```markdown\n## Test seams\nExample only.\n```\n", "test-seams section"},

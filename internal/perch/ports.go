@@ -48,6 +48,13 @@ type Usage struct {
 	CacheRead     int64 `json:"cache_read_input_tokens"`
 }
 
+func (u *Usage) add(other Usage) {
+	u.Input += other.Input
+	u.Output += other.Output
+	u.CacheCreation += other.CacheCreation
+	u.CacheRead += other.CacheRead
+}
+
 type Turn struct {
 	Text       string
 	Done       bool

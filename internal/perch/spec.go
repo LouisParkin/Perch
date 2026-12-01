@@ -1,6 +1,7 @@
 package perch
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,9 +34,32 @@ func readSpec(worktree string) (string, error) {
 		return "", fmt.Errorf("spec: read Spec %s: %w", path, err)
 	}
 	if !hasTestSeams(string(data)) {
-		return "", fmt.Errorf("spec: %s must have a nonempty test-seams section headed '## Test seams'", path)
+		return "", fmt.Errorf("spec: %s must have a nonempty test-seams section under a Markdown heading named 'Test seams'", path)
 	}
 	return string(data), nil
+}
+
+// refuseUnreviewedChanges fails if the worktree holds any change besides the
+// approved Spec, since approving the Spec must not commit unseen files.
+func refuseUnreviewedChanges(ctx context.Context, worktree, spec string) error {
+	changed, err := gitCommand(ctx, worktree, "diff", "--name-only", "-z", "HEAD")
+	if err != nil {
+		return err
+	}
+	untracked, err := gitCommand(ctx, worktree, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return err
+	}
+	var unreviewed []string
+	for _, file := range strings.Split(changed+"\x00"+untracked, "\x00") {
+		if file != "" && file != filepath.ToSlash(spec) {
+			unreviewed = append(unreviewed, file)
+		}
+	}
+	if len(unreviewed) > 0 {
+		return fmt.Errorf("spec: refusing to checkpoint changes the developer did not review: %s", strings.Join(unreviewed, ", "))
+	}
+	return nil
 }
 
 func hasTestSeams(text string) bool {
