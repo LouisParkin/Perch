@@ -123,14 +123,14 @@ gofmt -l cmd internal
 ```
 
 Entry-point tests use real temporary Git repositories and scripted Terminal,
-Clock and Stage runner adapters. `TestFeatureReplaysRecordedLiveGrill` replays
-the recorded Bedrock turns and incremental worktree patches in
-`testdata/fixtures/grill-live/`, followed by a synthetic Spec turn.
-`testdata/fixtures/spec/` contains explicitly synthetic Spec/revision fixtures;
-no live Spec recording is claimed. Entry-point checks cover repeated revisions,
+Clock and Stage runner adapters. `TestFeatureReplaysRecordedLiveGrillAndSpec`
+replays the recorded Bedrock grill and spec turns (including a Spec change
+request) and their incremental worktree patches from `testdata/fixtures/spec-live/`,
+checking each turn's recorded Stage. `testdata/fixtures/spec/` contains explicitly
+synthetic edge-case Spec fixtures. Entry-point checks cover repeated revisions,
 invalid artifacts, approval, privacy and interruption. Smaller synthetic fixtures cover edge cases.
 Real-runner contract tests launch a local process replaying the recorded Bedrock
-spike. Ordinary tests make no Cloud calls.
+turns. Ordinary tests make no Cloud calls.
 
 The grill-and-spec live acceptance check uses a disposable clone of
 `LouisParkin/perch-demo-api`, the real Stage runner and Console (including an editor

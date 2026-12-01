@@ -1,0 +1,2 @@
+# Recorded worktree patches must apply byte-for-byte.
+*.patch -whitespace
