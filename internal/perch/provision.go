@@ -13,7 +13,9 @@ import (
 // initMachine runs the machine setup steps. Each step checks the machine's
 // actual state first, so a rerun skips finished work and resumes after an
 // interruption. Steps are independent: every failure is reported together.
-func initMachine(ctx context.Context, options Options) error {
+// redact must be the redactor Execute applies to the returned error, so
+// terminal lines and the error are scrubbed alike.
+func initMachine(ctx context.Context, options Options, redact func(string) string) error {
 	if options.Machine == nil || options.Terminal == nil {
 		return fmt.Errorf("Machine and Terminal are required")
 	}
@@ -24,12 +26,6 @@ func initMachine(ctx context.Context, options Options) error {
 		{"Claude Code", ensureClaudeCode},
 		{"Skills", installSkills},
 		{"Cloud credentials", checkCredentials},
-	}
-	// Step failures can carry installer or SDK output, so terminal lines are
-	// scrubbed like returned errors.
-	redact := redactor("")
-	if config, err := loadConfig(options.ConfigFile); err == nil {
-		redact = redactor(config.Cloud.APIKeyEnv)
 	}
 	var failures []error
 	for _, step := range steps {
@@ -105,7 +101,11 @@ func installSkills(ctx context.Context, options Options) (string, error) {
 	if options.SkillsArchive != nil {
 		pin = *options.SkillsArchive
 	}
-	dir, fetched, err := ensureSkills(ctx, pin)
+	timeout := options.DownloadTimeout
+	if timeout <= 0 {
+		timeout = defaultDownloadTimeout
+	}
+	dir, fetched, err := ensureSkills(ctx, pin, timeout)
 	if err != nil {
 		return "", err
 	}

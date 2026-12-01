@@ -37,9 +37,10 @@ var pinnedSkills = SkillsArchive{
 }
 
 const (
-	maxSkillsArchiveBytes = 32 << 20
-	maxSkillsTreeBytes    = 64 << 20
-	skillsMarker          = ".perch-skills.json"
+	defaultDownloadTimeout = 5 * time.Minute
+	maxSkillsArchiveBytes  = 32 << 20
+	maxSkillsTreeBytes     = 64 << 20
+	skillsMarker           = ".perch-skills.json"
 )
 
 type skillsMarkerFile struct {
@@ -69,7 +70,7 @@ func skillsDirectory(pin SkillsArchive) (string, error) {
 
 // ensureSkills installs the pinned Skills unless a verified copy is already
 // present. It reports whether it downloaded anything.
-func ensureSkills(ctx context.Context, pin SkillsArchive) (string, bool, error) {
+func ensureSkills(ctx context.Context, pin SkillsArchive, timeout time.Duration) (string, bool, error) {
 	dir, err := skillsDirectory(pin)
 	if err != nil {
 		return "", false, err
@@ -81,7 +82,7 @@ func ensureSkills(ctx context.Context, pin SkillsArchive) (string, bool, error) 
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return "", false, err
 	}
-	unlock, err := lockSkills(ctx, filepath.Dir(parent))
+	unlock, err := lockSkills(ctx, filepath.Dir(parent), timeout)
 	if err != nil {
 		return "", false, err
 	}
@@ -107,7 +108,12 @@ func ensureSkills(ctx context.Context, pin SkillsArchive) (string, bool, error) 
 	}
 	defer os.RemoveAll(staging)
 	archive := filepath.Join(staging, "archive.tar.gz")
-	digest, err := download(ctx, pin.URL, archive)
+	downloadCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	digest, err := download(downloadCtx, pin.URL, archive)
+	if errors.Is(downloadCtx.Err(), context.DeadlineExceeded) {
+		return "", false, fmt.Errorf("download Skills: no complete response within %s", timeout)
+	}
 	if err != nil {
 		return "", false, fmt.Errorf("download Skills: %w", err)
 	}
@@ -143,8 +149,9 @@ func ensureSkills(ctx context.Context, pin SkillsArchive) (string, bool, error) 
 
 // lockSkills takes the cross-process lock that serialises Skills
 // installation, from cleaning up staging until publication. It polls so that
-// cancelling ctx still stops a waiting init.
-func lockSkills(ctx context.Context, data string) (func(), error) {
+// cancelling ctx still stops a waiting init, and gives up after timeout.
+func lockSkills(ctx context.Context, data string, timeout time.Duration) (func(), error) {
+	deadline := time.Now().Add(timeout)
 	file, err := os.OpenFile(filepath.Join(data, ".skills.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -157,6 +164,10 @@ func lockSkills(ctx context.Context, data string) (func(), error) {
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			file.Close()
 			return nil, fmt.Errorf("lock Skills installation: %w", err)
+		}
+		if time.Now().After(deadline) {
+			file.Close()
+			return nil, fmt.Errorf("another perch init has been installing the Skills for over %s; rerun perch init once it has finished", timeout)
 		}
 		select {
 		case <-ctx.Done():

@@ -18,7 +18,10 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		}
 	}()
 	if len(args) == 1 && args[0] == "init" {
-		return initMachine(ctx, options)
+		if config, err := loadConfig(options.ConfigFile); err == nil {
+			redact = redactor(config.Cloud.APIKeyEnv)
+		}
+		return initMachine(ctx, options, redact)
 	}
 	if len(args) == 1 && args[0] == bedrockCheckCommand {
 		return checkBedrockHere(ctx)

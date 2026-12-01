@@ -72,4 +72,7 @@ type Options struct {
 	SkillsArchive *SkillsArchive
 	// AnthropicURL overrides https://api.anthropic.com for credential checks.
 	AnthropicURL string
+	// DownloadTimeout bounds the Skills download and the wait for another
+	// perch init's Skills lock; zero means the default.
+	DownloadTimeout time.Duration
 }

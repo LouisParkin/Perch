@@ -121,6 +121,25 @@ func TestInitRedactsCredentialsInStepFailures(t *testing.T) {
 	}
 }
 
+func TestInitRedactsTheConfiguredCredentialEverywhere(t *testing.T) {
+	m := newMachine(t)
+	write(t, m.config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"CLAUDE_CREDS\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n")
+	t.Setenv("CLAUDE_CREDS", "opaque-fixture-credential-42")
+	m.machine.fail = errors.New("installer echoed opaque-fixture-credential-42 and failed")
+
+	err := m.init()
+
+	if err == nil {
+		t.Fatal("accepted a failed install")
+	}
+	if strings.Contains(err.Error(), "opaque-fixture-credential-42") {
+		t.Fatalf("returned error contains the configured credential: %v", err)
+	}
+	if strings.Contains(m.terminal.output.String(), "opaque-fixture-credential-42") {
+		t.Fatal("terminal output contains the configured credential")
+	}
+}
+
 func TestInitExplainsAClaudeCodeInstalledOutsidePath(t *testing.T) {
 	m := newMachine(t)
 	m.machine.installInto = filepath.Join(m.home, ".local", "bin")
@@ -528,6 +547,70 @@ func TestInitWaitsForAnotherInitBeforeTouchingItsStaging(t *testing.T) {
 	}
 }
 
+func TestInitBoundsAStalledSkillsDownload(t *testing.T) {
+	m := newMachine(t)
+	m.installClaude("2.1.332")
+	m.downloadTimeout = 200 * time.Millisecond
+	stalled := make(chan struct{})
+	t.Cleanup(func() { close(stalled) })
+	m.skills.serve = func(w http.ResponseWriter, body []byte) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.Write(body[:10])
+		w.(http.Flusher).Flush()
+		<-stalled
+	}
+
+	err := m.initWithin(t, 10*time.Second)
+
+	if err == nil || !strings.Contains(err.Error(), "Skills") {
+		t.Fatalf("want the stalled download reported, got %v", err)
+	}
+	if !strings.Contains(m.terminal.output.String(), "Cloud credentials: Anthropic API key from PERCH_INIT_KEY: accepted") {
+		t.Fatalf("a stalled download stopped the credential step:\n%s", m.terminal.output.String())
+	}
+	m.assertNoSkillsInstalled()
+}
+
+func TestInitStopsWaitingForAStuckInit(t *testing.T) {
+	m := newMachine(t)
+	m.installClaude("2.1.332")
+	m.downloadTimeout = 200 * time.Millisecond
+	data := filepath.Join(m.home, ".local/share/perch")
+	write(t, filepath.Join(data, "skills/.keep-parent"), "")
+	lock, err := os.OpenFile(filepath.Join(data, ".skills.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	err = m.initWithin(t, 10*time.Second)
+
+	if err == nil || !strings.Contains(err.Error(), "another perch init") {
+		t.Fatalf("want a clear report that another init holds the Skills lock, got %v", err)
+	}
+	if !strings.Contains(m.terminal.output.String(), "Cloud credentials: Anthropic API key from PERCH_INIT_KEY: accepted") {
+		t.Fatalf("waiting for the lock stopped the credential step:\n%s", m.terminal.output.String())
+	}
+}
+
+// initWithin runs init but fails the test instead of hanging if init does
+// not return within limit.
+func (m *machineFixture) initWithin(t *testing.T, limit time.Duration) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- m.init() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("perch init did not return within %s", limit)
+		return nil
+	}
+}
+
 func (m *machineFixture) assertNoSkillsInstalled() {
 	m.t.Helper()
 	entries, err := os.ReadDir(filepath.Join(m.home, ".local/share/perch/skills"))
@@ -562,15 +645,16 @@ func regzip(t *testing.T, archive []byte, edit func([]byte) []byte) []byte {
 }
 
 type machineFixture struct {
-	t         *testing.T
-	home      string
-	bin       string
-	config    string
-	machine   *recordingMachine
-	terminal  *scriptedTerminal
-	skills    *skillsServer
-	anthropic *anthropicServer
-	sts       *stsServer
+	t               *testing.T
+	home            string
+	bin             string
+	config          string
+	machine         *recordingMachine
+	terminal        *scriptedTerminal
+	skills          *skillsServer
+	anthropic       *anthropicServer
+	downloadTimeout time.Duration
+	sts             *stsServer
 }
 
 // newMachine isolates HOME and PATH so the developer's own Claude Code,
@@ -618,7 +702,7 @@ func (m *machineFixture) installClaudeInto(dir, version string) {
 func (m *machineFixture) init() error {
 	return perch.Execute(context.Background(), []string{"init"}, perch.Options{
 		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: fixedClock{},
-		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url,
+		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url, DownloadTimeout: m.downloadTimeout,
 	})
 }
 
