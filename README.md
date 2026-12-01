@@ -64,8 +64,10 @@ Then set up the machine:
   The archive's SHA256 and commit must match the pin; anything else is rejected.
   `perch feature` uses this copy unless `[skills] directory` points elsewhere.
 - **Cloud credentials**: an API key is checked against Anthropic's free models endpoint;
-  a Bedrock profile is authenticated with AWS STS `GetCallerIdentity` using only the
-  profile and region from this config. No model is called, so this costs nothing.
+  a Bedrock profile is authenticated with AWS STS `GetCallerIdentity` in a child process
+  with the same isolated environment as a Run, so only the configured profile and region
+  (and that profile's own SSO or `credential_process` helpers) are used. No model is
+  called, so this costs nothing.
   STS proves the profile authenticates, not that it may invoke the configured model.
 
 Rerunning `perch init` skips finished work and resumes after an interruption;

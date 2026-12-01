@@ -20,6 +20,9 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if len(args) == 1 && args[0] == "init" {
 		return initMachine(ctx, options)
 	}
+	if len(args) == 1 && args[0] == bedrockCheckCommand {
+		return checkBedrockHere(ctx)
+	}
 	if len(args) != 2 || args[0] != "feature" || strings.TrimSpace(args[1]) == "" {
 		return fmt.Errorf("usage: perch init | perch feature \"<description>\"")
 	}

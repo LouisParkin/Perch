@@ -72,6 +72,4 @@ type Options struct {
 	SkillsArchive *SkillsArchive
 	// AnthropicURL overrides https://api.anthropic.com for credential checks.
 	AnthropicURL string
-	// STSURL overrides the regional AWS STS endpoint for credential checks.
-	STSURL string
 }

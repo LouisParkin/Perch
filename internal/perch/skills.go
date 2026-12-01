@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -99,12 +100,16 @@ func ensureSkills(ctx context.Context, pin SkillsArchive) (string, bool, error) 
 	if err != nil {
 		return "", false, fmt.Errorf("download Skills: %w", err)
 	}
-	tree := filepath.Join(staging, "tree")
-	if err := extractSkills(archive, tree, pin.Commit); err != nil {
+	// Nothing is extracted until the archive is known to be the pinned one.
+	if err := checkSkillsRevision(archive, pin.Commit); err != nil {
 		return "", false, err
 	}
 	if digest != pin.SHA256 {
 		return "", false, fmt.Errorf("Skills archive SHA256 %s does not match the pinned %s; the download was changed or tampered with", digest, pin.SHA256)
+	}
+	tree := filepath.Join(staging, "tree")
+	if err := extractSkills(archive, tree); err != nil {
+		return "", false, err
 	}
 	if info, err := os.Lstat(filepath.Join(tree, "LICENSE")); err != nil || !info.Mode().IsRegular() {
 		return "", false, fmt.Errorf("Skills archive has no LICENSE file")
@@ -172,19 +177,27 @@ func download(ctx context.Context, url, file string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// extractSkills unpacks a git-archive tarball into tree. The archive's pax
-// global header must name commit, and every entry must stay inside tree.
-func extractSkills(archive, tree, commit string) error {
+func openArchive(archive string) (*tar.Reader, func() error, error) {
 	file, err := os.Open(archive)
+	if err != nil {
+		return nil, nil, err
+	}
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		file.Close()
+		return nil, nil, fmt.Errorf("Skills archive is not gzip: %w", err)
+	}
+	return tar.NewReader(gz), file.Close, nil
+}
+
+// checkSkillsRevision reads only the pax global header, where git archive
+// records the commit id.
+func checkSkillsRevision(archive, commit string) error {
+	reader, closeArchive, err := openArchive(archive)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	gz, err := gzip.NewReader(file)
-	if err != nil {
-		return fmt.Errorf("Skills archive is not gzip: %w", err)
-	}
-	reader := tar.NewReader(gz)
+	defer closeArchive()
 	header, err := reader.Next()
 	if err != nil {
 		return fmt.Errorf("read Skills archive: %w", err)
@@ -192,6 +205,18 @@ func extractSkills(archive, tree, commit string) error {
 	if header.Typeflag != tar.TypeXGlobalHeader || header.PAXRecords["comment"] != commit {
 		return fmt.Errorf("Skills archive revision %q does not match the pinned commit %s", header.PAXRecords["comment"], commit)
 	}
+	return nil
+}
+
+// extractSkills unpacks a git-archive tarball into tree. Every entry must stay
+// inside tree: symlink targets are relative with no ".." component, and no
+// entry is created beneath a symlink, so link chains cannot climb out.
+func extractSkills(archive, tree string) error {
+	reader, closeArchive, err := openArchive(archive)
+	if err != nil {
+		return err
+	}
+	defer closeArchive()
 	if err := os.Mkdir(tree, 0700); err != nil {
 		return err
 	}
@@ -204,6 +229,9 @@ func extractSkills(archive, tree, commit string) error {
 		}
 		if err != nil {
 			return fmt.Errorf("read Skills archive: %w", err)
+		}
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			continue
 		}
 		top, rel, _ := strings.Cut(header.Name, "/")
 		if root == "" {
@@ -218,6 +246,9 @@ func extractSkills(archive, tree, commit string) error {
 		}
 		if clean := path.Clean(rel); clean != rel || clean == ".." || strings.HasPrefix(clean, "../") {
 			return fmt.Errorf("Skills archive entry %q has an unsafe path", header.Name)
+		}
+		if err := refuseSymlinkedParents(tree, rel); err != nil {
+			return fmt.Errorf("Skills archive entry %q: %w", header.Name, err)
 		}
 		target := filepath.Join(tree, filepath.FromSlash(rel))
 		switch header.Typeflag {
@@ -234,9 +265,8 @@ func extractSkills(archive, tree, commit string) error {
 				return err
 			}
 		case tar.TypeSymlink:
-			link := path.Join(path.Dir(rel), header.Linkname)
-			if path.IsAbs(header.Linkname) || link == ".." || strings.HasPrefix(link, "../") {
-				return fmt.Errorf("Skills archive link %q points outside the Skills", header.Name)
+			if path.IsAbs(header.Linkname) || slices.Contains(strings.Split(header.Linkname, "/"), "..") {
+				return fmt.Errorf("Skills archive link %q must point down into the Skills, not to %q", header.Name, header.Linkname)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 				return err
@@ -248,6 +278,27 @@ func extractSkills(archive, tree, commit string) error {
 			return fmt.Errorf("Skills archive entry %q has unsupported type %q", header.Name, header.Typeflag)
 		}
 	}
+}
+
+// refuseSymlinkedParents fails if any existing parent directory of rel inside
+// tree is a symlink, so nothing is written through a link.
+func refuseSymlinkedParents(tree, rel string) error {
+	dir := tree
+	parts := strings.Split(rel, "/")
+	for _, part := range parts[:len(parts)-1] {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("is beneath the symlink %s", part)
+		}
+	}
+	return nil
 }
 
 func writeArchiveFile(reader io.Reader, target string, header *tar.Header) error {

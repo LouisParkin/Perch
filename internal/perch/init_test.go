@@ -23,6 +23,19 @@ import (
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
+// TestMain lets the test binary stand in for the perch executable when
+// perch re-runs itself for the isolated Bedrock credential check.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "__perch-check-bedrock" {
+		if err := perch.Execute(context.Background(), os.Args[1:], perch.Options{}); err != nil {
+			fmt.Fprintln(os.Stderr, "perch:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
 func TestInitAcceptsSupportedClaudeCodeWithoutInstalling(t *testing.T) {
 	m := newMachine(t)
 	m.installClaude("2.1.332")
@@ -254,8 +267,32 @@ func TestInitRejectsSkillsArchivesThatEscapeTheirDirectory(t *testing.T) {
 	}
 }
 
-// craftArchive builds a git-archive-shaped tarball with one extra entry.
-func craftArchive(t *testing.T, commit string, extra tar.Header) []byte {
+func TestInitRejectsChainedSymlinksThatEscapeTheSkills(t *testing.T) {
+	m := newMachine(t)
+	m.skills.archive = craftArchive(t, m.skills.pin.Commit,
+		tar.Header{Name: "skills-x/a", Typeflag: tar.TypeSymlink, Linkname: "."},
+		tar.Header{Name: "skills-x/b", Typeflag: tar.TypeSymlink, Linkname: "a/.."},
+		tar.Header{Name: "skills-x/c", Typeflag: tar.TypeSymlink, Linkname: "b/.."},
+		tar.Header{Name: "skills-x/c/escape", Typeflag: tar.TypeReg, Mode: 0644, Size: 4},
+	)
+	sum := sha256.Sum256(m.skills.archive)
+	m.skills.pin.SHA256 = hex.EncodeToString(sum[:])
+
+	err := m.init()
+
+	if err == nil || !strings.Contains(err.Error(), "Skills archive") {
+		t.Fatalf("want the chained symlinks rejected, got %v", err)
+	}
+	escaped, _ := filepath.Glob(filepath.Join(m.home, ".local/share/perch/**", "escape"))
+	more, _ := filepath.Glob(filepath.Join(m.home, ".local/share/perch/skills/escape"))
+	if len(escaped)+len(more) != 0 {
+		t.Fatalf("wrote outside the Skills tree: %v %v", escaped, more)
+	}
+	m.assertNoSkillsInstalled()
+}
+
+// craftArchive builds a git-archive-shaped tarball with extra entries.
+func craftArchive(t *testing.T, commit string, extras ...tar.Header) []byte {
 	t.Helper()
 	var out bytes.Buffer
 	gz := gzip.NewWriter(&out)
@@ -267,7 +304,12 @@ func craftArchive(t *testing.T, commit string, extra tar.Header) []byte {
 		{tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": commit}}, ""},
 		{tar.Header{Name: "skills-x/", Typeflag: tar.TypeDir, Mode: 0755}, ""},
 		{tar.Header{Name: "skills-x/LICENSE", Typeflag: tar.TypeReg, Mode: 0644, Size: 4}, "MIT\n"},
-		{extra, "evil"[:extra.Size]},
+	}
+	for _, extra := range extras {
+		entries = append(entries, struct {
+			header tar.Header
+			body   string
+		}{extra, "evil"[:extra.Size]})
 	}
 	for _, e := range entries {
 		header := e.header
@@ -352,6 +394,38 @@ func TestInitVerifiesBedrockCredentialsFromTheConfiguredProfileOnly(t *testing.T
 	}
 	if !strings.Contains(m.terminal.output.String(), "Bedrock profile perch-init in eu-central-1: authenticated") {
 		t.Fatalf("missing credential status: %s", m.terminal.output.String())
+	}
+}
+
+func TestInitResolvesBedrockCredentialsInTheRunsIsolatedEnvironment(t *testing.T) {
+	m := newMachine(t)
+	m.useBedrock("perch-proc", "eu-central-1")
+	process := filepath.Join(m.home, "credential-process")
+	write(t, process, "#!/bin/sh\nenv > \"$HOME/credential-process-env\"\n"+
+		`echo '{"Version":1,"AccessKeyId":"AKIAPERCHPROCESSKEY0","SecretAccessKey":"process-fixture-secret"}'`+"\n")
+	if err := os.Chmod(process, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(m.home, ".aws/config"), "[profile perch-proc]\ncredential_process = "+process+
+		"\nendpoint_url = "+m.sts.url+"\n")
+	write(t, filepath.Join(m.home, ".aws/credentials"), "")
+	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_PROFILE", "CLAUDECODE", "ANTHROPIC_MODEL"} {
+		t.Setenv(name, "must-not-inherit")
+	}
+
+	if err := m.init(); err != nil {
+		t.Fatal(err)
+	}
+
+	env := read(t, filepath.Join(m.home, "credential-process-env"))
+	if strings.Contains(env, "must-not-inherit") || strings.Contains(env, "sk-ant-init-private-value") {
+		t.Fatalf("credential_process ran with Perch's environment instead of a Run's:\n%s", env)
+	}
+	if !strings.Contains(env, "AWS_PROFILE=perch-proc") {
+		t.Fatal("credential_process did not see the configured profile")
+	}
+	if len(m.sts.signers) != 1 || !strings.HasPrefix(m.sts.signers[0], "AKIAPERCHPROCESSKEY0/") {
+		t.Fatalf("want one STS call signed by the credential_process key, got %v", m.sts.signers)
 	}
 }
 
@@ -493,7 +567,7 @@ func (m *machineFixture) installClaudeInto(dir, version string) {
 func (m *machineFixture) init() error {
 	return perch.Execute(context.Background(), []string{"init"}, perch.Options{
 		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: fixedClock{},
-		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url, STSURL: m.sts.url,
+		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url,
 	})
 }
 
@@ -595,7 +669,7 @@ func (m *machineFixture) useBedrock(profile, region string) {
 	write(m.t, m.config, fmt.Sprintf("[cloud]\nauth = \"bedrock\"\nprofile = %q\nregion = %q\n[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n", profile, region))
 	write(m.t, filepath.Join(m.home, ".aws/credentials"),
 		"["+profile+"]\naws_access_key_id = AKIAPERCHINITPROFILE\naws_secret_access_key = perch-init-profile-secret\n")
-	write(m.t, filepath.Join(m.home, ".aws/config"), "[profile "+profile+"]\noutput = json\n")
+	write(m.t, filepath.Join(m.home, ".aws/config"), "[profile "+profile+"]\nendpoint_url = "+m.sts.url+"\n")
 }
 
 // stsServer answers GetCallerIdentity and records which key signed each call.
@@ -612,14 +686,18 @@ func newSTSServer(t *testing.T) *stsServer {
 	s := &stsServer{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if !strings.Contains(string(body), "Action=GetCallerIdentity") {
-			http.Error(w, "unexpected STS action", http.StatusBadRequest)
-			return
-		}
 		if scope := credentialScope.FindStringSubmatch(r.Header.Get("Authorization")); scope != nil {
 			s.signers = append(s.signers, scope[1]+"/"+scope[2]+"/"+scope[3])
 		}
 		w.Header().Set("Content-Type", "text/xml")
+		if strings.Contains(string(body), "Action=AssumeRole") {
+			fmt.Fprint(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>ASIAPERCHROLEFIXTURE</AccessKeyId><SecretAccessKey>role-fixture-secret</SecretAccessKey><SessionToken>role-fixture-token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials><AssumedRoleUser><Arn>arn:aws:sts::000000000000:assumed-role/perch/fixture</Arn><AssumedRoleId>AROAFIXTURE:fixture</AssumedRoleId></AssumedRoleUser></AssumeRoleResult><ResponseMetadata><RequestId>fixture</RequestId></ResponseMetadata></AssumeRoleResponse>`)
+			return
+		}
+		if !strings.Contains(string(body), "Action=GetCallerIdentity") {
+			http.Error(w, "unexpected STS action", http.StatusBadRequest)
+			return
+		}
 		if s.reject != "" {
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprintf(w, `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>%s</Code><Message>rejected by fixture</Message></Error><RequestId>fixture</RequestId></ErrorResponse>`, s.reject)

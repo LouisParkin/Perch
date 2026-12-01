@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -46,47 +45,60 @@ func verifyCredentials(ctx context.Context, config machineConfig, options Option
 			return "", fmt.Errorf("check the Anthropic API key from %s: unexpected %s", config.Cloud.APIKeyEnv, resp.Status)
 		}
 	case "bedrock":
-		return verifyBedrock(ctx, config.Cloud.Profile, config.Cloud.Region, options.STSURL)
+		return verifyBedrock(ctx, config.Cloud.Profile, config.Cloud.Region)
 	default:
 		return "", fmt.Errorf("unsupported Cloud authentication method %q", config.Cloud.Auth)
 	}
 }
 
+// bedrockCheckCommand is the hidden subcommand that authenticates a Bedrock
+// profile from inside a Run-shaped environment.
+const bedrockCheckCommand = "__perch-check-bedrock"
+
 // verifyBedrock authenticates the profile with STS GetCallerIdentity, which
-// needs no permissions. It resolves credentials and region the way a Run's
-// isolated child does: the named profile in ~/.aws, never ambient AWS_*
-// variables or endpoint overrides.
-func verifyBedrock(ctx context.Context, profile, region, endpoint string) (string, error) {
-	home, err := os.UserHomeDir()
+// needs no permissions. The check runs in a child perch process with the same
+// scratch environment as a Run's Claude Code child (ADR-0003), so credential
+// resolution, credential_process and SSO helpers see exactly what a Run sees,
+// and ambient AWS_* settings in Perch's own environment cannot make it pass.
+func verifyBedrock(ctx context.Context, profile, region string) (string, error) {
+	executable, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	configFiles := []string{filepath.Join(home, ".aws", "config")}
-	credentialFiles := []string{filepath.Join(home, ".aws", "credentials")}
-	if region == "" {
-		shared, err := awsconfig.LoadSharedConfigProfile(ctx, profile, func(o *awsconfig.LoadSharedConfigOptions) {
-			o.ConfigFiles, o.CredentialsFiles = configFiles, credentialFiles
-		})
-		if err != nil {
-			return "", fmt.Errorf("read Bedrock profile %s: %w", profile, err)
+	cmd := processCommand(ctx, executable, bedrockCheckCommand)
+	cmd.Env = append(scratchEnvironment(), "AWS_PROFILE="+profile)
+	if region != "" {
+		cmd.Env = append(cmd.Env, "AWS_REGION="+region)
+	}
+	stdout, stderr := &limitedBuffer{limit: 4 << 10}, &limitedBuffer{limit: 16 << 10}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimPrefix(strings.TrimSpace(stderr.String()), "perch: ")
+		if detail == "" {
+			detail = err.Error()
 		}
-		region = shared.Region
+		return "", fmt.Errorf("AWS did not authenticate Bedrock profile %s: %s", profile, detail)
 	}
-	if region == "" {
-		return "", fmt.Errorf("Bedrock profile %s has no region; set cloud.region", profile)
+	resolved, ok := strings.CutPrefix(strings.TrimSpace(stdout.String()), "authenticated ")
+	if !ok {
+		return "", fmt.Errorf("Bedrock credential check for profile %s gave no result", profile)
 	}
-	cfg, err := awsconfig.LoadDefaultConfig(ctx,
-		awsconfig.WithSharedConfigProfile(profile), awsconfig.WithRegion(region),
-		awsconfig.WithSharedConfigFiles(configFiles), awsconfig.WithSharedCredentialsFiles(credentialFiles))
+	return fmt.Sprintf("Bedrock profile %s in %s: authenticated", profile, resolved), nil
+}
+
+// checkBedrockHere runs inside the child started by verifyBedrock and reads
+// the profile and region only from its scratch environment.
+func checkBedrockHere(ctx context.Context) error {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx)
 	if err != nil {
-		return "", fmt.Errorf("load Bedrock profile %s: %w", profile, err)
+		return fmt.Errorf("load profile: %w", err)
 	}
-	if endpoint == "" {
-		endpoint = "https://sts." + region + ".amazonaws.com"
+	if cfg.Region == "" {
+		return fmt.Errorf("the profile has no region; set cloud.region")
 	}
-	client := sts.NewFromConfig(cfg, func(o *sts.Options) { o.BaseEndpoint = &endpoint })
-	if _, err := client.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}); err != nil {
-		return "", fmt.Errorf("AWS did not authenticate Bedrock profile %s in %s: %w", profile, region, err)
+	if _, err := sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}); err != nil {
+		return err
 	}
-	return fmt.Sprintf("Bedrock profile %s in %s: authenticated", profile, region), nil
+	_, err = fmt.Fprintf(os.Stdout, "authenticated %s\n", cfg.Region)
+	return err
 }
