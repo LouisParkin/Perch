@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // SkillsArchive pins the Skills fork to one commit and the SHA256 of its
@@ -79,8 +81,17 @@ func ensureSkills(ctx context.Context, pin SkillsArchive) (string, bool, error) 
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return "", false, err
 	}
-	// A killed init leaves its staging directory behind; nothing in it was
-	// ever verified, so it is discarded rather than resumed.
+	unlock, err := lockSkills(ctx, filepath.Dir(parent))
+	if err != nil {
+		return "", false, err
+	}
+	defer unlock()
+	if skillsVerified(dir, pin) {
+		return dir, false, nil
+	}
+	// With the lock held no other init is running here, so any staging
+	// directory is left over from a killed init. Nothing in it was ever
+	// verified, so it is discarded rather than resumed.
 	stale, err := filepath.Glob(filepath.Join(parent, ".partial-*"))
 	if err != nil {
 		return "", false, err
@@ -128,6 +139,32 @@ func ensureSkills(ctx context.Context, pin SkillsArchive) (string, bool, error) 
 		return "", false, err
 	}
 	return dir, true, nil
+}
+
+// lockSkills takes the cross-process lock that serialises Skills
+// installation, from cleaning up staging until publication. It polls so that
+// cancelling ctx still stops a waiting init.
+func lockSkills(ctx context.Context, data string) (func(), error) {
+	file, err := os.OpenFile(filepath.Join(data, ".skills.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { file.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			file.Close()
+			return nil, fmt.Errorf("lock Skills installation: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			file.Close()
+			return nil, fmt.Errorf("waiting for another perch init to finish installing the Skills: %w", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func skillsVerified(dir string, pin SkillsArchive) bool {

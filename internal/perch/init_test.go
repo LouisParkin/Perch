@@ -18,7 +18,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
@@ -102,6 +104,20 @@ func TestInitResumesAfterAFailedClaudeCodeInstall(t *testing.T) {
 	}
 	if len(m.machine.installs) != 2 {
 		t.Fatalf("want the rerun to retry the install once, got %v", m.machine.installs)
+	}
+}
+
+func TestInitRedactsCredentialsInStepFailures(t *testing.T) {
+	m := newMachine(t)
+	m.machine.fail = errors.New("installer said token=fixture-private-value and failed")
+
+	err := m.init()
+
+	if err == nil {
+		t.Fatal("accepted a failed install")
+	}
+	if strings.Contains(m.terminal.output.String(), "fixture-private-value") || strings.Contains(err.Error(), "fixture-private-value") {
+		t.Fatalf("printed a credential from the installer's output:\n%s", m.terminal.output.String())
 	}
 }
 
@@ -474,6 +490,41 @@ func TestInitReportsEveryFailingStepAndKeepsTheRest(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(m.home, ".local/share/perch/skills", m.skills.pin.Commit, "LICENSE")); err != nil {
 		t.Fatalf("a failing step stopped the independent Skills step: %v", err)
+	}
+}
+
+func TestInitWaitsForAnotherInitBeforeTouchingItsStaging(t *testing.T) {
+	m := newMachine(t)
+	m.installClaude("2.1.332")
+	data := filepath.Join(m.home, ".local/share/perch")
+	live := filepath.Join(data, "skills/.partial-live")
+	write(t, filepath.Join(live, "archive.tar.gz"), "another perch init is still downloading this")
+	// Stand in for a concurrent perch init by holding its lock.
+	lock, err := os.OpenFile(filepath.Join(data, ".skills.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- m.init() }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("init finished while another init held the Skills lock: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Fatalf("deleted another init's live staging directory: %v", err)
+	}
+
+	lock.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "skills", m.skills.pin.Commit, "LICENSE")); err != nil {
+		t.Fatalf("Skills not installed once the lock was free: %v", err)
 	}
 }
 

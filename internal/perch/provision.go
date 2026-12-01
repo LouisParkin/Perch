@@ -25,6 +25,12 @@ func initMachine(ctx context.Context, options Options) error {
 		{"Skills", installSkills},
 		{"Cloud credentials", checkCredentials},
 	}
+	// Step failures can carry installer or SDK output, so terminal lines are
+	// scrubbed like returned errors.
+	redact := redactor("")
+	if config, err := loadConfig(options.ConfigFile); err == nil {
+		redact = redactor(config.Cloud.APIKeyEnv)
+	}
 	var failures []error
 	for _, step := range steps {
 		status, err := step.run(ctx, options)
@@ -32,7 +38,7 @@ func initMachine(ctx context.Context, options Options) error {
 			failures = append(failures, fmt.Errorf("%s: %w", step.name, err))
 			status = "FAILED: " + err.Error()
 		}
-		if err := options.Terminal.Show(fmt.Sprintf("%s: %s\n", step.name, status)); err != nil {
+		if err := options.Terminal.Show(redact(fmt.Sprintf("%s: %s\n", step.name, status))); err != nil {
 			return err
 		}
 	}
