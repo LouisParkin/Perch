@@ -82,6 +82,11 @@ the shared understanding. Perch commits the resulting design files with
 `Perch-Checkpoint: grill` and prints a token report. **Cloud calls cost money;
 this skeleton does not yet enforce a spending cap.**
 
+Feature descriptions and grill answers are sent **verbatim** to the configured
+Cloud model, including any secrets you enter. Do not include credentials you do
+not want to disclose to that Provider. Redaction protects Perch's saved Run
+records; it does not filter model input.
+
 Run metadata and redacted transcripts are private files under `.perch/runs/<slug>/`.
 Claude's own unredacted session files are private, temporary, and removed when
 Perch exits normally, including handled errors and Ctrl-C; an uncatchable crash can
