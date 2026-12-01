@@ -1,0 +1,287 @@
+package perch
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+)
+
+const testedClaudeVersion = "2.1.332"
+
+const grillSteering = `Run only mattpocock-skills:grill-with-docs, using
+mattpocock-skills:grilling and mattpocock-skills:domain-modeling as needed.
+Read the Project's AGENTS.md or CLAUDE.md first, if present. Do not spawn
+sub-agents or start other Stages. Use Read, Glob and Grep instead of Bash.
+Ask questions as ordinary text, not AskUserQuestion: Perch owns terminal Q&A.
+Record settled terms and decisions in GLOSSARY.md and docs/adr/ as you go.
+Do not implement code, commit, push, or access the network.
+Summarize the shared understanding when the design is settled. Perch, not
+the model, obtains final developer approval and makes the Checkpoint.`
+
+type ClaudeRunner struct {
+	Executable string
+}
+
+func (r *ClaudeRunner) Start(ctx context.Context, request StageRequest) (Turn, error) {
+	if err := os.Mkdir(request.ConfigDirectory, 0700); err != nil {
+		return Turn{}, fmt.Errorf("create empty Claude config directory: %w", err)
+	}
+	return r.run(ctx, request, "", request.Prompt)
+}
+
+func (r *ClaudeRunner) Continue(ctx context.Context, request StageRequest, session, answer string) (Turn, error) {
+	if session == "" {
+		return Turn{}, fmt.Errorf("cannot continue without a session ID")
+	}
+	return r.run(ctx, request, session, answer)
+}
+
+func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, prompt string) (turn Turn, err error) {
+	redact := redactor(request.Cloud.APIKeyEnv)
+	var transcript bytes.Buffer
+	defer func() {
+		turn.Transcript = []byte(redact(transcript.String()))
+		if err != nil {
+			turn.Done = false
+			err = fmt.Errorf("%s", redact(err.Error()))
+		}
+	}()
+	env, err := cloudEnvironment(request)
+	if err != nil {
+		return turn, err
+	}
+	permissions := map[string]any{
+		"blockReadsOutsideWorkingDirectories":  true,
+		"blockWritesOutsideWorkingDirectories": true,
+		"deny": []string{
+			"Edit(/" + filepath.ToSlash(request.SkillsDirectory) + "/**)",
+			"Read(.env)", "Read(.env.*)", "Read(**/.aws/**)", "Read(**/.ssh/**)",
+			"Edit(.git)", "Edit(.git/**)", "Edit(.claude/**)", "Edit(.perch/**)",
+		},
+	}
+	settings, err := json.Marshal(map[string]any{"permissions": permissions})
+	if err != nil {
+		return turn, err
+	}
+	args := []string{
+		"-p", "--plugin-dir", request.SkillsDirectory,
+		"--setting-sources", "user", "--permission-mode", "dontAsk",
+		"--output-format", "stream-json", "--verbose",
+		"--model", request.Cloud.Model,
+		"--tools", "Read,Glob,Grep,Edit,Write,Skill",
+		"--allowedTools", "Skill,Read(/" + filepath.ToSlash(request.Directory) + "/**),Edit(/" + filepath.ToSlash(request.Directory) + "/**)",
+		"--disallowedTools", "Bash,Task,Agent,WebFetch,WebSearch,Workflow,EnterWorktree,ExitWorktree,mcp__*",
+		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
+		"--add-dir", request.SkillsDirectory,
+		"--settings", string(settings), "--append-system-prompt", grillSteering,
+	}
+	if session != "" {
+		args = append(args, "--resume", session)
+	}
+	args = append(args, "--", prompt)
+	executable := r.Executable
+	if executable == "" {
+		executable = "claude"
+	}
+	cmd := processCommand(ctx, executable, args...)
+	cmd.Dir, cmd.Env = request.Directory, env
+	// A nil Stdin makes os/exec connect the child to /dev/null.
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return turn, err
+	}
+	stderr := &limitedBuffer{limit: 64 * 1024}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return turn, fmt.Errorf("start Claude Code: %w", err)
+	}
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var resultSeen bool
+	var initSession string
+	for scanner.Scan() {
+		if transcript.Len()+len(scanner.Bytes()) > 16*1024*1024 {
+			err = fmt.Errorf("Claude transcript exceeded 16 MiB")
+			break
+		}
+		transcript.Write(scanner.Bytes())
+		transcript.WriteByte('\n')
+		var event struct {
+			Type      string `json:"type"`
+			Subtype   string `json:"subtype"`
+			SessionID string `json:"session_id"`
+			Result    string `json:"result"`
+			IsError   bool   `json:"is_error"`
+			Usage     *Usage `json:"usage"`
+		}
+		if decodeErr := json.Unmarshal(scanner.Bytes(), &event); decodeErr != nil {
+			err = fmt.Errorf("invalid Claude stream-json event: %w", decodeErr)
+			break
+		}
+		if event.Type == "system" && event.Subtype == "init" {
+			if initSession != "" {
+				err = fmt.Errorf("duplicate Claude system/init")
+				break
+			}
+			if err = validateInit(scanner.Bytes()); err != nil {
+				break
+			}
+			initSession = event.SessionID
+			if initSession == "" || (session != "" && session != initSession) {
+				err = fmt.Errorf("Claude system/init has a missing or unexpected session ID")
+				break
+			}
+			continue
+		}
+		if initSession == "" {
+			err = fmt.Errorf("Claude emitted %s before system/init", event.Type)
+			break
+		}
+		if event.Type == "result" {
+			if resultSeen || event.SessionID != initSession {
+				err = fmt.Errorf("duplicate result or mismatched Claude session ID")
+				break
+			}
+			if event.Usage == nil || event.Usage.Input < 0 || event.Usage.Output < 0 ||
+				event.Usage.CacheCreation < 0 || event.Usage.CacheRead < 0 {
+				err = fmt.Errorf("Claude result has missing or invalid usage")
+				break
+			}
+			turn.Text, turn.SessionID, turn.Usage = event.Result, event.SessionID, *event.Usage
+			turn.Done = event.Subtype == "success" && !event.IsError
+			resultSeen = true
+			if !turn.Done {
+				err = fmt.Errorf("Claude turn failed (%s): %s", event.Subtype, event.Result)
+				break
+			}
+		}
+	}
+	if scanErr := scanner.Err(); err == nil && scanErr != nil {
+		err = fmt.Errorf("read Claude stream: %w", scanErr)
+	}
+	if err != nil {
+		_ = cmd.Cancel()
+	}
+	waitErr := cmd.Wait()
+	if stderr.Len() > 0 {
+		event, _ := json.Marshal(map[string]string{"type": "perch_stderr", "text": stderr.String()})
+		transcript.Write(event)
+		transcript.WriteByte('\n')
+	}
+	if err != nil {
+		return turn, err
+	}
+	if waitErr != nil {
+		return turn, fmt.Errorf("Claude Code exited: %w: %s", waitErr, stderr.String())
+	}
+	if !resultSeen {
+		return turn, fmt.Errorf("Claude stream ended without a result: %s", stderr.String())
+	}
+	return turn, nil
+}
+
+func validateInit(data []byte) error {
+	var init struct {
+		Version        string   `json:"claude_code_version"`
+		PermissionMode string   `json:"permissionMode"`
+		Tools          []string `json:"tools"`
+		Skills         []string `json:"skills"`
+		PluginErrors   []any    `json:"plugin_errors"`
+		Errors         []any    `json:"errors"`
+		Plugins        []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(data, &init); err != nil {
+		return fmt.Errorf("invalid Claude system/init: %w", err)
+	}
+	if init.Version != testedClaudeVersion {
+		return fmt.Errorf("unsupported Claude Code version %q; this Perch release supports %s", init.Version, testedClaudeVersion)
+	}
+	if init.PermissionMode != "dontAsk" {
+		return fmt.Errorf("Claude must use dontAsk permission mode, got %q", init.PermissionMode)
+	}
+	if len(init.PluginErrors) > 0 || len(init.Errors) > 0 {
+		return fmt.Errorf("Claude system/init reports plugin errors")
+	}
+	found := false
+	for _, plugin := range init.Plugins {
+		if plugin.Name == "mattpocock-skills" {
+			found = true
+		} else if plugin.Path != "builtin" {
+			return fmt.Errorf("unexpected Claude plugin %q in isolated Run", plugin.Name)
+		}
+	}
+	if !found {
+		return fmt.Errorf("Claude system/init is missing the mattpocock-skills plugin; check skills.directory")
+	}
+	if !slices.Contains(init.Tools, "Skill") {
+		return fmt.Errorf("Claude system/init is missing the Skill tool")
+	}
+	for _, skill := range []string{"grill-with-docs", "grilling", "domain-modeling"} {
+		if !slices.Contains(init.Skills, "mattpocock-skills:"+skill) {
+			return fmt.Errorf("Claude system/init is missing mattpocock-skills:%s", skill)
+		}
+	}
+	return nil
+}
+
+func cloudEnvironment(request StageRequest) ([]string, error) {
+	var env []string
+	for _, key := range []string{"PATH", "HOME", "LANG", "TERM"} {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	env = append(env, "CLAUDE_CONFIG_DIR="+request.ConfigDirectory,
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+	switch request.Cloud.Auth {
+	case "api-key":
+		value := os.Getenv(request.Cloud.APIKeyEnv)
+		if value == "" {
+			return nil, fmt.Errorf("credential environment variable %s is empty", request.Cloud.APIKeyEnv)
+		}
+		env = append(env, "ANTHROPIC_API_KEY="+value)
+	case "bedrock":
+		if request.Cloud.Profile == "" && request.Cloud.Region == "" {
+			return nil, fmt.Errorf("Bedrock requires a profile or region")
+		}
+		profile := request.Cloud.Profile
+		if profile == "" {
+			profile = "default"
+		}
+		env = append(env, "CLAUDE_CODE_USE_BEDROCK=1", "AWS_PROFILE="+profile, "AWS_SDK_LOAD_CONFIG=1")
+		if request.Cloud.Region != "" {
+			env = append(env, "AWS_REGION="+request.Cloud.Region)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported Cloud authentication method %q", request.Cloud.Auth)
+	}
+	for _, name := range []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"} {
+		env = append(env, name+"="+request.Cloud.Model)
+	}
+	return env, nil
+}
+
+type limitedBuffer struct {
+	buffer bytes.Buffer
+	limit  int
+}
+
+func (b *limitedBuffer) Len() int       { return b.buffer.Len() }
+func (b *limitedBuffer) String() string { return b.buffer.String() }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	size := len(p)
+	if remaining := b.limit - b.Len(); remaining > 0 {
+		b.buffer.Write(p[:min(remaining, size)])
+	}
+	return size, nil
+}

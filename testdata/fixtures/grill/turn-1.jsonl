@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","session_id":"fixture-session","result":"Should the rate limit be global or per client?","usage":{"input_tokens":10,"output_tokens":3}}

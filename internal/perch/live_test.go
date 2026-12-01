@@ -1,0 +1,170 @@
+package perch_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LouisParkin/Perch/internal/perch"
+)
+
+// This paid acceptance check stops at the confirmed grill Checkpoint.
+func TestLiveFeatureGrill(t *testing.T) {
+	if os.Getenv("PERCH_LIVE") != "1" {
+		t.Skip("set PERCH_LIVE=1 to make paid Bedrock calls")
+	}
+	skills, model, capture := os.Getenv("PERCH_LIVE_SKILLS"), os.Getenv("PERCH_LIVE_MODEL"), os.Getenv("PERCH_LIVE_CAPTURE")
+	if skills == "" || model == "" || !filepath.IsAbs(capture) {
+		t.Fatal("set PERCH_LIVE_SKILLS, PERCH_LIVE_MODEL and an absolute PERCH_LIVE_CAPTURE directory")
+	}
+	if got := git(t, skills, "rev-parse", "HEAD"); got != "255351f0a1d3a3a1b6fcf87200c1110f5e8c5777" {
+		t.Fatal("live check requires the pinned Skills commit")
+	}
+	if err := os.Mkdir(capture, 0700); err != nil {
+		t.Fatal("capture directory must not already exist:", err)
+	}
+	project := filepath.Join(t.TempDir(), "project")
+	cmd := exec.Command("git", "clone", "--quiet", "https://github.com/LouisParkin/perch-demo-api.git", project)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("clone public demo Project: %v: %s", err, output)
+	}
+	sourceCommit := git(t, project, "rev-parse", "HEAD")
+	git(t, project, "config", "user.name", "Perch Acceptance")
+	git(t, project, "config", "user.email", "perch@example.invalid")
+	ignore := filepath.Join(project, ".gitignore")
+	data, err := os.ReadFile(ignore)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	write(t, ignore, string(data)+"\n.perch/\n")
+	write(t, filepath.Join(project, ".perch.toml"), "[commands]\ntest = \"go test ./...\"\n")
+	git(t, project, "add", ".gitignore", ".perch.toml")
+	git(t, project, "commit", "-qm", "Configure disposable acceptance Project")
+	base := git(t, project, "rev-parse", "HEAD")
+
+	config := filepath.Join(t.TempDir(), "config.toml")
+	profile := os.Getenv("AWS_PROFILE")
+	if profile == "" {
+		profile = "default"
+	}
+	write(t, config, fmt.Sprintf("[cloud]\nauth = \"bedrock\"\nprofile = %q\n[slots.frontier]\nmodel = %q\n[skills]\ndirectory = %q\n",
+		profile, model, skills))
+	answer := "Use the direct client IP, with no trust in forwarded headers. Use an in-memory fixed window of 60 requests per minute per client for the existing Visit route GET /{code} only. Keep POST /links, GET /links/{code} and /health unrestricted. Return a JSON 429 error with Retry-After on excess requests; a rejected request must not count as a Visit. Start each client's window at its first request. Expire idle entries and cap tracked clients at 10000; evict expired entries first, otherwise reject a new client with 429 rather than losing a live counter. No distributed storage, authentication or new dependencies. This is design only, not implementation. Record Rate limit in GLOSSARY.md and an ADR explaining per-client versus global limiting and the fixed-window tradeoff. These answers settle the scope; summarize our shared understanding after writing those design records."
+	editor := filepath.Join(t.TempDir(), "editor")
+	write(t, editor, "#!/bin/sh\nprintf '%s' '"+strings.ReplaceAll(answer, "'", "'\\''")+"' > \"$1\"\n")
+	if err := os.Chmod(editor, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	runner := &liveRecorder{t: t, runner: &perch.ClaudeRunner{}, capture: capture, tree: base + "^{tree}", base: base}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	err = perch.Execute(ctx, []string{"feature", "add per-client rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner,
+		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"), &output, editor), Clock: perch.WallClock{},
+	})
+	if err != nil {
+		t.Fatalf("live grill: %v\n%s", err, output.String())
+	}
+	t.Log(output.String())
+	if got := git(t, project, "rev-parse", "HEAD"); got != base {
+		t.Fatal("live Run changed the developer checkout")
+	}
+	if got := git(t, project, "status", "--porcelain"); got != "" {
+		t.Fatal("live Run changed files in the developer checkout")
+	}
+	worktree := filepath.Join(project, ".perch/worktrees/add-per-client-rate-limiting")
+	changed := git(t, worktree, "diff", "--name-only", base, "HEAD")
+	if !strings.Contains(changed, "GLOSSARY.md") || !strings.Contains(changed, "docs/adr/") {
+		t.Fatalf("live grill did not record both design artifacts: %s", changed)
+	}
+	if !strings.Contains(git(t, worktree, "log", "-1", "--format=%B"), "Perch-Checkpoint: grill") {
+		t.Fatal("live grill was not checkpointed")
+	}
+	metadata, err := json.MarshalIndent(map[string]any{
+		"description": "add per-client rate limiting", "answers": []string{answer, "/approve"},
+		"source_repo": "LouisParkin/perch-demo-api", "source_commit": sourceCommit,
+		"model": model, "turns": runner.calls, "output": output.String(),
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(capture, "recording.json"), string(metadata))
+}
+
+type liveRecorder struct {
+	t       *testing.T
+	runner  perch.StageRunner
+	capture string
+	tree    string
+	base    string
+	calls   int
+}
+
+func (r *liveRecorder) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
+	turn, err := r.runner.Start(ctx, request)
+	r.record(request, turn)
+	return turn, err
+}
+
+func (r *liveRecorder) Continue(ctx context.Context, request perch.StageRequest, session, answer string) (perch.Turn, error) {
+	turn, err := r.runner.Continue(ctx, request, session, answer)
+	r.record(request, turn)
+	return turn, err
+}
+
+func (r *liveRecorder) record(request perch.StageRequest, turn perch.Turn) {
+	r.calls++
+	var events bytes.Buffer
+	for _, line := range bytes.Split(turn.Transcript, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var event map[string]any
+		if err := json.Unmarshal(line, &event); err != nil {
+			r.t.Fatal(err)
+		}
+		// Keep the actual init/result contract, not upstream Skill text or tool bodies.
+		if event["type"] != "result" && !(event["type"] == "system" && event["subtype"] == "init") {
+			continue
+		}
+		for _, key := range []string{"messaging_socket_path", "memory_paths", "original_cwd"} {
+			delete(event, key)
+		}
+		data, err := json.Marshal(event)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		text := strings.NewReplacer(request.Directory, "/fixture/project",
+			request.ConfigDirectory, "/fixture/claude", request.SkillsDirectory, "/fixture/skills").Replace(string(data))
+		text = regexp.MustCompile(`:[0-9]{12}:`).ReplaceAllString(text, ":000000000000:")
+		events.WriteString(text)
+		events.WriteByte('\n')
+	}
+	write(r.t, filepath.Join(r.capture, fmt.Sprintf("turn-%d.jsonl", r.calls)), events.String())
+	git(r.t, request.Directory, "add", "--all")
+	tree := git(r.t, request.Directory, "write-tree")
+	patch := git(r.t, request.Directory, "diff", "--binary", r.tree, tree)
+	write(r.t, filepath.Join(r.capture, fmt.Sprintf("turn-%d.patch", r.calls)), patch+"\n")
+	for _, path := range strings.Split(git(r.t, request.Directory, "diff", "--name-only", r.base, tree), "\n") {
+		if path == "" || git(r.t, request.Directory, "ls-tree", "--name-only", r.base, "--", path) == "" {
+			continue
+		}
+		cmd := exec.Command("git", "show", r.base+":"+path)
+		cmd.Dir = request.Directory
+		content, err := cmd.Output()
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		write(r.t, filepath.Join(r.capture, "base", path), string(content))
+	}
+	r.tree = tree
+}

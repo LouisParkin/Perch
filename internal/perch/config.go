@@ -1,0 +1,102 @@
+package perch
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var anthropicModel = regexp.MustCompile(`^claude-[a-z0-9-]+-[0-9][a-z0-9-]*$`)
+var bedrockModel = regexp.MustCompile(`^(?:(?:us|eu|apac|global|us-gov)\.)?anthropic\.claude-[a-z0-9.-]+(?::[0-9]+)?$`)
+var bedrockProfile = regexp.MustCompile(`^arn:(?:aws|aws-us-gov|aws-cn):bedrock:[a-z0-9-]+:[0-9]{12}:(?:application-inference-profile|inference-profile)/[A-Za-z0-9._:-]+$`)
+
+type commands struct {
+	Test string `toml:"test"`
+}
+
+type machineConfig struct {
+	Cloud struct {
+		Auth      string `toml:"auth"`
+		APIKeyEnv string `toml:"api_key_env"`
+		Profile   string `toml:"profile"`
+		Region    string `toml:"region"`
+	} `toml:"cloud"`
+	Slots map[string]struct {
+		Model string `toml:"model"`
+	} `toml:"slots"`
+	Skills struct {
+		Directory string `toml:"directory"`
+	} `toml:"skills"`
+}
+
+func loadConfig(path string) (machineConfig, error) {
+	var config machineConfig
+	if path == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return config, err
+		}
+		path = filepath.Join(dir, "perch", "config.toml")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return config, fmt.Errorf("read machine config %s: %w", path, err)
+	}
+	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&config); err != nil {
+		return config, fmt.Errorf("parse machine config: %w", err)
+	}
+	if config.Slots["frontier"].Model == "" {
+		return config, fmt.Errorf("machine config requires slots.frontier.model (exact model ID or inference-profile ARN)")
+	}
+	for slot, settings := range config.Slots {
+		if slot != "frontier" && slot != "workhorse" && slot != "fast" {
+			return config, fmt.Errorf("unknown Cloud slot %q", slot)
+		}
+		model := strings.TrimSpace(settings.Model)
+		valid := anthropicModel.MatchString(model)
+		if config.Cloud.Auth == "bedrock" {
+			valid = bedrockModel.MatchString(model) || bedrockProfile.MatchString(model)
+		}
+		if !valid || model != settings.Model {
+			return config, fmt.Errorf("slots.%s.model must be an exact model ID or inference-profile ARN, not an alias", slot)
+		}
+	}
+	switch config.Cloud.Auth {
+	case "api-key":
+		if config.Cloud.APIKeyEnv == "" {
+			config.Cloud.APIKeyEnv = "ANTHROPIC_API_KEY"
+		}
+		if !environmentName.MatchString(config.Cloud.APIKeyEnv) {
+			return config, fmt.Errorf("cloud.api_key_env must be an environment variable name")
+		}
+		if os.Getenv(config.Cloud.APIKeyEnv) == "" {
+			return config, fmt.Errorf("credential environment variable %s is empty", config.Cloud.APIKeyEnv)
+		}
+	case "bedrock":
+		if config.Cloud.Profile == "" && config.Cloud.Region == "" {
+			return config, fmt.Errorf("Bedrock requires cloud.profile or cloud.region")
+		}
+		if config.Cloud.Profile == "" {
+			config.Cloud.Profile = "default"
+		}
+	default:
+		return config, fmt.Errorf("cloud.auth must be api-key or bedrock")
+	}
+	if !filepath.IsAbs(config.Skills.Directory) {
+		return config, fmt.Errorf("skills.directory must be the absolute path to the pinned Skills checkout")
+	}
+	return config, nil
+}
+
+func (c machineConfig) frontier() CloudSlotConfig {
+	return CloudSlotConfig{
+		Auth: c.Cloud.Auth, Model: c.Slots["frontier"].Model,
+		APIKeyEnv: c.Cloud.APIKeyEnv, Profile: c.Cloud.Profile, Region: c.Cloud.Region,
+	}
+}

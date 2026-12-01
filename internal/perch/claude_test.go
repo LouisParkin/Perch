@@ -1,0 +1,280 @@
+package perch_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/LouisParkin/Perch/internal/perch"
+)
+
+func TestClaudeRunnerIsolatesEnvironmentAndContinuesRecordedTurn(t *testing.T) {
+	for _, auth := range []string{"api-key", "bedrock"} {
+		t.Run(auth, func(t *testing.T) {
+			runner, req := newClaudeProcess(t)
+			req.Cloud = perch.CloudSlotConfig{Auth: auth, Model: "exact-model-id", APIKeyEnv: "PERCH_CONTRACT_KEY",
+				Profile: "perch-test-profile", Region: "eu-west-1"}
+			for _, name := range []string{"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_USE_VERTEX",
+				"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+				"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE"} {
+				t.Setenv(name, "must-not-inherit")
+			}
+			t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+			turn, err := runner.Start(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !turn.Done || !strings.Contains(turn.Text, "Q1") || turn.Usage.Output != 1735 ||
+				turn.Usage.CacheRead != 64884 {
+				t.Fatalf("lost recorded turn: %+v", turn)
+			}
+			record := processRecord(t, req.Directory)
+			if record.Stdin != "" {
+				t.Fatal("child inherited terminal stdin")
+			}
+			env := map[string]string{}
+			for _, entry := range record.Env {
+				key, value, _ := strings.Cut(entry, "=")
+				env[key] = value
+				if value == "must-not-inherit" {
+					t.Fatalf("inherited %s", key)
+				}
+			}
+			if env["CLAUDE_CONFIG_DIR"] != req.ConfigDirectory {
+				t.Fatal("missing isolated config directory")
+			}
+			if auth == "api-key" {
+				if env["ANTHROPIC_API_KEY"] != "sk-ant-contract-private-value" || env["CLAUDE_CODE_USE_BEDROCK"] != "" {
+					t.Fatalf("wrong API-key environment")
+				}
+			} else if env["AWS_PROFILE"] != "perch-test-profile" || env["AWS_REGION"] != "eu-west-1" ||
+				env["CLAUDE_CODE_USE_BEDROCK"] != "1" || env["ANTHROPIC_API_KEY"] != "" {
+				t.Fatalf("wrong Bedrock environment")
+			}
+			for flag, value := range map[string]string{
+				"--permission-mode": "dontAsk", "--setting-sources": "user",
+				"--output-format": "stream-json", "--model": "exact-model-id",
+				"--plugin-dir": req.SkillsDirectory,
+			} {
+				if got := argument(record.Args, flag); got != value {
+					t.Fatalf("%s = %q, want %q", flag, got, value)
+				}
+			}
+			if slices.Contains(record.Args, "--bare") || !slices.Contains(record.Args, "--strict-mcp-config") {
+				t.Fatalf("unsafe flags: %v", record.Args)
+			}
+			if record.Args[len(record.Args)-2] != "--" || record.Args[len(record.Args)-1] != req.Prompt {
+				t.Fatal("prompt must follow --")
+			}
+			if !strings.Contains(argument(record.Args, "--append-system-prompt"), "AGENTS.md") {
+				t.Fatal("missing Project instructions steering")
+			}
+			var settings struct {
+				Permissions struct {
+					BlockReads  bool `json:"blockReadsOutsideWorkingDirectories"`
+					BlockWrites bool `json:"blockWritesOutsideWorkingDirectories"`
+				} `json:"permissions"`
+			}
+			if err := json.Unmarshal([]byte(argument(record.Args, "--settings")), &settings); err != nil {
+				t.Fatal(err)
+			}
+			if !settings.Permissions.BlockReads || !settings.Permissions.BlockWrites ||
+				!strings.Contains(argument(record.Args, "--disallowedTools"), "Bash") {
+				t.Fatal("grill must confine file tools and disable shell execution")
+			}
+			_, err = runner.Continue(context.Background(), req, turn.SessionID, "Use Kubernetes.")
+			if err != nil {
+				t.Fatal(err)
+			}
+			record = processRecord(t, req.Directory)
+			if argument(record.Args, "--resume") != turn.SessionID || record.Args[len(record.Args)-1] != "Use Kubernetes." {
+				t.Fatal("continuation lost session or answer")
+			}
+		})
+	}
+}
+
+func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func([]map[string]any) []map[string]any
+		want   string
+	}{
+		{"valid stream", func(events []map[string]any) []map[string]any {
+			return events
+		}, ""},
+		{"unsupported version", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "99.0.0"
+			return events
+		}, "unsupported Claude Code version"},
+		{"missing plugin", func(events []map[string]any) []map[string]any {
+			events[0]["plugins"] = []any{}
+			return events
+		}, "mattpocock-skills plugin"},
+		{"plugin errors", func(events []map[string]any) []map[string]any {
+			events[0]["plugin_errors"] = []string{"failed to load"}
+			return events
+		}, "plugin errors"},
+		{"missing Skill tool", func(events []map[string]any) []map[string]any {
+			events[0]["tools"] = []string{"Read"}
+			return events
+		}, "Skill tool"},
+		{"wrong permissions", func(events []map[string]any) []map[string]any {
+			events[0]["permissionMode"] = "auto"
+			return events
+		}, "dontAsk"},
+		{"no init", func(events []map[string]any) []map[string]any {
+			return events[1:]
+		}, "before system/init"},
+		{"missing result", func(events []map[string]any) []map[string]any {
+			return events[:len(events)-1]
+		}, "without a result"},
+		{"missing usage", func(events []map[string]any) []map[string]any {
+			delete(events[len(events)-1], "usage")
+			return events
+		}, "usage"},
+		{"changed session", func(events []map[string]any) []map[string]any {
+			events[len(events)-1]["session_id"] = "different-session"
+			return events
+		}, "session"},
+		{"failed result", func(events []map[string]any) []map[string]any {
+			events[len(events)-1]["is_error"] = true
+			return events
+		}, "turn failed"},
+	}
+	for _, fixture := range []string{
+		"spike-01/bedrock-isolated.jsonl", "grill-live/turn-1.jsonl", "grill-live/turn-2.jsonl",
+	} {
+		t.Run(fixture, func(t *testing.T) {
+			for _, tt := range cases {
+				t.Run(tt.name, func(t *testing.T) {
+					runner, req := newClaudeProcess(t)
+					req.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Profile: "test", Region: "eu-west-1", Model: "exact"}
+					var events []map[string]any
+					for _, line := range strings.Split(strings.TrimSpace(read(t, filepath.Join("../../testdata/fixtures", fixture))), "\n") {
+						var event map[string]any
+						if err := json.Unmarshal([]byte(line), &event); err != nil {
+							t.Fatal(err)
+						}
+						events = append(events, event)
+					}
+					var data strings.Builder
+					for _, event := range tt.mutate(events) {
+						line, err := json.Marshal(event)
+						if err != nil {
+							t.Fatal(err)
+						}
+						data.Write(line)
+						data.WriteByte('\n')
+					}
+					write(t, filepath.Join(req.Directory, "response.jsonl"), data.String())
+					turn, err := runner.Start(context.Background(), req)
+					if tt.want == "" {
+						if err != nil || !turn.Done {
+							t.Fatalf("valid recording was rejected: %v", err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), tt.want) {
+						t.Fatalf("want %q, got %v", tt.want, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestClaudeRunnerBoundsChildStderr(t *testing.T) {
+	runner, request := newClaudeProcess(t)
+	request.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Profile: "test", Region: "eu-west-1", Model: "exact"}
+	write(t, filepath.Join(request.Directory, "stderr.txt"), strings.Repeat("x", 256*1024))
+	turn, err := runner.Start(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var captured string
+	for _, line := range strings.Split(strings.TrimSpace(string(turn.Transcript)), "\n") {
+		var event struct{ Type, Text string }
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == "perch_stderr" {
+			captured += event.Text
+		}
+	}
+	if captured != strings.Repeat("x", 64*1024) {
+		t.Fatalf("captured %d bytes of child stderr, want exactly 64 KiB", len(captured))
+	}
+}
+
+func TestClaudeProcess(t *testing.T) {
+	index := slices.Index(os.Args, "--")
+	if index < 0 {
+		return
+	}
+	args := os.Args[index+1:]
+	stdin, _ := io.ReadAll(os.Stdin)
+	record, _ := json.Marshal(struct {
+		Args  []string
+		Env   []string
+		Stdin string
+	}{args, os.Environ(), string(stdin)})
+	if err := os.WriteFile("process.json", record, 0600); err != nil {
+		os.Exit(2)
+	}
+	data, err := os.ReadFile("response.jsonl")
+	if err != nil {
+		os.Exit(2)
+	}
+	if stderr, err := os.ReadFile("stderr.txt"); err == nil {
+		os.Stderr.Write(stderr)
+	} else if !os.IsNotExist(err) {
+		os.Exit(2)
+	}
+	os.Stdout.Write(data)
+	os.Exit(0)
+}
+
+func newClaudeProcess(t *testing.T) (*perch.ClaudeRunner, perch.StageRequest) {
+	t.Helper()
+	dir := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "claude")
+	write(t, script, "#!/bin/sh\nexec '"+strings.ReplaceAll(executable, "'", "'\\''")+"' -test.run=^TestClaudeProcess$ -- \"$@\"\n")
+	if err := os.Chmod(script, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "response.jsonl"), read(t, "../../testdata/fixtures/spike-01/bedrock-isolated.jsonl"))
+	return &perch.ClaudeRunner{Executable: script}, perch.StageRequest{
+		Directory: dir, ConfigDirectory: filepath.Join(dir, "config"),
+		SkillsDirectory: filepath.Join(dir, "skills"), Slot: "frontier",
+		Prompt: "Use /mattpocock-skills:grill-with-docs to design a health endpoint.",
+	}
+}
+
+func processRecord(t *testing.T, dir string) (record struct {
+	Args  []string
+	Env   []string
+	Stdin string
+}) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(dir, "process.json"))), &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func argument(args []string, name string) string {
+	index := slices.Index(args, name)
+	if index < 0 || index+1 == len(args) {
+		return ""
+	}
+	return args[index+1]
+}

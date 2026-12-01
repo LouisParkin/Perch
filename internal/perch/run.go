@@ -1,0 +1,116 @@
+package perch
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+var slugSeparators = regexp.MustCompile(`[^a-z0-9]+`)
+
+type runState struct {
+	Dialogue []exchange `json:"dialogue"`
+	Usage    Usage      `json:"usage"`
+	Calls    int        `json:"calls"`
+}
+
+type exchange struct {
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}
+
+func gitCommand(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := processCommand(ctx, "git", args...)
+	cmd.Dir = dir
+	for _, value := range os.Environ() {
+		if !strings.HasPrefix(value, "GIT_") {
+			cmd.Env = append(cmd.Env, value)
+		}
+	}
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(output)))
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+func preflight(ctx context.Context, project, base string) (err error) {
+	dir, err := os.MkdirTemp("", "perch-preflight-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	defer func() {
+		worktrees, cleanup := gitCommand(context.Background(), project, "worktree", "list", "--porcelain", "-z")
+		if cleanup == nil && slices.Contains(strings.Split(worktrees, "\x00"), "worktree "+dir) {
+			_, cleanup = gitCommand(context.Background(), project, "worktree", "remove", "--force", dir)
+		}
+		if cleanup != nil {
+			err = fmt.Errorf("preflight cleanup: %v (test result: %v)", cleanup, err)
+		}
+	}()
+	if _, err = gitCommand(ctx, project, "worktree", "add", "--detach", dir, base); err != nil {
+		return err
+	}
+	for _, checkout := range []struct{ directory, name string }{
+		{dir, "base commit"},
+		{project, "developer checkout"},
+	} {
+		if _, err := gitCommand(ctx, checkout.directory, "check-ignore", "--quiet", ".perch/"); err != nil {
+			return fmt.Errorf("the %s must ignore .perch/ before starting a Run: %w", checkout.name, err)
+		}
+	}
+	var config struct {
+		Commands commands `toml:"commands"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".perch.toml"))
+	if err == nil {
+		if err := toml.Unmarshal(data, &config); err != nil {
+			return fmt.Errorf("parse committed .perch.toml: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	test := config.Commands.Test
+	if strings.TrimSpace(test) == "" {
+		return fmt.Errorf("configure commands.test in the committed .perch.toml")
+	}
+	cmd := processCommand(ctx, "sh", "-c", test)
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("Project tests failed on base commit %s: %w\n%s", base, err, output)
+	}
+	return nil
+}
+
+func checkpoint(ctx context.Context, worktree, stage string, trailers ...string) error {
+	if _, err := gitCommand(ctx, worktree, "add", "--all"); err != nil {
+		return err
+	}
+	message := "Perch: " + stage + "\n\nPerch-Checkpoint: " + stage
+	if len(trailers) > 0 {
+		message += "\n" + strings.Join(trailers, "\n")
+	}
+	_, err := gitCommand(ctx, worktree, "commit", "--allow-empty", "-m", message)
+	return err
+}
+
+func saveState(path string, state runState, redact func(string) string) error {
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	temp := path + ".tmp"
+	if err := os.WriteFile(temp, []byte(redact(string(data))), 0600); err != nil {
+		return err
+	}
+	return os.Rename(temp, path)
+}
