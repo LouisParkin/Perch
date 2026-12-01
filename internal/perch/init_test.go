@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -462,6 +463,50 @@ func TestInitResolvesBedrockCredentialsInTheRunsIsolatedEnvironment(t *testing.T
 	if len(m.sts.signers) != 1 || !strings.HasPrefix(m.sts.signers[0], "AKIAPERCHPROCESSKEY0/") {
 		t.Fatalf("want one STS call signed by the credential_process key, got %v", m.sts.signers)
 	}
+}
+
+func TestBedrockCheckRunsInTheSameEnvironmentAsARun(t *testing.T) {
+	m := newMachine(t)
+	m.useBedrock("perch-proc", "eu-central-1")
+	process := filepath.Join(m.home, "credential-process")
+	write(t, process, "#!/bin/sh\nenv > \"$HOME/credential-process-env\"\n"+
+		`echo '{"Version":1,"AccessKeyId":"AKIAPERCHPROCESSKEY0","SecretAccessKey":"process-fixture-secret"}'`+"\n")
+	if err := os.Chmod(process, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(m.home, ".aws/config"), "[profile perch-proc]\ncredential_process = "+process+
+		"\nendpoint_url = "+m.sts.url+"\n")
+	write(t, filepath.Join(m.home, ".aws/credentials"), "")
+	if err := m.init(); err != nil {
+		t.Fatal(err)
+	}
+	check := comparableEnv(strings.Split(strings.TrimSpace(read(t, filepath.Join(m.home, "credential-process-env"))), "\n"))
+
+	runner, req := newClaudeProcess(t)
+	req.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Model: "eu.anthropic.claude-opus-5-5", Profile: "perch-proc", Region: "eu-central-1"}
+	if _, err := runner.Start(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	run := comparableEnv(processRecord(t, req.Directory).Env)
+
+	if !reflect.DeepEqual(check, run) {
+		t.Fatalf("the Bedrock check's environment differs from a Run's:\ncheck: %v\nrun:   %v", check, run)
+	}
+}
+
+// comparableEnv drops the per-process config directory and variables the
+// shell sets for itself, leaving what Perch chose to pass.
+func comparableEnv(entries []string) map[string]string {
+	env := map[string]string{}
+	for _, entry := range entries {
+		key, value, _ := strings.Cut(entry, "=")
+		switch key {
+		case "CLAUDE_CONFIG_DIR", "PWD", "OLDPWD", "SHLVL", "_":
+			continue
+		}
+		env[key] = value
+	}
+	return env
 }
 
 func TestInitReportsBedrockCredentialFailures(t *testing.T) {

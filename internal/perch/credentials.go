@@ -45,7 +45,7 @@ func verifyCredentials(ctx context.Context, config machineConfig, options Option
 			return "", fmt.Errorf("check the Anthropic API key from %s: unexpected %s", config.Cloud.APIKeyEnv, resp.Status)
 		}
 	case "bedrock":
-		return verifyBedrock(ctx, config.Cloud.Profile, config.Cloud.Region)
+		return verifyBedrock(ctx, config.frontier())
 	default:
 		return "", fmt.Errorf("unsupported Cloud authentication method %q", config.Cloud.Auth)
 	}
@@ -55,21 +55,29 @@ func verifyCredentials(ctx context.Context, config machineConfig, options Option
 // profile from inside a Run-shaped environment.
 const bedrockCheckCommand = "__perch-check-bedrock"
 
-// verifyBedrock authenticates the profile with STS GetCallerIdentity, which
-// needs no permissions. The check runs in a child perch process with the same
-// scratch environment as a Run's Claude Code child (ADR-0003), so credential
-// resolution, credential_process and SSO helpers see exactly what a Run sees,
-// and ambient AWS_* settings in Perch's own environment cannot make it pass.
-func verifyBedrock(ctx context.Context, profile, region string) (string, error) {
+// verifyBedrock authenticates the slot's profile with STS GetCallerIdentity,
+// which needs no permissions. The check runs in a child perch process whose
+// environment is built by cloudEnvironment, exactly as for a Run's Claude Code
+// child (ADR-0003), so credential resolution, credential_process and SSO
+// helpers see what a Run sees, and ambient AWS_* settings in Perch's own
+// environment cannot make it pass.
+func verifyBedrock(ctx context.Context, slot CloudSlotConfig) (string, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	cmd := processCommand(ctx, executable, bedrockCheckCommand)
-	cmd.Env = append(scratchEnvironment(), "AWS_PROFILE="+profile)
-	if region != "" {
-		cmd.Env = append(cmd.Env, "AWS_REGION="+region)
+	config, err := os.MkdirTemp("", "perch-bedrock-check-")
+	if err != nil {
+		return "", err
 	}
+	defer os.RemoveAll(config)
+	env, err := cloudEnvironment(StageRequest{ConfigDirectory: config, Cloud: slot})
+	if err != nil {
+		return "", err
+	}
+	profile := slot.Profile
+	cmd := processCommand(ctx, executable, bedrockCheckCommand)
+	cmd.Env = env
 	stdout, stderr := &limitedBuffer{limit: 4 << 10}, &limitedBuffer{limit: 16 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Run(); err != nil {

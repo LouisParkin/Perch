@@ -13,9 +13,10 @@ import (
 // initMachine runs the machine setup steps. Each step checks the machine's
 // actual state first, so a rerun skips finished work and resumes after an
 // interruption. Steps are independent: every failure is reported together.
-// redact must be the redactor Execute applies to the returned error, so
-// terminal lines and the error are scrubbed alike.
-func initMachine(ctx context.Context, options Options, redact func(string) string) error {
+// config and configErr are the machine config as Execute loaded it, and redact
+// is the redactor Execute applies to the returned error, so terminal lines and
+// the error are scrubbed alike.
+func initMachine(ctx context.Context, options Options, config machineConfig, configErr error, redact func(string) string) error {
 	if options.Machine == nil || options.Terminal == nil {
 		return fmt.Errorf("Machine and Terminal are required")
 	}
@@ -25,7 +26,16 @@ func initMachine(ctx context.Context, options Options, redact func(string) strin
 	}{
 		{"Claude Code", ensureClaudeCode},
 		{"Skills", installSkills},
-		{"Cloud credentials", checkCredentials},
+		{"Cloud credentials", func(ctx context.Context, options Options) (string, error) {
+			if configErr != nil {
+				return "", configErr
+			}
+			status, err := verifyCredentials(ctx, config, options)
+			if err != nil {
+				return "", err
+			}
+			return status + ".", nil
+		}},
 	}
 	var failures []error
 	for _, step := range steps {
@@ -114,16 +124,4 @@ func installSkills(ctx context.Context, options Options) (string, error) {
 		status = "downloaded and verified"
 	}
 	return fmt.Sprintf("%s@%s %s in %s.", skillsRepository, pin.Commit[:7], status, dir), nil
-}
-
-func checkCredentials(ctx context.Context, options Options) (string, error) {
-	config, err := loadConfig(options.ConfigFile)
-	if err != nil {
-		return "", err
-	}
-	status, err := verifyCredentials(ctx, config, options)
-	if err != nil {
-		return "", err
-	}
-	return status + ".", nil
 }
