@@ -13,3 +13,7 @@ Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
+
+### Workflow candidates
+
+Building Perch is dogfooding: when you carry out a multi-step development workflow by hand that a Perch Workflow or Stage could run, capture it as a workflow candidate. See `docs/agents/workflow-candidates.md`.
