@@ -3,6 +3,7 @@ package perch_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -211,6 +212,51 @@ func TestClaudeRunnerBoundsChildStderr(t *testing.T) {
 	}
 }
 
+func TestClaudeRunnerSteersAndValidatesSpec(t *testing.T) {
+	for _, missingSkill := range []bool{false, true} {
+		t.Run(fmt.Sprint("missing to-spec=", missingSkill), func(t *testing.T) {
+			runner, request := newClaudeProcess(t)
+			request.Stage = "spec"
+			request.Prompt = "Use /mattpocock-skills:to-spec to write .scratch/feature/spec.md."
+			request.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Profile: "test", Model: "exact"}
+			if missingSkill {
+				response := filepath.Join(request.Directory, "response.jsonl")
+				write(t, response, strings.ReplaceAll(read(t, response), "mattpocock-skills:to-spec", "missing-to-spec"))
+			}
+			turn, err := runner.Start(context.Background(), request)
+			if missingSkill {
+				if err == nil || !strings.Contains(err.Error(), "missing mattpocock-skills:to-spec") {
+					t.Fatalf("missing Spec Skill must fail startup: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, answer := range []string{"Require Retry-After.", "Test it through HTTP."} {
+				record := processRecord(t, request.Directory)
+				steering := argument(record.Args, "--append-system-prompt")
+				for _, required := range []string{"mattpocock-skills:to-spec", "AGENTS.md", "CLAUDE.md",
+					"sub-agents", "Test seams", "issue tracker", "Perch"} {
+					if !strings.Contains(steering, required) {
+						t.Fatalf("Spec steering missing %q: %s", required, steering)
+					}
+				}
+				if strings.Contains(steering, "grill-with-docs") {
+					t.Fatal("Spec was given grill-only steering")
+				}
+				if _, err := runner.Continue(context.Background(), request, turn.SessionID, answer); err != nil {
+					t.Fatal(err)
+				}
+				record = processRecord(t, request.Directory)
+				if argument(record.Args, "--resume") != turn.SessionID || record.Args[len(record.Args)-1] != answer {
+					t.Fatal("Spec revision did not preserve the session and answer")
+				}
+			}
+		})
+	}
+}
+
 func TestClaudeProcess(t *testing.T) {
 	index := slices.Index(os.Args, "--")
 	if index < 0 {
@@ -253,7 +299,7 @@ func newClaudeProcess(t *testing.T) (*perch.ClaudeRunner, perch.StageRequest) {
 	}
 	write(t, filepath.Join(dir, "response.jsonl"), read(t, "../../testdata/fixtures/spike-01/bedrock-isolated.jsonl"))
 	return &perch.ClaudeRunner{Executable: script}, perch.StageRequest{
-		Directory: dir, ConfigDirectory: filepath.Join(dir, "config"),
+		Stage: "grill", Directory: dir, ConfigDirectory: filepath.Join(dir, "config"),
 		SkillsDirectory: filepath.Join(dir, "skills"), Slot: "frontier",
 		Prompt: "Use /mattpocock-skills:grill-with-docs to design a health endpoint.",
 	}

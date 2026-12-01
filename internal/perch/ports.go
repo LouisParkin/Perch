@@ -24,6 +24,7 @@ type WallClock struct{}
 func (WallClock) Now() time.Time { return time.Now() }
 
 type StageRequest struct {
+	Stage           string
 	Directory       string
 	ConfigDirectory string
 	SkillsDirectory string

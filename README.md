@@ -4,8 +4,8 @@
 
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
-> **Status:** the walking skeleton runs `perch feature` through **grill only**.
-> Setup, subsequent Stages, resume, Local routing and spending caps are not implemented yet.
+> **Status:** `perch feature` runs **grill and spec**, ending with developer approval.
+> Setup, later Stages, resume, Local routing and spending caps are not implemented yet.
 
 ## Run the walking skeleton
 
@@ -48,7 +48,7 @@ region = "eu-west-1"
 
 Set `slots.frontier.model` to the exact model ID or inference-profile ARN available
 to that profile. `workhorse` and `fast` slots may also be configured but are not used
-by grill. Ambient AWS credentials, endpoint overrides, and parent Claude settings
+by grill or spec. Ambient AWS credentials, endpoint overrides, and parent Claude settings
 are deliberately not inherited.
 With a named profile, `region` may be omitted to use its configured region.
 With only `region`, Perch explicitly selects the AWS `default` profile, never the
@@ -77,12 +77,25 @@ Grill then runs on `perch/add-rate-limiting` in
 `.perch/worktrees/add-rate-limiting`; your checkout and uncommitted work stay unchanged.
 
 Answer inline, enter `/edit` to use `$EDITOR` (including its arguments), or `/quit`
-to stop without a grill Checkpoint. Enter `/approve` only when you agree with
+to stop without checkpointing the current Stage. Enter `/approve` only when you agree with
 the shared understanding. Perch commits the resulting design files with
-`Perch-Checkpoint: grill` and prints a token report. **Cloud calls cost money;
-this skeleton does not yet enforce a spending cap.**
+`Perch-Checkpoint: grill` and prints a token report.
 
-Feature descriptions and grill answers are sent **verbatim** to the configured
+The spec Stage then synthesizes that approved conversation into
+`.scratch/<slug>/spec.md`. Perch shows the file, not just the model's summary.
+Request changes inline or with `/edit` as often as needed, then `/approve` the
+Spec including its proposed test seams. Approval commits `Perch-Checkpoint: spec`
+and prints a separate token report. The approved Spec is included even if the
+Project ignores `.scratch/`; other ignored files are not force-added.
+
+A missing Spec, a symlinked path, or a missing/empty `## Test seams` section fails
+the Stage without a Spec Checkpoint. The heading must be a Markdown heading,
+not prose or a fenced example. Changes to the file while approval is pending
+also prevent checkpointing unseen content. Earlier Checkpoints are retained;
+resume is not implemented yet.
+
+**Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
+Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured
 Cloud model, including any secrets you enter. Do not include credentials you do
 not want to disclose to that Provider. Redaction protects Perch's saved Run
 records; it does not filter model input.
@@ -93,7 +106,7 @@ Perch exits normally, including handled errors and Ctrl-C; an uncatchable crash 
 leave them in that Run's `claude/` directory. Existing branches/Runs are refused,
 not overwritten. Resume support comes in a later Ticket.
 
-Grill has only file and Skill tools: shell execution, sub-agents, MCP and web tools
+Grill and spec have only file and Skill tools: shell execution, sub-agents, MCP and web tools
 are disabled. Claude's file-confinement settings restrict access to the worktree
 and the read-only Skills checkout. These are Claude tool permissions, not an OS
 sandbox for the configured preflight command.
@@ -109,13 +122,17 @@ gofmt -l cmd internal
 Entry-point tests use real temporary Git repositories and scripted Terminal,
 Clock and Stage runner adapters. `TestFeatureReplaysRecordedLiveGrill` replays
 the recorded Bedrock turns and incremental worktree patches in
-`testdata/fixtures/grill-live/`. Smaller synthetic fixtures cover edge cases.
+`testdata/fixtures/grill-live/`, followed by a synthetic Spec turn.
+`testdata/fixtures/spec/` contains explicitly synthetic Spec/revision fixtures;
+no live Spec recording is claimed. Entry-point checks cover repeated revisions,
+invalid artifacts, approval, privacy and interruption. Smaller synthetic fixtures cover edge cases.
 Real-runner contract tests launch a local process replaying the recorded Bedrock
 spike. Ordinary tests make no Cloud calls.
 
-The grill-only live acceptance check uses a disposable clone of
+The grill-and-spec live acceptance check uses a disposable clone of
 `LouisParkin/perch-demo-api`, the real Stage runner and Console (including an editor
-answer), and scripted developer input. It verifies committed glossary/ADR edits.
+answer), and scripted developer input. It verifies committed glossary/ADR edits
+and an approved Spec after a change request.
 It does not push to the demo repository. Run it explicitly with a valid AWS profile:
 
 ```sh
@@ -123,12 +140,12 @@ PERCH_LIVE=1 \
 PERCH_LIVE_SKILLS=/absolute/path/to/pinned/skills \
 PERCH_LIVE_MODEL=eu.anthropic.claude-opus-5-5 \
 PERCH_LIVE_CAPTURE=/absolute/path/to/a-new-recording-directory \
-go test ./internal/perch -run '^TestLiveFeatureGrill$' -count=1 -v
+go test ./internal/perch -run '^TestLiveFeatureGrillAndSpec$' -count=1 -v
 ```
 
-This makes paid Cloud calls and has a four-minute timeout. The capture directory
+This makes paid Cloud calls and has a six-minute timeout. The capture directory
 must not exist. Captures retain redacted `system/init` and `result` events plus
-incremental design patches; upstream Skill text and tool bodies are omitted.
+incremental design patches and Stage labels; upstream Skill text and tool bodies are omitted.
 
 ## Planned full Workflow
 

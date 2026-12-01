@@ -22,6 +22,7 @@ type runState struct {
 }
 
 type exchange struct {
+	Stage    string `json:"stage"`
 	Question string `json:"question"`
 	Answer   string `json:"answer"`
 }

@@ -63,7 +63,7 @@ func TestFeatureEditorCanReadControllingTerminal(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if strings.Contains(line, "The design now specifies") {
+			if strings.Contains(line, "The design now specifies") || strings.Contains(line, "Request changes inline") {
 				if _, err := terminal.WriteString("/approve\n"); err != nil {
 					t.Fatal(err)
 				}
@@ -87,7 +87,7 @@ func TestFeaturePTYChild(t *testing.T) {
 	defer cancel()
 	err := perch.Execute(ctx, []string{"feature", "pty editor"}, perch.Options{
 		Directory: os.Getenv("PERCH_PTY_PROJECT"), ConfigFile: os.Getenv("PERCH_PTY_CONFIG"),
-		Runner: &replayRunner{t: t}, Terminal: perch.NewConsole(os.Stdin, os.Stdout, os.Getenv("PERCH_PTY_EDITOR")),
+		Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}}, Terminal: perch.NewConsole(os.Stdin, os.Stdout, os.Getenv("PERCH_PTY_EDITOR")),
 		Clock: fixedClock{},
 	})
 	if err != nil {

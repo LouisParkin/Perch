@@ -42,9 +42,9 @@ func TestFeatureReplaysRecordedLiveGrill(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &recordedRunner{t: t, fixture: fixture}
-	terminal := &scriptedTerminal{answers: recording.Answers}
+	terminal := &scriptedTerminal{answers: append(slices.Clone(recording.Answers), "/approve")}
 	err := perch.Execute(context.Background(), []string{"feature", recording.Description}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: runner}, Terminal: terminal, Clock: fixedClock{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestFeatureReplaysRecordedLiveGrill(t *testing.T) {
 	if runner.calls != recording.Turns || !strings.Contains(terminal.output.String(), "Checkpoint: perch/add-per-client-rate-limiting (grill)") {
 		t.Fatal("recorded Run did not complete")
 	}
-	if !strings.Contains(git(t, worktree, "log", "-1", "--format=%B"), "Perch-Checkpoint: grill") {
+	if !strings.Contains(git(t, worktree, "log", "-2", "--format=%B"), "Perch-Checkpoint: grill") {
 		t.Fatal("recorded design was not checkpointed")
 	}
 }

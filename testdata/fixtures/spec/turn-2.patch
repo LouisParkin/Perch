@@ -1,0 +1,12 @@
+diff --git a/.scratch/__slug__/spec.md b/.scratch/__slug__/spec.md
+--- a/.scratch/__slug__/spec.md
++++ b/.scratch/__slug__/spec.md
+@@ -3,7 +3,7 @@
+ ## Solution
+ 
+ Limit each client to 60 requests per minute on the Visit route.
+-Return 429 when the limit is exceeded.
++Return 429 with Retry-After when the limit is exceeded.
+ 
+ ## Test seams
+ 
