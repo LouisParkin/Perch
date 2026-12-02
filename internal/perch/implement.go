@@ -166,10 +166,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	if test == "" {
 		return fmt.Errorf("implement: configure commands.test in the committed .perch.toml")
 	}
-	testDeadline := options.TestTimeout
-	if testDeadline <= 0 {
-		testDeadline = defaultTestDeadline
-	}
+	testDeadline := testDeadline(options)
 	start := options.Clock.Now()
 	usage := map[string]*Usage{}
 	calls := map[string]int{}
@@ -308,4 +305,11 @@ func escalationHistory(failures []failedAttempt) string {
 		b.WriteString(line + "\n")
 	}
 	return b.String()
+}
+
+func testDeadline(options Options) time.Duration {
+	if options.TestTimeout > 0 {
+		return options.TestTimeout
+	}
+	return defaultTestDeadline
 }

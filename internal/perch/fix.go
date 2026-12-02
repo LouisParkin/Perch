@@ -58,7 +58,9 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 			return err
 		} else if changed != "" {
 			reason = "the findings files were changed"
-		} else if err := runProjectTests(ctx, worktree, test); err != nil {
+		} else if passed, expired := runProjectTests(ctx, worktree, test, testDeadline(options)); expired {
+			reason = fmt.Sprintf("tests exceeded the deadline of %s when Perch ran them", testDeadline(options))
+		} else if !passed {
 			reason = "tests failed when Perch ran them"
 		}
 	}
