@@ -113,19 +113,21 @@ Do not spawn sub-agents: review this one axis yourself, in this context.
 The fixed point in the prompt is the plan Checkpoint: it resolves and the diff
 is what implement added. Inspect it with git diff, git log and git show only.
 Do not ask questions; Perch runs this Stage unattended.
-Write the findings, under the axis heading, to the findings file named in the
-prompt, and change no other file. Do not edit code, commit, push, or access
+Write the findings to the findings file named in the prompt, and change no
+other file. Do not edit code, commit, push, or access
 the network: Perch commits the findings and a later Stage acts on them.`
 
 const reviewStandardsSteering = `Run only mattpocock-skills:code-review, and only its Standards axis:
 the Project's documented coding standards plus the Skill's smell baseline.
 Do not review conformance to the Spec; a separate run covers that axis.
+Put the findings under a "## Standards" heading; Perch checks for it.
 ` + reviewSteering
 
 const reviewSpecSteering = `Run only mattpocock-skills:code-review, and only its Spec axis:
 does the diff faithfully implement the approved Spec at the path in the
 prompt? That file is the originating spec; do not consult the issue tracker.
 Do not review coding standards; a separate run covers that axis.
+Put the findings under a "## Spec" heading; Perch checks for it.
 ` + reviewSteering
 
 const fixSteering = `Make one pass over the review findings named in the prompt.

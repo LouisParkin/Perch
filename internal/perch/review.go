@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,32 +28,20 @@ func findingsPath(worktree, stage string) string {
 	return filepath.Join(".scratch", filepath.Base(worktree), stage+".md")
 }
 
-// readFindings checks a review run's findings file the way readSpec checks
-// the Spec: a non-empty regular file beneath real directories.
-func readFindings(worktree, stage string) error {
-	path := findingsPath(worktree, stage)
-	full := worktree
-	parts := strings.Split(path, string(filepath.Separator))
-	for i, part := range parts {
-		full = filepath.Join(full, part)
-		info, err := os.Lstat(full)
-		if err != nil {
-			return fmt.Errorf("%s: read findings %s: %w", stage, path, err)
-		}
-		last := i == len(parts)-1
-		if info.Mode()&os.ModeSymlink != 0 || (!last && !info.IsDir()) || (last && !info.Mode().IsRegular()) {
-			return fmt.Errorf("%s: %s must be a regular file beneath real directories", stage, path)
-		}
-		if last && info.Size() > maxFindingsBytes {
-			return fmt.Errorf("%s: %s is larger than %d KiB", stage, path, maxFindingsBytes>>10)
-		}
-	}
-	data, err := os.ReadFile(full)
+// readFindings checks a review run's findings file: a regular file with
+// content under its axis heading, so a question, a Refusal or the other axis
+// fails the Stage check.
+func readFindings(worktree string, axis reviewAxis) error {
+	path := findingsPath(worktree, axis.stage)
+	data, err := readWorktreeFile(worktree, path, axis.stage, "findings", maxFindingsBytes)
 	if err != nil {
-		return fmt.Errorf("%s: read findings %s: %w", stage, path, err)
+		return err
 	}
 	if strings.TrimSpace(string(data)) == "" {
-		return fmt.Errorf("%s: %s is empty", stage, path)
+		return fmt.Errorf("%s: %s is empty", axis.stage, path)
+	}
+	if !hasSection(string(data), axis.axis) {
+		return fmt.Errorf("%s: %s must have findings under a Markdown heading named '%s'", axis.stage, path, axis.axis)
 	}
 	return nil
 }
@@ -89,7 +76,7 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 		if err != nil {
 			return fmt.Errorf("%s: %w", axis.stage, err)
 		}
-		if err := readFindings(worktree, axis.stage); err != nil {
+		if err := readFindings(worktree, axis); err != nil {
 			// The model may have asked or refused instead of writing findings.
 			return errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
 		}

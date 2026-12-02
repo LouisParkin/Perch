@@ -173,12 +173,20 @@ func TestFeatureReviewFailsWithoutAReviewCheckpoint(t *testing.T) {
 	}{
 		{name: "no findings", run: attempt{reply: "Which fixed point should I use?"}, want: "review-standards.md", replay: true},
 		{name: "empty findings", run: attempt{files: map[string]string{findings: " \n"}, reply: "Done."}, want: "empty"},
+		{name: "clarifying question", run: attempt{files: map[string]string{findings: "Which fixed point should I review from?\n"}, reply: "Done."},
+			want: "heading named 'Standards'"},
+		{name: "refusal", run: attempt{files: map[string]string{findings: "PERCH-REFUSAL: the diff is too large to review.\n"}, reply: "Done."},
+			want: "heading named 'Standards'"},
+		{name: "wrong axis", run: attempt{files: map[string]string{findings: "## Spec\n\n1. Idle expiry is untested.\n"}, reply: "Done."},
+			want: "heading named 'Standards'"},
+		{name: "axis heading with nothing under it", run: attempt{files: map[string]string{findings: "## Standards\n\n## Spec\n\n1. Idle expiry is untested.\n"}, reply: "Done."},
+			want: "heading named 'Standards'"},
 		{name: "symlinked findings", run: attempt{reply: "Done."}, after: func(t *testing.T, worktree string) {
 			write(t, filepath.Join(worktree, "elsewhere.md"), "## Standards\n")
 			if out, err := exec.Command("ln", "-s", "../../elsewhere.md", filepath.Join(worktree, findings)).CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
-		}, want: "regular file"},
+		}, want: "symlink"},
 		{name: "edits code", run: attempt{files: map[string]string{findings: "## Standards\n1. Renamed it.\n", "limiter.go": "rewritten by review\n"}, reply: "Done."},
 			want: "limiter.go"},
 	} {
