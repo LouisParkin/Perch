@@ -20,7 +20,11 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if len(args) >= 1 && args[0] == "init" && (len(args) == 1 || (len(args) == 2 && args[1] == "--remeasure")) {
 		config, configErr := loadConfig(options.ConfigFile)
 		if configErr == nil {
+			configErr = openLocal(&config, options)
+		}
+		if configErr == nil {
 			redact = config.redactor()
+			defer func() { err = errors.Join(err, closeLocal(ctx, config)) }()
 		}
 		return initMachine(ctx, options, config, configErr, len(args) == 2, redact)
 	}
@@ -38,7 +42,11 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := openLocal(&config, options); err != nil {
+		return err
+	}
 	redact = config.redactor()
+	defer func() { err = errors.Join(err, closeLocal(ctx, config)) }()
 	if err := config.requireSlots(); err != nil {
 		return err
 	}
@@ -354,12 +362,18 @@ func snapshotTier(ctx context.Context, config machineConfig, options Options, re
 	if config.Local == nil {
 		return state, nil
 	}
+	// A measured managed colibri starts when a Local call first needs it.
+	if saved, ok := loadMeasurement(); ok && saved.Managed && config.Local.managed != nil {
+		saved.URL, saved.Tier = "", config.Local.Thresholds.tier(saved)
+		state.Tier, state.Local = saved.Tier, &localSnapshot{localMeasurement: saved}
+		return state, options.Terminal.Show(redact("Local endpoint: " + saved.String() + "\n"))
+	}
 	measured, _, unavailable, err := acquireLocal(ctx, config.Local, options.Clock, false)
 	if err != nil {
 		return state, err
 	}
 	if unavailable != nil {
-		return state, options.Terminal.Show(redact(fmt.Sprintf("Local endpoint: %s is unavailable (%v); this Run uses the cloud-only Tier.\n", config.Local.URL, unavailable)))
+		return state, options.Terminal.Show(redact(fmt.Sprintf("Local endpoint: %s is unavailable (%v); this Run uses the cloud-only Tier.\n", config.Local.name(), unavailable)))
 	}
 	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
 	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))

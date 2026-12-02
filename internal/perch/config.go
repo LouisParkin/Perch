@@ -51,6 +51,10 @@ type localConfig struct {
 	APIKeyEnv  string         `toml:"api_key_env"`
 	TimeBudget duration       `toml:"time_budget"`
 	Thresholds tierThresholds `toml:"thresholds"`
+
+	// token is the managed colibri's API key, from machine state.
+	token   string
+	managed *managedColibri
 }
 
 // tierThresholds are the Spec's Tier conditions; zero means the default.
@@ -189,19 +193,23 @@ func (l *localConfig) validate() error {
 	}
 	switch l.Mode {
 	case "external":
+		endpoint, err := url.Parse(l.URL)
+		if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" ||
+			endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+			return fmt.Errorf("local.url must be an http or https URL without credentials, such as http://gpu-box:8000")
+		}
+		l.URL = strings.TrimSuffix(l.URL, "/")
+		if l.APIKeyEnv != "" && !environmentName.MatchString(l.APIKeyEnv) {
+			return fmt.Errorf("local.api_key_env must be an environment variable name")
+		}
 	case "", "managed":
-		return fmt.Errorf("local.mode = \"managed\" is not available yet; set local.mode = \"external\" and local.url")
+		// colibri reports its URL, and Perch gives it its own API token.
+		if l.URL != "" || l.APIKeyEnv != "" {
+			return fmt.Errorf("local.url and local.api_key_env are for local.mode = \"external\"; the managed colibri needs neither")
+		}
+		l.Mode = "managed"
 	default:
-		return fmt.Errorf("local.mode must be external")
-	}
-	endpoint, err := url.Parse(l.URL)
-	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" ||
-		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return fmt.Errorf("local.url must be an http or https URL without credentials, such as http://gpu-box:8000")
-	}
-	l.URL = strings.TrimSuffix(l.URL, "/")
-	if l.APIKeyEnv != "" && !environmentName.MatchString(l.APIKeyEnv) {
-		return fmt.Errorf("local.api_key_env must be an environment variable name")
+		return fmt.Errorf("local.mode must be managed or external")
 	}
 	if l.TimeBudget.Duration < 0 {
 		return fmt.Errorf("local.time_budget must not be negative")
@@ -231,8 +239,14 @@ func (l *localConfig) validate() error {
 // redactor scrubs the configured credentials and key-like strings.
 func (c machineConfig) redactor() func(string) string {
 	names := []string{c.Cloud.APIKeyEnv}
-	if c.Local != nil && c.Local.APIKeyEnv != "" {
-		names = append(names, c.Local.APIKeyEnv)
+	var secrets []string
+	if c.Local != nil {
+		if c.Local.APIKeyEnv != "" {
+			names = append(names, c.Local.APIKeyEnv)
+		}
+		if c.Local.token != "" {
+			secrets = append(secrets, c.Local.token)
+		}
 	}
-	return redactor(names...)
+	return redactorWith(secrets, names...)
 }
