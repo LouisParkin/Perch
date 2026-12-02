@@ -53,9 +53,11 @@ go build -o perch ./cmd/perch
 ## Run the walking skeleton
 
 Requires Linux, a `perch` binary (see [Install](#install)), Git, Claude Code
-**2.1.332 or 2.1.333**, and either an Anthropic API key or an authenticated AWS
-profile with Bedrock access. Other Claude versions fail startup validation until
-their compatibility has been checked.
+**2.1.332 or a later 2.1 patch release**, and either an Anthropic API key or an
+authenticated AWS profile with Bedrock access. 2.1.332 and 2.1.333 are verified; later
+2.1 patch releases are accepted in good faith, so Claude Code's auto-updates don't stop
+Perch. Other minor or major versions fail startup validation until their compatibility
+has been checked.
 
 Create `~/.config/perch/config.toml` (or `$XDG_CONFIG_HOME/perch/config.toml`):
 
