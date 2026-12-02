@@ -45,31 +45,6 @@ to that profile. grill and spec run on `frontier`; plan splits the Spec on `work
 and rates each Ticket on `fast`. A slot without its own `[slots.<name>] model` uses the
 `frontier` model. Ambient AWS credentials, endpoint overrides, and parent Claude settings
 are deliberately not inherited.
-### Spending cap and cost report
-
-Perch prices every Cloud call itself, as token usage × the slot's configured price, and
-keeps the ledger in the Run. Set each slot's prices from your Provider's price list, in
-USD per million tokens; an unpriced slot counts as $0. Cache writes are priced at 1.25×
-and cache reads at 0.1× the input price.
-
-```toml
-[budget]
-cap = 10.0 # USD per Run; the default is 10
-
-[slots.workhorse]
-model = "claude-sonnet-5-5"
-input_price = 0.0  # from your price list
-output_price = 0.0
-```
-
-A committed `.perch.toml` may set its own `[budget] cap`, which wins over the machine
-config. Perch checks the cap before every Cloud run and passes what is left as Claude
-Code's `--max-budget-usd` backstop. At the cap the Run pauses and asks you to
-`raise <USD>` the cap for this Run or `stop`; `perch resume` asks again. An Attempt
-stopped by the cap is not an Escalation strike. The end-of-Run report lists, per Stage
-and slot: calls, tokens in (including cache) and out, the cache share, Escalations,
-Cloud cost and duration, then the total Cloud cost and the avoided-spend estimate.
-
 With a named profile, `region` may be omitted to use its configured region.
 With only `region`, Perch explicitly selects the AWS `default` profile, never the
 parent shell's profile. API keys and AWS credential values remain outside Perch config.
@@ -194,6 +169,31 @@ asked again. Losing `state.json` loses report detail, never progress.
 - A second `perch` on the same Run is refused while the first holds its lock.
 - Uncommitted changes, or commits after the last Checkpoint, are kept (committed with a
   `Perch-Kept` trailer) or discarded only when the developer says so.
+
+### Spending cap and cost report
+
+Perch prices every Cloud call itself, as token usage × the slot's configured price, and
+keeps the ledger in the Run. Set each slot's prices from your Provider's price list, in
+USD per million tokens; an unpriced slot counts as $0. Cache writes are priced at 1.25×
+and cache reads at 0.1× the input price.
+
+```toml
+[budget]
+cap = 10.0 # USD per Run; the default is 10
+
+[slots.workhorse]
+model = "claude-sonnet-5-5"
+input_price = 0.0  # from your price list
+output_price = 0.0
+```
+
+A committed `.perch.toml` may set its own `[budget] cap`, which wins over the machine
+config. Perch checks the cap before every Cloud run and passes what is left as Claude
+Code's `--max-budget-usd` backstop. At the cap the Run pauses and asks you to
+`raise <USD>` the cap for this Run or `stop`; `perch resume` asks again. An Attempt
+stopped by the cap is not an Escalation strike. The end-of-Run report lists, per Stage
+and slot: calls, tokens in (including cache) and out, the cache share, Escalations,
+Cloud cost and duration, then the total Cloud cost and the avoided-spend estimate.
 
 Grill and spec have only file and Skill tools: shell execution, sub-agents, MCP and web tools
 are disabled. Claude's file-confinement settings restrict access to the worktree
