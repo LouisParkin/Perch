@@ -704,6 +704,7 @@ type machineFixture struct {
 	anthropic       *anthropicServer
 	downloadTimeout time.Duration
 	sts             *stsServer
+	clock           perch.Clock
 }
 
 // newMachine isolates HOME and PATH so the developer's own Claude Code,
@@ -718,6 +719,7 @@ func newMachine(t *testing.T) *machineFixture {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	m := &machineFixture{t: t, home: home, bin: bin, config: filepath.Join(home, "config.toml"),
 		terminal: &scriptedTerminal{}}
@@ -748,9 +750,13 @@ func (m *machineFixture) installClaudeInto(dir, version string) {
 	}
 }
 
-func (m *machineFixture) init() error {
-	return perch.Execute(context.Background(), []string{"init"}, perch.Options{
-		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: fixedClock{},
+func (m *machineFixture) init(flags ...string) error {
+	var clock perch.Clock = fixedClock{}
+	if m.clock != nil {
+		clock = m.clock
+	}
+	return perch.Execute(context.Background(), append([]string{"init"}, flags...), perch.Options{
+		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: clock,
 		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url, DownloadTimeout: m.downloadTimeout,
 	})
 }

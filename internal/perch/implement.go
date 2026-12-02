@@ -37,20 +37,13 @@ type unchangedPause struct {
 }
 
 type failedAttempt struct {
+	// Stage is empty for implement Attempts.
+	Stage   string `json:"stage,omitempty"`
 	Ticket  string `json:"ticket"`
 	Slot    string `json:"slot"`
 	Attempt int    `json:"attempt"`
 	Reason  string `json:"reason"`
 	Next    string `json:"next,omitempty"`
-}
-
-// startSlot is the Router's choice for a Ticket on the cloud-only and light
-// Tiers (#8).
-func startSlot(rating string) string {
-	if rating == "hard" {
-		return "frontier"
-	}
-	return "workhorse"
 }
 
 func nextSlot(slot string) string {
@@ -182,7 +175,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 		if err != nil {
 			return err
 		}
-		slot, atSlot, total := startSlot(ticket.rating), 0, 0
+		slot, atSlot, total := route("implement", state.Tier, ticket.rating, false), 0, 0
 		for {
 			atSlot++
 			total++
@@ -371,9 +364,15 @@ func implementReport(usage map[string]*Usage, calls map[string]int, outcomes []s
 	for _, outcome := range outcomes {
 		b.WriteString(outcome + "\n")
 	}
-	if len(failures) > 0 {
+	var history []failedAttempt
+	for _, f := range failures {
+		if f.Stage == "" {
+			history = append(history, f)
+		}
+	}
+	if len(history) > 0 {
 		b.WriteString("Escalation history:\n")
-		for _, f := range failures {
+		for _, f := range history {
 			line := fmt.Sprintf("  Ticket %s, %s Attempt %d: %s", f.Ticket, f.Slot, f.Attempt, f.Reason)
 			if f.Next != "" {
 				line += "; escalated to " + f.Next

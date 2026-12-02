@@ -17,18 +17,18 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			err = fmt.Errorf("%s", redact(err.Error()))
 		}
 	}()
-	if len(args) == 1 && args[0] == "init" {
+	if len(args) >= 1 && args[0] == "init" && (len(args) == 1 || (len(args) == 2 && args[1] == "--remeasure")) {
 		config, configErr := loadConfig(options.ConfigFile)
 		if configErr == nil {
-			redact = redactor(config.Cloud.APIKeyEnv)
+			redact = config.redactor()
 		}
-		return initMachine(ctx, options, config, configErr, redact)
+		return initMachine(ctx, options, config, configErr, len(args) == 2, redact)
 	}
 	if len(args) == 1 && args[0] == bedrockCheckCommand {
 		return checkBedrockHere(ctx)
 	}
 	if len(args) != 2 || args[0] != "feature" || strings.TrimSpace(args[1]) == "" {
-		return fmt.Errorf("usage: perch init | perch feature \"<description>\"")
+		return fmt.Errorf("usage: perch init [--remeasure] | perch feature \"<description>\"")
 	}
 	if options.Runner == nil || options.Terminal == nil || options.Clock == nil {
 		return fmt.Errorf("Stage runner, Terminal and Clock are required")
@@ -37,7 +37,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
-	redact = redactor(config.Cloud.APIKeyEnv)
+	redact = config.redactor()
 	project, err := gitCommand(ctx, options.Directory, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return err
@@ -97,7 +97,10 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := checkpoint(ctx, worktree, "start", "Perch-Description: "+string(description)); err != nil {
 		return err
 	}
-	state := runState{}
+	state, err := snapshotTier(ctx, config, options, redact)
+	if err != nil {
+		return err
+	}
 	stateFile := filepath.Join(runDir, "state.json")
 	if err := saveState(stateFile, state, redact); err != nil {
 		return err
@@ -138,7 +141,25 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := implementStage(ctx, config, request, options, runDir, &state, redact); err != nil {
 		return err
 	}
-	return options.Terminal.Show("Later Stages are not implemented yet.\n")
+	return options.Terminal.Show(localSummary(config, state) + "Later Stages are not implemented yet.\n")
+}
+
+// snapshotTier starts a Run's state with the Local endpoint's Tier, measured
+// now if the endpoint changed since perch init.
+func snapshotTier(ctx context.Context, config machineConfig, options Options, redact func(string) string) (runState, error) {
+	state := runState{Tier: tierCloudOnly}
+	if config.Local == nil {
+		return state, nil
+	}
+	measured, _, unavailable, err := acquireLocal(ctx, config.Local, options.Clock, false)
+	if err != nil {
+		return state, err
+	}
+	if unavailable != nil {
+		return state, options.Terminal.Show(redact(fmt.Sprintf("Local endpoint: %s is unavailable (%v); this Run uses the cloud-only Tier.\n", config.Local.URL, unavailable)))
+	}
+	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
+	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
 }
 
 func specPath(worktree string) string {
