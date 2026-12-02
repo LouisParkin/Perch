@@ -286,6 +286,41 @@ func TestInitKeepsTheAgentSkillsBlockConsistentWithTheAgentDocsItKeeps(t *testin
 	}
 }
 
+func TestInitAsksOnlyForTheCommandsTheProjectHasNotSaved(t *testing.T) {
+	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n", ".perch.toml": "[commands]\ntest = \"make check\"\n"})
+	m.terminal.answers = []string{"", "", "yes"}
+
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	output := m.terminal.output.String()
+	if strings.Contains(output, "Test command") || !strings.Contains(output, "Build command [go build ./...]") ||
+		!strings.Contains(output, "Lint command [go vet ./...]") {
+		t.Fatalf("want only the unsaved build and lint commands asked for:\n%s", output)
+	}
+	if got := git(t, m.directory, "show", "HEAD:.perch.toml"); got != "[commands]\ntest = 'make check'\nbuild = 'go build ./...'\nlint = 'go vet ./...'" {
+		t.Fatalf("want the saved test command kept beside the confirmed ones, got:\n%s", got)
+	}
+}
+
+func TestInitRerunDoesNotAskAgainForACommandTheDeveloperCleared(t *testing.T) {
+	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n"})
+	m.terminal.answers = []string{"", "", "-", "yes"}
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+	m.terminal.output.Reset()
+
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	if output := m.terminal.output.String(); strings.Contains(output, "command [") || !strings.Contains(output, "Project: already set up") {
+		t.Fatalf("want the cleared lint command remembered:\n%s", output)
+	}
+}
+
 func TestInitSavesTheCommandsTheDeveloperCorrects(t *testing.T) {
 	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n"})
 	m.terminal.answers = []string{"go test -race ./...", "", "-", "yes"}
@@ -294,7 +329,7 @@ func TestInitSavesTheCommandsTheDeveloperCorrects(t *testing.T) {
 		t.Fatalf("%v\n%s", err, m.terminal.output.String())
 	}
 
-	if got := git(t, m.directory, "show", "HEAD:.perch.toml"); got != "[commands]\ntest = 'go test -race ./...'\nbuild = 'go build ./...'" {
+	if got := git(t, m.directory, "show", "HEAD:.perch.toml"); got != "[commands]\ntest = 'go test -race ./...'\nbuild = 'go build ./...'\nlint = ''" {
 		t.Fatalf("want the overridden test, detected build and cleared lint command committed, got:\n%s", got)
 	}
 }
@@ -439,7 +474,7 @@ func TestInitAcceptsDetectedCommandsWithEnterInTheConsole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, output.String())
 	}
-	if got := git(t, m.directory, "show", "HEAD:.perch.toml"); got != "[commands]\ntest = 'go test ./...'\nbuild = 'go build ./...'" {
+	if got := git(t, m.directory, "show", "HEAD:.perch.toml"); got != "[commands]\ntest = 'go test ./...'\nbuild = 'go build ./...'\nlint = ''" {
 		t.Fatalf("want Enter to accept the detected commands, got:\n%s\n%s", got, output.String())
 	}
 }
@@ -476,7 +511,7 @@ func TestInitKeepsAgentDocsAndCommandsTheProjectAlreadyHas(t *testing.T) {
 	tracker := "# Issue tracker: GitHub\n\nOur own conventions.\n"
 	m := newSetupProject(t, map[string]string{
 		"go.mod":                       "module example.com/p\n",
-		".perch.toml":                  "[commands]\ntest = \"make check\"\n",
+		".perch.toml":                  "[commands]\ntest = \"make check\"\nbuild = \"make\"\nlint = \"make lint\"\n",
 		"docs/agents/issue-tracker.md": tracker,
 	})
 	m.terminal.answers = []string{"yes"}
@@ -485,7 +520,7 @@ func TestInitKeepsAgentDocsAndCommandsTheProjectAlreadyHas(t *testing.T) {
 		t.Fatalf("%v\n%s", err, m.terminal.output.String())
 	}
 
-	if strings.Contains(m.terminal.output.String(), "Test command") {
+	if strings.Contains(m.terminal.output.String(), "command [") {
 		t.Fatalf("asked for commands the Project already saved:\n%s", m.terminal.output.String())
 	}
 	if got := read(t, filepath.Join(m.directory, "docs/agents/issue-tracker.md")); got != tracker {

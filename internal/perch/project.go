@@ -48,6 +48,34 @@ type projectConfig struct {
 	Commands commands `toml:"commands"`
 }
 
+// projectSetup is .perch.toml as perch init reads and writes it.
+type projectSetup struct {
+	Commands projectCommands `toml:"commands"`
+}
+
+// projectCommands records a nil command as never confirmed, and "" as
+// confirmed as none, so perch init asks for each command once.
+type projectCommands struct {
+	Test  *string `toml:"test"`
+	Build *string `toml:"build"`
+	Lint  *string `toml:"lint"`
+}
+
+// fields lists the commands in the order perch init asks for them.
+func (c *projectCommands) fields() []struct {
+	name  string
+	value **string
+} {
+	return []struct {
+		name  string
+		value **string
+	}{{"Test", &c.Test}, {"Build", &c.Build}, {"Lint", &c.Lint}}
+}
+
+func (c projectCommands) missing() bool {
+	return c.Test == nil || *c.Test == "" || c.Build == nil || c.Lint == nil
+}
+
 // setUpProject is the per-repo part of perch init. skills is the Skills
 // directory perch feature uses.
 func setUpProject(ctx context.Context, options Options, skills string) (string, error) {
@@ -95,12 +123,12 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if config.Commands.Test == "" {
+	if config.Commands.missing() {
 		confirmed, err := confirmCommands(ctx, options.Terminal, config.Commands, detectCommands(top))
 		if err != nil {
 			return "", err
 		}
-		data, err := toml.Marshal(projectConfig{Commands: confirmed})
+		data, err := toml.Marshal(projectSetup{Commands: confirmed})
 		if err != nil {
 			return "", err
 		}
@@ -177,42 +205,43 @@ func uncommitted(ctx context.Context, top, path string) (bool, error) {
 	return status != "", err
 }
 
-// confirmCommands asks the developer to confirm or correct each command,
-// offering the saved value, else the detected one.
-func confirmCommands(ctx context.Context, terminal Terminal, saved, detected commands) (commands, error) {
+// confirmCommands asks the developer to confirm or correct each command the
+// Project has not saved, offering the detected one.
+func confirmCommands(ctx context.Context, terminal Terminal, saved, detected projectCommands) (projectCommands, error) {
 	if err := terminal.Show("Confirm the Project's commands: press Enter to accept the value in brackets, type a replacement, or enter - for none.\n"); err != nil {
-		return commands{}, err
+		return projectCommands{}, err
 	}
-	var confirmed commands
-	for _, command := range []struct {
-		name, saved, detected string
-		value                 *string
-	}{
-		{"Test", saved.Test, detected.Test, &confirmed.Test},
-		{"Build", saved.Build, detected.Build, &confirmed.Build},
-		{"Lint", saved.Lint, detected.Lint, &confirmed.Lint},
-	} {
-		offered := command.saved
-		if offered == "" {
-			offered = command.detected
+	confirmed := saved
+	if confirmed.Test != nil && *confirmed.Test == "" {
+		confirmed.Test = nil
+	}
+	offered := detected.fields()
+	for i, command := range confirmed.fields() {
+		if *command.value != nil {
+			continue
 		}
-		if err := terminal.Show(fmt.Sprintf("%s command [%s]: ", command.name, offered)); err != nil {
-			return commands{}, err
+		var offer string
+		if *offered[i].value != nil {
+			offer = **offered[i].value
+		}
+		if err := terminal.Show(fmt.Sprintf("%s command [%s]: ", command.name, offer)); err != nil {
+			return projectCommands{}, err
 		}
 		answer, err := answerLine(ctx, terminal)
 		if err != nil {
-			return commands{}, err
+			return projectCommands{}, err
 		}
 		switch answer = strings.TrimSpace(answer); answer {
 		case "":
-			*command.value = offered
 		case "-":
+			offer = ""
 		default:
-			*command.value = answer
+			offer = answer
 		}
+		*command.value = &offer
 	}
-	if confirmed.Test == "" {
-		return commands{}, fmt.Errorf("a test command is required, because perch feature runs it before every Run; rerun perch init and enter one")
+	if *confirmed.Test == "" {
+		return projectCommands{}, fmt.Errorf("a test command is required, because perch feature runs it before every Run; rerun perch init and enter one")
 	}
 	return confirmed, nil
 }
@@ -247,7 +276,7 @@ func committedSetup(ctx context.Context, top, path string) bool {
 		return false
 	case ".perch.toml":
 		config, err := parseProjectConfig(content)
-		return err == nil && config.Commands.Test != ""
+		return err == nil && !config.Commands.missing()
 	}
 	for _, doc := range agentDocs {
 		if path == doc.path {
@@ -265,8 +294,8 @@ func committedSetup(ctx context.Context, top, path string) bool {
 
 // parseProjectConfig is stricter than preflight because perch init may
 // rewrite the file, which would silently drop settings it does not know.
-func parseProjectConfig(data string) (projectConfig, error) {
-	var config projectConfig
+func parseProjectConfig(data string) (projectSetup, error) {
+	var config projectSetup
 	if err := toml.NewDecoder(strings.NewReader(data)).DisallowUnknownFields().Decode(&config); err != nil {
 		return config, fmt.Errorf("parse .perch.toml: %w", err)
 	}
@@ -475,37 +504,37 @@ var makeTarget = regexp.MustCompile(`(?m)^(test|build|lint)[ \t]*:(?:[^=]|$)`)
 
 // detectCommands offers, for each command, the first of: the Go toolchain
 // for a go.mod, an npm script of the same name, or a Makefile target.
-func detectCommands(top string) commands {
+func detectCommands(top string) projectCommands {
 	if _, err := os.Stat(filepath.Join(top, "go.mod")); err == nil {
-		return commands{Test: "go test ./...", Build: "go build ./...", Lint: "go vet ./..."}
+		test, build, lint := "go test ./...", "go build ./...", "go vet ./..."
+		return projectCommands{Test: &test, Build: &build, Lint: &lint}
 	}
-	var detected commands
 	var npm struct {
 		Scripts map[string]string `json:"scripts"`
 	}
-	if data, err := os.ReadFile(filepath.Join(top, "package.json")); err == nil && json.Unmarshal(data, &npm) == nil {
-		if npm.Scripts["test"] != "" {
-			detected.Test = "npm test"
-		}
-		if npm.Scripts["build"] != "" {
-			detected.Build = "npm run build"
-		}
-		if npm.Scripts["lint"] != "" {
-			detected.Lint = "npm run lint"
-		}
+	if data, err := os.ReadFile(filepath.Join(top, "package.json")); err == nil {
+		_ = json.Unmarshal(data, &npm)
 	}
 	makefile, _ := os.ReadFile(filepath.Join(top, "Makefile"))
 	var targets []string
 	for _, match := range makeTarget.FindAllSubmatch(makefile, -1) {
 		targets = append(targets, string(match[1]))
 	}
-	for _, target := range []struct {
-		name  string
-		value *string
-	}{{"test", &detected.Test}, {"build", &detected.Build}, {"lint", &detected.Lint}} {
-		if *target.value == "" && slices.Contains(targets, target.name) {
-			*target.value = "make " + target.name
+	var detected projectCommands
+	for _, command := range detected.fields() {
+		name := strings.ToLower(command.name)
+		var offer string
+		switch {
+		case npm.Scripts[name] != "" && name == "test":
+			offer = "npm test"
+		case npm.Scripts[name] != "":
+			offer = "npm run " + name
+		case slices.Contains(targets, name):
+			offer = "make " + name
+		default:
+			continue
 		}
+		*command.value = &offer
 	}
 	return detected
 }
