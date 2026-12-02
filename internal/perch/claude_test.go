@@ -150,7 +150,7 @@ func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 		}, "turn failed"},
 	}
 	for _, fixture := range []string{
-		"spike-01/bedrock-isolated.jsonl", "grill-live/turn-1.jsonl", "grill-live/turn-2.jsonl",
+		"spike-01/bedrock-isolated.jsonl", "spec-live/turn-1.jsonl", "spec-live/turn-2.jsonl",
 		"spec-live/turn-3.jsonl", "spec-live/turn-4.jsonl",
 	} {
 		t.Run(fixture, func(t *testing.T) {

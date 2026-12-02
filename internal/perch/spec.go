@@ -11,6 +11,8 @@ import (
 
 var markdownHeading = regexp.MustCompile(`^ {0,3}(#{1,6})[ \t]+(.+?)\s*$`)
 var markdownFence = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
+var markdownUnderline = regexp.MustCompile(`^ {0,3}(=+|-+)[ \t]*$`)
+var markdownCommentBlock = regexp.MustCompile(`^ {0,3}<!--`)
 
 func readSpec(worktree string) (string, error) {
 	path := specPath(worktree)
@@ -64,11 +66,18 @@ func refuseUnreviewedChanges(ctx context.Context, worktree, spec string) error {
 	return nil
 }
 
+// hasTestSeams reports whether text has nonempty content under a heading named
+// "Test seams". It reads the CommonMark subset a Spec uses: ATX and setext
+// headings, fenced code, and HTML comments as blocks or inline. Anything else,
+// such as indented code, other HTML blocks, or headings nested in lists and
+// block quotes, is read as paragraph text.
 func hasTestSeams(text string) bool {
+	lines := strings.Split(text, "\n")
 	var fence string
 	var sectionLevel int
-	var inComment bool
-	for _, line := range strings.Split(text, "\n") {
+	var inComment, inCommentBlock bool
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		marker := markdownFence.FindStringSubmatch(line)
 		if fence != "" {
 			if marker != nil && marker[1][0] == fence[0] && len(marker[1]) >= len(fence) && strings.TrimSpace(marker[2]) == "" {
@@ -78,29 +87,68 @@ func hasTestSeams(text string) bool {
 			}
 			continue
 		}
+		if inCommentBlock {
+			inCommentBlock = !strings.Contains(line, "-->")
+			continue
+		}
+		if !inComment && markdownCommentBlock.MatchString(line) {
+			inCommentBlock = !strings.Contains(line[strings.Index(line, "<!--")+4:], "-->")
+			continue
+		}
 		line, inComment = withoutHTMLComments(line, inComment)
-		marker = markdownFence.FindStringSubmatch(line)
-		if marker != nil {
+		if marker = markdownFence.FindStringSubmatch(line); marker != nil {
 			fence = marker[1]
 			continue
 		}
-		heading := markdownHeading.FindStringSubmatch(line)
-		if heading != nil {
-			if len(heading[1]) <= sectionLevel {
-				sectionLevel = 0
-			}
-			title := strings.TrimSpace(heading[2])
+		var level int
+		var title string
+		if heading := markdownHeading.FindStringSubmatch(line); heading != nil {
+			level, title = len(heading[1]), strings.TrimSpace(heading[2])
 			if index := strings.LastIndex(title, " #"); index >= 0 && strings.Trim(title[index+1:], "#") == "" {
 				title = strings.TrimSpace(title[:index])
 			}
-			if strings.EqualFold(strings.ReplaceAll(title, "-", " "), "test seams") {
-				sectionLevel = len(heading[1])
+		} else if strings.TrimSpace(line) == "" || markdownUnderline.MatchString(line) {
+			continue
+		} else {
+			end := i + 1
+			for !inComment && end < len(lines) && isParagraphContinuation(lines[end]) {
+				end++
 			}
-		} else if sectionLevel > 0 && strings.TrimSpace(line) != "" {
-			return true
+			if !inComment && end < len(lines) && markdownUnderline.MatchString(lines[end]) {
+				level = 1
+				if strings.TrimSpace(lines[end])[0] == '-' {
+					level = 2
+				}
+				parts := []string{strings.TrimSpace(line)}
+				for _, continuation := range lines[i+1 : end] {
+					parts = append(parts, strings.TrimSpace(continuation))
+				}
+				title, i = strings.Join(parts, " "), end
+			} else if sectionLevel > 0 {
+				return true
+			} else {
+				if !inComment {
+					i = end - 1
+				}
+				continue
+			}
+		}
+		if level <= sectionLevel {
+			sectionLevel = 0
+		}
+		if strings.EqualFold(strings.ReplaceAll(title, "-", " "), "test seams") {
+			sectionLevel = level
 		}
 	}
 	return false
+}
+
+// isParagraphContinuation reports whether line continues a paragraph, so a
+// setext underline after it makes the whole paragraph a heading.
+func isParagraphContinuation(line string) bool {
+	return strings.TrimSpace(line) != "" && !strings.Contains(line, "<!--") &&
+		markdownFence.FindStringSubmatch(line) == nil && !markdownHeading.MatchString(line) &&
+		!markdownUnderline.MatchString(line)
 }
 
 // withoutHTMLComments removes comment text from a line outside fences, since

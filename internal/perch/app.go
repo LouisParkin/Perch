@@ -201,9 +201,13 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 			if err := checkpoint(ctx, request.Directory, request.Stage); err != nil {
 				return err
 			}
+			noun := "calls"
+			if calls == 1 {
+				noun = "call"
+			}
 			return options.Terminal.Show(fmt.Sprintf(
-				"%s: %s, %d calls, %d input tokens, %d output tokens, %d cache creation tokens, %d cache read tokens, %s\nCheckpoint: perch/%s (%s).\n",
-				request.Stage, request.Slot, calls, usage.Input, usage.Output, usage.CacheCreation,
+				"%s: %s, %d %s, %d input tokens, %d output tokens, %d cache creation tokens, %d cache read tokens, %s\nCheckpoint: perch/%s (%s).\n",
+				request.Stage, request.Slot, calls, noun, usage.Input, usage.Output, usage.CacheCreation,
 				usage.CacheRead, options.Clock.Now().Sub(start), filepath.Base(request.Directory), request.Stage))
 		case "/quit":
 			return fmt.Errorf("%s stopped without approval; work is kept at %s", request.Stage, request.Directory)

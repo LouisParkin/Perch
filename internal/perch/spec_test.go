@@ -57,7 +57,7 @@ func TestFeatureSpecShowsArtifactAndCheckpointsApproval(t *testing.T) {
 	if got := git(t, request.Directory, "status", "--porcelain"); got != "" {
 		t.Fatalf("approved Spec was not committed: %s", got)
 	}
-	if !strings.Contains(terminal.output.String(), "spec: frontier, 1 calls, 40 input tokens, 12 output tokens") {
+	if !strings.Contains(terminal.output.String(), "spec: frontier, 1 call, 40 input tokens, 12 output tokens") {
 		t.Fatalf("missing separate Spec report: %s", terminal.output.String())
 	}
 }
@@ -113,11 +113,18 @@ func TestFeatureSpecRefusesApprovalWithUnreviewedChanges(t *testing.T) {
 	for _, tt := range []struct{ name, file, content string }{
 		{"new file", "internal/limiter.go", "package limiter\n"},
 		{"edited tracked file", "README.md", "Rewritten while writing the Spec.\n"},
-		{"new ignored-looking scratch file", ".scratch/add-rate-limiting/notes.md", "Unshown notes.\n"},
+		{"deleted tracked file", "README.md", ""},
+		{"new file beside the Spec", ".scratch/add-rate-limiting/notes.md", "Unshown notes.\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")
 			runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
+				if tt.content == "" {
+					if err := os.Remove(filepath.Join(request.Directory, tt.file)); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
 				write(t, filepath.Join(request.Directory, tt.file), tt.content)
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
@@ -154,18 +161,28 @@ func TestFeatureSpecRefusesApprovalThatHidesARenamedSource(t *testing.T) {
 	assertNoSpecCheckpoint(t, project, "add-rate-limiting")
 }
 
-func TestFeatureSpecAcceptsFencedTestSeams(t *testing.T) {
-	project, config := newProject(t, "true")
-	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
-		write(t, filepath.Join(request.Directory, ".scratch/add-rate-limiting/spec.md"),
-			"# Feature\n\n## Test seams\n\n```gherkin\nScenario: the HTTP boundary returns 429\n```\n")
-	}}
-	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
-	})
-	if err != nil {
-		t.Fatalf("fenced scenarios are test-seams content: %v", err)
+func TestFeatureSpecAcceptsTestSeamsContent(t *testing.T) {
+	for _, test := range []struct{ name, spec string }{
+		{"fenced scenario", "# Feature\n\n## Test seams\n\n```gherkin\nScenario: the HTTP boundary returns 429\n```\n"},
+		{"setext heading", "# Feature\n\nTest seams\n----------\nThe HTTP boundary returns 429.\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project, config := newProject(t, "true")
+			runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
+				write(t, filepath.Join(request.Directory, ".scratch/add-rate-limiting/spec.md"), test.spec)
+			}}
+			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+				Directory: project, ConfigFile: config, Runner: runner,
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+			})
+			if err != nil {
+				t.Fatalf("Spec has test-seams content: %v", err)
+			}
+			if !strings.Contains(git(t, project, "log", "-1", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: spec") ||
+				git(t, project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/spec.md") != strings.TrimSpace(test.spec) {
+				t.Fatal("approved Spec was not checkpointed")
+			}
+		})
 	}
 }
 
@@ -199,6 +216,8 @@ func TestFeatureSpecRejectsInvalidArtifacts(t *testing.T) {
 		{"comment-only seams", "# Feature\n\n## Test seams\n<!-- TODO -->\n\n## Out of scope\nNothing else.\n", "test-seams section"},
 		{"commented-out heading", "# Feature\n\n<!--\n## Test seams\nDraft only.\n-->\n", "test-seams section"},
 		{"empty fence", "# Feature\n\n## Test seams\n```\n```\n", "test-seams section"},
+		{"heading inside a comment block", "# Feature\n\n<!-- x --> ## Test seams\nDraft only.\n", "test-seams section"},
+		{"setext heading only", "# Feature\n\n## Test seams\nOut of scope\n---\nNothing else.\n", "test-seams section"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")

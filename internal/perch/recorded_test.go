@@ -57,7 +57,13 @@ func TestFeatureReplaysRecordedLiveGrillAndSpec(t *testing.T) {
 		"# Rate-limit Visits per Client with a fixed window") {
 		t.Fatal("recorded ADR missing")
 	}
-	if !slices.Equal(runner.answers, []string{recording.Answers[0], recording.Answers[2]}) {
+	var replies []string
+	for _, answer := range recording.Answers {
+		if answer != "/approve" {
+			replies = append(replies, answer)
+		}
+	}
+	if !slices.Equal(runner.answers, replies) {
 		t.Fatalf("recorded grill answer and Spec change request did not reach the Stage runner: %q", runner.answers)
 	}
 	if runner.calls != recording.Turns || !strings.Contains(terminal.output.String(), "Checkpoint: perch/add-per-client-rate-limiting (spec)") {
@@ -66,9 +72,16 @@ func TestFeatureReplaysRecordedLiveGrillAndSpec(t *testing.T) {
 	if !strings.Contains(git(t, worktree, "log", "--format=%B"), "Perch-Checkpoint: grill") {
 		t.Fatal("recorded design was not checkpointed")
 	}
+	output := terminal.output.String()
 	spec := git(t, worktree, "show", "HEAD:.scratch/add-per-client-rate-limiting/spec.md")
-	if !strings.Contains(spec, "Retry-After") || !strings.Contains(terminal.output.String(), spec) {
+	if !strings.Contains(spec, "### Independent Client limits") || !strings.Contains(output, spec) {
 		t.Fatal("recorded revised Spec was not shown and committed")
+	}
+	const title, revision = "# Spec: Per-Client Rate limit on Visits", "### Independent Client limits"
+	first := strings.Index(output, title)
+	second := first + 1 + strings.Index(output[first+1:], title)
+	if first < 0 || second <= first || !(second < strings.Index(output, revision)) || strings.Count(output, revision) != 1 {
+		t.Fatal("first Spec was not shown before the change request")
 	}
 }
 
@@ -94,8 +107,11 @@ func (r *recordedRunner) Continue(_ context.Context, request perch.StageRequest,
 
 func (r *recordedRunner) replay(request perch.StageRequest) (perch.Turn, error) {
 	r.calls++
-	if stage, err := os.ReadFile(filepath.Join(r.fixture, fmt.Sprintf("turn-%d.stage", r.calls))); err == nil &&
-		strings.TrimSpace(string(stage)) != request.Stage {
+	stage, err := os.ReadFile(filepath.Join(r.fixture, fmt.Sprintf("turn-%d.stage", r.calls)))
+	if err != nil {
+		return perch.Turn{}, fmt.Errorf("recorded turn %d has no Stage label: %w", r.calls, err)
+	}
+	if strings.TrimSpace(string(stage)) != request.Stage {
 		return perch.Turn{}, fmt.Errorf("recorded turn %d belongs to %s, not %s", r.calls, strings.TrimSpace(string(stage)), request.Stage)
 	}
 	data, err := os.ReadFile(filepath.Join(r.fixture, fmt.Sprintf("turn-%d.jsonl", r.calls)))
