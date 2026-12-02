@@ -4,7 +4,7 @@ Building Perch is dogfooding. A **workflow candidate** is a multi-step developme
 
 ## Capture
 
-1. **Search for it.** Look in the Workflow backlog (`gh issue list --search "Workflow: in:title" --state all`) and the existing candidates (`gh issue list --label workflow-candidate --state all`).
+1. **Search for it.** Look in the Workflow backlog (`gh issue list --search '"Workflow: perch" in:title' --state all`) and the existing candidates (`gh issue list --label workflow-candidate --state all`).
 2. **Extend or file.**
    - If an issue already covers it, add a comment with the new trigger and evidence.
    - Otherwise, file an issue titled `Workflow candidate: <name>` with the labels `enhancement`, `needs-triage` and `workflow-candidate`, and these sections:
@@ -19,4 +19,4 @@ The step is complete when the candidate's issue exists or has been extended, and
 
 ## Triage
 
-Candidates enter as `needs-triage`. At Ticket boundaries the maintainer moves them through the triage state machine with `/triage`. An accepted candidate joins the Workflow backlog or is folded into an existing Workflow or Stage. A rejected one is closed, with its reasoning recorded in `.out-of-scope/`, so it is not proposed again.
+Triage is the maintainer's step; an agent's part ends at capture. Candidates enter as `needs-triage`, and at Ticket boundaries the maintainer moves them through the triage state machine with the `triage` Skill from mattpocock/skills (Perch pins its fork, LouisParkin/skills; see ADR-0001). An accepted candidate joins the Workflow backlog or is folded into an existing Workflow or Stage. A rejected one is closed, with its reasoning recorded in `.out-of-scope/` at the repository root, created with the first rejection, so it is not proposed again.
