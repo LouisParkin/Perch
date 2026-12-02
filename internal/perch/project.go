@@ -15,17 +15,33 @@ import (
 
 const setupSkillDirectory = "skills/engineering/setup-matt-pocock-skills"
 
-const agentSkillsBlock = "## Agent skills\n\n" +
-	"### Issue tracker\n\nIssues live as local markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.\n\n" +
-	"### Triage labels\n\nDefault five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.\n\n" +
-	"### Domain docs\n\nSingle-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.\n"
+type agentDoc struct {
+	path string
+	// template is the upstream setup Skill template the doc is written from,
+	// so the docs match upstream setup output without vendoring it.
+	template string
+	// heading and summary make the doc's sub-section of the Agent skills
+	// block, in the upstream setup Skill's shape (see ADR-0004).
+	heading, summary string
+}
 
-// agentDocs maps each agent doc to the upstream setup Skill template it is
-// written from, so the docs match upstream setup output without vendoring it.
-var agentDocs = []struct{ path, template string }{
-	{"docs/agents/issue-tracker.md", "issue-tracker-local.md"},
-	{"docs/agents/triage-labels.md", "triage-labels.md"},
-	{"docs/agents/domain.md", "domain.md"},
+var agentDocs = []agentDoc{
+	{"docs/agents/issue-tracker.md", "issue-tracker-local.md", "Issue tracker",
+		"Issues live as local markdown files under `.scratch/`."},
+	{"docs/agents/triage-labels.md", "triage-labels.md", "Triage labels",
+		"Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`."},
+	{"docs/agents/domain.md", "domain.md", "Domain docs",
+		"Single-context: root `GLOSSARY.md` + `docs/adr/`."},
+}
+
+// subSection only points at a doc the Project already had, which may
+// describe a different setup.
+func (d agentDoc) subSection(kept bool) string {
+	summary := d.summary + " "
+	if kept {
+		summary = ""
+	}
+	return "### " + d.heading + "\n\n" + summary + "See `" + d.path + "`.\n"
 }
 
 type projectConfig struct {
@@ -45,6 +61,7 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 	// Templates, answers and write targets are all checked before the first
 	// write, so those failures leave the Project untouched.
 	files := map[string]string{}
+	kept := map[string]bool{}
 	for _, doc := range agentDocs {
 		template, err := os.ReadFile(filepath.Join(skills, setupSkillDirectory, doc.template))
 		if err != nil {
@@ -55,6 +72,8 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 			files[doc.path] = string(template)
 		} else if err != nil {
 			return "", err
+		} else {
+			kept[doc.path] = true
 		}
 	}
 	instructions, err := instructionsFile(top)
@@ -65,7 +84,7 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if updated := withAgentSkills(existing); updated != existing {
+	if updated := withAgentSkills(existing, kept); updated != existing {
 		files[instructions] = updated
 	}
 	saved, err := readProjectFile(top, ".perch.toml")
@@ -235,8 +254,13 @@ func committedSetup(ctx context.Context, top, path string) bool {
 			return true
 		}
 	}
-	// gitCommand trims surrounding whitespace, which the block never changes.
-	return strings.TrimSpace(withAgentSkills(content)) == content
+	// Every agent doc exists by now. gitCommand trims surrounding whitespace,
+	// which the block never changes.
+	kept := map[string]bool{}
+	for _, doc := range agentDocs {
+		kept[doc.path] = true
+	}
+	return strings.TrimSpace(withAgentSkills(content, kept)) == content
 }
 
 // parseProjectConfig is stricter than preflight because perch init may
@@ -362,27 +386,87 @@ func instructionsFile(top string) (string, error) {
 	return "AGENTS.md", nil
 }
 
-// withAgentSkills returns instructions with the Agent skills block replacing
-// an existing "## Agent skills" section, which runs to the next level-two
-// heading or the end of the file, or appended when there is none.
-func withAgentSkills(instructions string) string {
+// withAgentSkills returns instructions with the managed sub-sections of the
+// "## Agent skills" section, which runs to the next level-one or level-two
+// heading, written or added, keeping the developer's other content in it. A
+// missing section is appended. The sub-section of a kept agent doc is left
+// alone, so the block never contradicts it.
+func withAgentSkills(instructions string, kept map[string]bool) string {
 	lines := strings.SplitAfter(instructions, "\n")
-	start := -1
+	start, end := -1, len(lines)
 	for i, line := range lines {
 		heading := strings.TrimRight(line, " \t\r\n")
 		if start < 0 && heading == "## Agent skills" {
 			start = i
-		} else if start >= 0 && strings.HasPrefix(heading, "## ") {
-			return strings.Join(lines[:start], "") + agentSkillsBlock + "\n" + strings.Join(lines[i:], "")
+		} else if start >= 0 && (strings.HasPrefix(heading, "## ") || strings.HasPrefix(heading, "# ")) {
+			end = i
+			break
 		}
 	}
-	if start >= 0 {
-		return strings.Join(lines[:start], "") + agentSkillsBlock
+	if start < 0 {
+		block := agentSkillsSection("", nil, kept)
+		if instructions == "" {
+			return block
+		}
+		return strings.TrimRight(instructions, "\n") + "\n\n" + block
 	}
-	if instructions == "" {
-		return agentSkillsBlock
+	var preamble string
+	var subSections []string
+	for _, line := range lines[start+1 : end] {
+		if strings.HasPrefix(line, "### ") {
+			subSections = append(subSections, "")
+		}
+		if len(subSections) == 0 {
+			preamble += line
+		} else {
+			subSections[len(subSections)-1] += line
+		}
 	}
-	return strings.TrimRight(instructions, "\n") + "\n\n" + agentSkillsBlock
+	block := agentSkillsSection(preamble, subSections, kept)
+	if end < len(lines) {
+		block += "\n"
+	}
+	return strings.Join(lines[:start], "") + block + strings.Join(lines[end:], "")
+}
+
+// agentSkillsSection renders the section from its existing preamble and
+// sub-sections, replacing the managed ones in place and adding those missing
+// after the last managed one present.
+func agentSkillsSection(preamble string, subSections []string, kept map[string]bool) string {
+	managed := func(subSection string) int {
+		heading, _, _ := strings.Cut(subSection, "\n")
+		return slices.IndexFunc(agentDocs, func(doc agentDoc) bool {
+			return strings.TrimSpace(strings.TrimPrefix(heading, "### ")) == doc.heading
+		})
+	}
+	var chunks []string
+	present := map[int]bool{}
+	last := -1
+	for _, subSection := range subSections {
+		if i := managed(subSection); i >= 0 && !present[i] {
+			present[i] = true
+			if !kept[agentDocs[i].path] {
+				subSection = agentDocs[i].subSection(false)
+			}
+			last = len(chunks)
+		}
+		chunks = append(chunks, subSection)
+	}
+	var missing []string
+	for i, doc := range agentDocs {
+		if !present[i] {
+			missing = append(missing, doc.subSection(kept[doc.path]))
+		}
+	}
+	chunks = slices.Insert(chunks, last+1, missing...)
+	section := "## Agent skills\n\n"
+	if preamble = strings.Trim(preamble, "\n"); preamble != "" {
+		section += preamble + "\n\n"
+	}
+	for i, chunk := range chunks {
+		chunks[i] = strings.TrimRight(chunk, "\n") + "\n"
+	}
+	return section + strings.Join(chunks, "\n")
 }
 
 // makeTarget matches a rule for one of the commands, not a variable

@@ -221,9 +221,9 @@ func TestInitUpdatesAnExistingAgentSkillsBlockInPlace(t *testing.T) {
 		{"followed by another section",
 			"# Project\n\n## Agent skills\n\n### Issue tracker\n\nGitHub issues.\n\n## Testing\n\nRun make.\n",
 			"# Project\n\n" + agentSkillsBlock + "\n## Testing\n\nRun make.\n"},
-		{"at the end of the file",
-			"# Project\n\nIntro.\n\n## Agent skills\n\nOld setup.\n",
-			"# Project\n\nIntro.\n\n" + agentSkillsBlock},
+		{"at the end of the file, keeping its own text",
+			"# Project\n\nIntro.\n\n## Agent skills\n\nOur notes.\n",
+			"# Project\n\nIntro.\n\n## Agent skills\n\nOur notes.\n\n" + strings.TrimPrefix(agentSkillsBlock, "## Agent skills\n\n")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n", "CLAUDE.md": tt.before})
@@ -235,6 +235,52 @@ func TestInitUpdatesAnExistingAgentSkillsBlockInPlace(t *testing.T) {
 
 			if got := read(t, filepath.Join(m.directory, "CLAUDE.md")); got != tt.after {
 				t.Fatalf("want the block replaced in place:\n%s\ngot:\n%s", tt.after, got)
+			}
+		})
+	}
+}
+
+func TestInitKeepsTheDevelopersOwnAgentSkillsSubSections(t *testing.T) {
+	workflow := "### Workflow candidates\n\nCapture hand-run workflows. See `docs/agents/workflow-candidates.md`.\n"
+	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n",
+		"CLAUDE.md": "# Project\n\n## Agent skills\n\n### Issue tracker\n\nOld tracker.\n\n" + workflow + "\n## Testing\n\nRun make.\n"})
+	m.terminal.answers = []string{"", "", "", "yes"}
+
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	want := "# Project\n\n## Agent skills\n\n" +
+		"### Issue tracker\n\nIssues live as local markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.\n\n" +
+		"### Triage labels\n\nDefault five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.\n\n" +
+		"### Domain docs\n\nSingle-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.\n\n" +
+		workflow + "\n## Testing\n\nRun make.\n"
+	if got := read(t, filepath.Join(m.directory, "CLAUDE.md")); got != want {
+		t.Fatalf("want only the managed sub-sections updated:\n%s\ngot:\n%s", want, got)
+	}
+}
+
+func TestInitKeepsTheAgentSkillsBlockConsistentWithTheAgentDocsItKeeps(t *testing.T) {
+	github := "### Issue tracker\n\nIssues live in GitHub Issues (via `gh`). See `docs/agents/issue-tracker.md`.\n"
+	rest := "### Triage labels\n\nDefault five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.\n\n" +
+		"### Domain docs\n\nSingle-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.\n"
+	for _, tt := range []struct{ name, before, after string }{
+		{"keeps the existing sub-section", "# Project\n\n## Agent skills\n\n" + github,
+			"# Project\n\n## Agent skills\n\n" + github + "\n" + rest},
+		{"points at the doc without describing it", "# Project\n",
+			"# Project\n\n## Agent skills\n\n### Issue tracker\n\nSee `docs/agents/issue-tracker.md`.\n\n" + rest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n", "CLAUDE.md": tt.before,
+				"docs/agents/issue-tracker.md": "# Issue tracker: GitHub\n\nOur own conventions.\n"})
+			m.terminal.answers = []string{"", "", "", "yes"}
+
+			if err := m.init(); err != nil {
+				t.Fatalf("%v\n%s", err, m.terminal.output.String())
+			}
+
+			if got := read(t, filepath.Join(m.directory, "CLAUDE.md")); got != tt.after {
+				t.Fatalf("want the block to agree with the kept tracker doc:\n%s\ngot:\n%s", tt.after, got)
 			}
 		})
 	}
