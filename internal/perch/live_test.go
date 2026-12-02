@@ -16,8 +16,8 @@ import (
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
-// This paid acceptance check stops at the confirmed grill Checkpoint.
-func TestLiveFeatureGrill(t *testing.T) {
+// This paid acceptance check stops at the approved spec Checkpoint.
+func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if os.Getenv("PERCH_LIVE") != "1" {
 		t.Skip("set PERCH_LIVE=1 to make paid Bedrock calls")
 	}
@@ -65,14 +65,15 @@ func TestLiveFeatureGrill(t *testing.T) {
 	}
 	var output strings.Builder
 	runner := &liveRecorder{t: t, runner: &perch.ClaudeRunner{}, capture: capture, tree: base + "^{tree}", base: base}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	const revision = "Make the HTTP test seams explicitly cover independent client limits, Retry-After, and rejected requests not incrementing Visits. Retain the agreed scope."
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	err = perch.Execute(ctx, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"), &output, editor), Clock: perch.WallClock{},
+		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n"), &output, editor), Clock: perch.WallClock{},
 	})
 	if err != nil {
-		t.Fatalf("live grill: %v\n%s", err, output.String())
+		t.Fatalf("live grill and spec: %v\n%s", err, output.String())
 	}
 	t.Log(output.String())
 	if got := git(t, project, "rev-parse", "HEAD"); got != base {
@@ -86,11 +87,17 @@ func TestLiveFeatureGrill(t *testing.T) {
 	if !strings.Contains(changed, "GLOSSARY.md") || !strings.Contains(changed, "docs/adr/") {
 		t.Fatalf("live grill did not record both design artifacts: %s", changed)
 	}
-	if !strings.Contains(git(t, worktree, "log", "-1", "--format=%B"), "Perch-Checkpoint: grill") {
-		t.Fatal("live grill was not checkpointed")
+	for _, stage := range []string{"grill", "spec"} {
+		if !strings.Contains(git(t, worktree, "log", "-2", "--format=%B"), "Perch-Checkpoint: "+stage) {
+			t.Fatalf("live %s was not checkpointed", stage)
+		}
+	}
+	spec := git(t, worktree, "show", "HEAD:.scratch/add-per-client-rate-limiting/spec.md")
+	if !strings.Contains(spec, "Retry-After") || !strings.Contains(output.String(), spec) {
+		t.Fatal("live revised Spec was not shown and committed")
 	}
 	metadata, err := json.MarshalIndent(map[string]any{
-		"description": "add per-client rate limiting", "answers": []string{answer, "/approve"},
+		"description": "add per-client rate limiting", "answers": []string{answer, "/approve", revision, "/approve"},
 		"source_repo": "LouisParkin/perch-demo-api", "source_commit": sourceCommit,
 		"model": model, "turns": runner.calls, "output": output.String(),
 	}, "", "  ")
@@ -154,6 +161,7 @@ func (r *liveRecorder) record(request perch.StageRequest, turn perch.Turn) {
 	tree := git(r.t, request.Directory, "write-tree")
 	patch := git(r.t, request.Directory, "diff", "--binary", r.tree, tree)
 	write(r.t, filepath.Join(r.capture, fmt.Sprintf("turn-%d.patch", r.calls)), patch+"\n")
+	write(r.t, filepath.Join(r.capture, fmt.Sprintf("turn-%d.stage", r.calls)), request.Stage+"\n")
 	for _, path := range strings.Split(git(r.t, request.Directory, "diff", "--name-only", r.base, tree), "\n") {
 		if path == "" || git(r.t, request.Directory, "ls-tree", "--name-only", r.base, "--", path) == "" {
 			continue

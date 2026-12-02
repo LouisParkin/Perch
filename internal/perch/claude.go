@@ -23,6 +23,21 @@ Do not implement code, commit, push, or access the network.
 Summarize the shared understanding when the design is settled. Perch, not
 the model, obtains final developer approval and makes the Checkpoint.`
 
+const specSteering = `Run only mattpocock-skills:to-spec.
+Read the Project's AGENTS.md or CLAUDE.md first, if present, and respect its
+GLOSSARY.md and ADRs. Do not spawn sub-agents or start other Stages.
+Use Read, Glob and Grep instead of Bash. Synthesize the approved grill
+conversation supplied in the prompt; do not interview the developer again.
+Write the Spec to the .scratch/<slug>/spec.md path supplied in the prompt,
+not to the issue tracker, even if Project instructions normally publish there.
+Include a nonempty "## Test seams" section naming the proposed public test
+boundaries and the observable behavior they cover, preferring existing seams.
+Do not stop for separate seam confirmation: Perch shows the entire Spec,
+including those seams, for developer approval after you write it.
+On a change request, revise that same file and retain the test-seams section.
+Do not implement code, commit, push, or access the network.
+Perch, not the model, obtains final approval and makes the Checkpoint.`
+
 type ClaudeRunner struct {
 	Executable string
 }
@@ -51,6 +66,18 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 			err = fmt.Errorf("%s", redact(err.Error()))
 		}
 	}()
+	var steering string
+	var requiredSkills []string
+	switch request.Stage {
+	case "grill":
+		steering = grillSteering
+		requiredSkills = []string{"grill-with-docs", "grilling", "domain-modeling"}
+	case "spec":
+		steering = specSteering
+		requiredSkills = []string{"to-spec"}
+	default:
+		return turn, fmt.Errorf("unsupported Stage %q", request.Stage)
+	}
 	env, err := cloudEnvironment(request)
 	if err != nil {
 		return turn, err
@@ -78,7 +105,7 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 		"--disallowedTools", "Bash,Task,Agent,WebFetch,WebSearch,Workflow,EnterWorktree,ExitWorktree,mcp__*",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 		"--add-dir", request.SkillsDirectory,
-		"--settings", string(settings), "--append-system-prompt", grillSteering,
+		"--settings", string(settings), "--append-system-prompt", steering,
 	}
 	if session != "" {
 		args = append(args, "--resume", session)
@@ -128,7 +155,7 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 				err = fmt.Errorf("duplicate Claude system/init")
 				break
 			}
-			if err = validateInit(scanner.Bytes()); err != nil {
+			if err = validateInit(scanner.Bytes(), requiredSkills); err != nil {
 				break
 			}
 			initSession = event.SessionID
@@ -185,7 +212,7 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 	return turn, nil
 }
 
-func validateInit(data []byte) error {
+func validateInit(data []byte, requiredSkills []string) error {
 	var init struct {
 		Version        string   `json:"claude_code_version"`
 		PermissionMode string   `json:"permissionMode"`
@@ -224,7 +251,7 @@ func validateInit(data []byte) error {
 	if !slices.Contains(init.Tools, "Skill") {
 		return fmt.Errorf("Claude system/init is missing the Skill tool")
 	}
-	for _, skill := range []string{"grill-with-docs", "grilling", "domain-modeling"} {
+	for _, skill := range requiredSkills {
 		if !slices.Contains(init.Skills, "mattpocock-skills:"+skill) {
 			return fmt.Errorf("Claude system/init is missing mattpocock-skills:%s", skill)
 		}

@@ -15,8 +15,8 @@ import (
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
-func TestFeatureReplaysRecordedLiveGrill(t *testing.T) {
-	const fixture = "../../testdata/fixtures/grill-live"
+func TestFeatureReplaysRecordedLiveGrillAndSpec(t *testing.T) {
+	const fixture = "../../testdata/fixtures/spec-live"
 	project, config := newProject(t, "true")
 	if err := filepath.WalkDir(filepath.Join(fixture, "base"), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -42,7 +42,7 @@ func TestFeatureReplaysRecordedLiveGrill(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &recordedRunner{t: t, fixture: fixture}
-	terminal := &scriptedTerminal{answers: recording.Answers}
+	terminal := &scriptedTerminal{answers: slices.Clone(recording.Answers)}
 	err := perch.Execute(context.Background(), []string{"feature", recording.Description}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
 	})
@@ -54,17 +54,33 @@ func TestFeatureReplaysRecordedLiveGrill(t *testing.T) {
 		t.Fatal("recorded glossary edits missing")
 	}
 	if !strings.Contains(read(t, filepath.Join(worktree, "docs/adr/0002-per-client-fixed-window-rate-limit.md")),
-		"Following a Link (`GET /{code}`) is limited to 60 requests per minute for each Client.") {
+		"# Rate-limit Visits per Client with a fixed window") {
 		t.Fatal("recorded ADR missing")
 	}
-	if !slices.Equal(runner.answers, recording.Answers[:recording.Turns-1]) {
-		t.Fatal("recorded answer did not reach the Stage runner")
+	var replies []string
+	for _, answer := range recording.Answers {
+		if answer != "/approve" {
+			replies = append(replies, answer)
+		}
 	}
-	if runner.calls != recording.Turns || !strings.Contains(terminal.output.String(), "Checkpoint: perch/add-per-client-rate-limiting (grill)") {
+	if !slices.Equal(runner.answers, replies) {
+		t.Fatalf("recorded grill answer and Spec change request did not reach the Stage runner: %q", runner.answers)
+	}
+	if runner.calls != recording.Turns || !strings.Contains(terminal.output.String(), "Checkpoint: perch/add-per-client-rate-limiting (spec)") {
 		t.Fatal("recorded Run did not complete")
 	}
-	if !strings.Contains(git(t, worktree, "log", "-1", "--format=%B"), "Perch-Checkpoint: grill") {
+	if !strings.Contains(git(t, worktree, "log", "--format=%B"), "Perch-Checkpoint: grill") {
 		t.Fatal("recorded design was not checkpointed")
+	}
+	output := terminal.output.String()
+	spec := git(t, worktree, "show", "HEAD:.scratch/add-per-client-rate-limiting/spec.md")
+	if !strings.Contains(spec, "### Independent Client limits") || !strings.Contains(output, spec) {
+		t.Fatal("recorded revised Spec was not shown and committed")
+	}
+	const title, revision = "# Spec: Per-Client Rate limit on Visits", "### Independent Client limits"
+	if strings.Count(output, title) < 2 || strings.Count(output, revision) != 1 ||
+		strings.Count(output[:strings.Index(output, revision)], title) < 2 {
+		t.Fatal("first Spec was not shown before the change request")
 	}
 }
 
@@ -90,6 +106,13 @@ func (r *recordedRunner) Continue(_ context.Context, request perch.StageRequest,
 
 func (r *recordedRunner) replay(request perch.StageRequest) (perch.Turn, error) {
 	r.calls++
+	stage, err := os.ReadFile(filepath.Join(r.fixture, fmt.Sprintf("turn-%d.stage", r.calls)))
+	if err != nil {
+		return perch.Turn{}, fmt.Errorf("recorded turn %d has no Stage label: %w", r.calls, err)
+	}
+	if strings.TrimSpace(string(stage)) != request.Stage {
+		return perch.Turn{}, fmt.Errorf("recorded turn %d belongs to %s, not %s", r.calls, strings.TrimSpace(string(stage)), request.Stage)
+	}
 	data, err := os.ReadFile(filepath.Join(r.fixture, fmt.Sprintf("turn-%d.jsonl", r.calls)))
 	if err != nil {
 		return perch.Turn{}, err

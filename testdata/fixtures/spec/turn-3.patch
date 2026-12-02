@@ -1,0 +1,8 @@
+diff --git a/.scratch/__slug__/spec.md b/.scratch/__slug__/spec.md
+--- a/.scratch/__slug__/spec.md
++++ b/.scratch/__slug__/spec.md
+@@ -9,3 +9,4 @@
+ 
+ Exercise the HTTP handler with requests from distinct clients.
+ Assert that rejected requests do not count as Visits.
++Assert that Retry-After states the seconds until the client's window resets.

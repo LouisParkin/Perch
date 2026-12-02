@@ -24,6 +24,7 @@ type WallClock struct{}
 func (WallClock) Now() time.Time { return time.Now() }
 
 type StageRequest struct {
+	Stage           string
 	Directory       string
 	ConfigDirectory string
 	SkillsDirectory string
@@ -45,6 +46,13 @@ type Usage struct {
 	Output        int64 `json:"output_tokens"`
 	CacheCreation int64 `json:"cache_creation_input_tokens"`
 	CacheRead     int64 `json:"cache_read_input_tokens"`
+}
+
+func (u *Usage) add(other Usage) {
+	u.Input += other.Input
+	u.Output += other.Output
+	u.CacheCreation += other.CacheCreation
+	u.CacheRead += other.CacheRead
 }
 
 type Turn struct {
