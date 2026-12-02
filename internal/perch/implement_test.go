@@ -282,15 +282,15 @@ func TestFeatureImplementPausesOnAnUnchangedAttemptAndMarksItDone(t *testing.T) 
 		}
 	}
 	branch := "perch/add-rate-limiting"
-	if !strings.Contains(git(t, run.project, "log", "-1", "--format=%B", branch+"~1"), "Perch-Checkpoint: implement/01") {
-		t.Fatal("mark done did not write the Ticket's Checkpoint")
+	done := git(t, run.project, "log", "--format=%H", "--grep=^Perch-Checkpoint: implement/01$", branch)
+	if done == "" || strings.Contains(done, "\n") {
+		t.Fatalf("mark done did not write exactly one implement/01 Checkpoint: %q", done)
 	}
-	log := git(t, run.project, "log", "--format=%H %B", branch)
-	if !strings.Contains(log, "Perch-Checkpoint: implement/02") {
-		t.Fatalf("the Run did not continue with Ticket 02:\n%s", log)
-	}
-	if got := git(t, run.project, "diff", "--name-only", branch+"~2", branch+"~1"); got != "" {
+	if got := git(t, run.project, "diff", "--name-only", done+"~1", done); got != "" {
 		t.Fatalf("mark done should be an empty commit, changed %q", got)
+	}
+	if !strings.Contains(git(t, run.project, "log", "--format=%B", branch), "Perch-Checkpoint: implement/02") {
+		t.Fatal("the Run did not continue with Ticket 02")
 	}
 	if !strings.Contains(output, "unchanged worktree with green tests; developer chose mark done") {
 		t.Fatalf("Escalation history lacks the developer's choice:\n%s", output)
