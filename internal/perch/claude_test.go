@@ -110,6 +110,10 @@ func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 		{"valid stream", func(events []map[string]any) []map[string]any {
 			return events
 		}, ""},
+		{"Claude Code 2.1.333", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1.333"
+			return events
+		}, ""},
 		{"unsupported version", func(events []map[string]any) []map[string]any {
 			events[0]["claude_code_version"] = "99.0.0"
 			return events

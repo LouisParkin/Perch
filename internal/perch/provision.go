@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -57,11 +58,11 @@ func initMachine(ctx context.Context, options Options, config machineConfig, con
 func ensureClaudeCode(ctx context.Context, options Options) (string, error) {
 	version, err := claudeCodeVersion(ctx)
 	if errors.Is(err, exec.ErrNotFound) {
-		if err := options.Terminal.Show(fmt.Sprintf("Claude Code: not installed; installing %s with Anthropic's official installer.\n", testedClaudeVersion)); err != nil {
+		if err := options.Terminal.Show(fmt.Sprintf("Claude Code: not installed; installing %s with Anthropic's official installer.\n", installClaudeVersion)); err != nil {
 			return "", err
 		}
-		if err := options.Machine.InstallClaudeCode(ctx, testedClaudeVersion); err != nil {
-			return "", fmt.Errorf("install Claude Code %s: %w", testedClaudeVersion, err)
+		if err := options.Machine.InstallClaudeCode(ctx, installClaudeVersion); err != nil {
+			return "", fmt.Errorf("install Claude Code %s: %w", installClaudeVersion, err)
 		}
 		version, err = claudeCodeVersion(ctx)
 		if errors.Is(err, exec.ErrNotFound) {
@@ -78,10 +79,10 @@ func ensureClaudeCode(ctx context.Context, options Options) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if version != testedClaudeVersion {
-		return "", fmt.Errorf("Claude Code %s is installed, but this Perch release supports exactly %s; "+
+	if !slices.Contains(testedClaudeVersions, version) {
+		return "", fmt.Errorf("Claude Code %s is installed, but this Perch release supports %s; "+
 			"run `claude install %s` to switch versions (Perch does not change an existing installation)",
-			version, testedClaudeVersion, testedClaudeVersion)
+			version, supportedClaudeVersions(), installClaudeVersion)
 	}
 	return fmt.Sprintf("%s, supported.", version), nil
 }

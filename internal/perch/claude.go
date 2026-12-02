@@ -9,9 +9,18 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
-const testedClaudeVersion = "2.1.332"
+// testedClaudeVersions are the Claude Code releases Perch runs against
+// (ADR-0001's exception); installClaudeVersion is what perch init installs.
+var testedClaudeVersions = []string{"2.1.332", "2.1.333"}
+
+const installClaudeVersion = "2.1.333"
+
+func supportedClaudeVersions() string {
+	return strings.Join(testedClaudeVersions, " and ")
+}
 
 const grillSteering = `Run only mattpocock-skills:grill-with-docs, using
 mattpocock-skills:grilling and mattpocock-skills:domain-modeling as needed.
@@ -228,8 +237,8 @@ func validateInit(data []byte, requiredSkills []string) error {
 	if err := json.Unmarshal(data, &init); err != nil {
 		return fmt.Errorf("invalid Claude system/init: %w", err)
 	}
-	if init.Version != testedClaudeVersion {
-		return fmt.Errorf("unsupported Claude Code version %q; this Perch release supports %s", init.Version, testedClaudeVersion)
+	if !slices.Contains(testedClaudeVersions, init.Version) {
+		return fmt.Errorf("unsupported Claude Code version %q; this Perch release supports %s", init.Version, supportedClaudeVersions())
 	}
 	if init.PermissionMode != "dontAsk" {
 		return fmt.Errorf("Claude must use dontAsk permission mode, got %q", init.PermissionMode)
