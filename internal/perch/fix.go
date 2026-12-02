@@ -1,0 +1,76 @@
+package perch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+)
+
+// fixStage makes one Perch-owned pass over the review findings on
+// workhorse. It never retries or escalates (#8): a failed pass stops the Run
+// at the review Checkpoint.
+func fixStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
+	worktree := request.Directory
+	test, allowed, err := projectCommands(worktree)
+	if err != nil {
+		return err
+	}
+	if test == "" {
+		return fmt.Errorf("fix: configure commands.test in the committed .perch.toml")
+	}
+	reviewed, err := gitCommand(ctx, worktree, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	standards, spec := findingsPath(worktree, "review-standards"), findingsPath(worktree, "review-spec")
+	start := options.Clock.Now()
+	run := request
+	run.Stage, run.Slot, run.Cloud = "fix", "workhorse", config.slot("workhorse")
+	run.ConfigDirectory = filepath.Join(filepath.Dir(request.ConfigDirectory), "fix")
+	run.AllowedCommands = allowed
+	run.Prompt = fmt.Sprintf("Make one pass over the review findings in %s and %s.\n"+
+		"Address each finding that warrants a code change; leave both findings files unchanged.\n"+
+		"The approved Spec is %s.\n"+
+		"Perch runs the Project's tests with `%s` after you finish and makes the Checkpoint.",
+		standards, spec, specPath(worktree), test)
+	runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
+	turn, runErr := options.Runner.Start(runCtx, run)
+	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	if err := recordTurn(runDir, "fix-001", turn, state, redact); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	reason := ""
+	switch {
+	case expired:
+		reason = fmt.Sprintf("deadline of %s exceeded", attemptDeadline)
+	case runErr != nil:
+		reason = "the Stage runner failed: " + redact(runErr.Error())
+	case !turn.Done:
+		reason = "incomplete turn"
+	}
+	if reason == "" {
+		if changed, err := gitCommand(ctx, worktree, "status", "--porcelain", "--", standards, spec); err != nil {
+			return err
+		} else if changed != "" {
+			reason = "the findings files were changed"
+		} else if err := runProjectTests(ctx, worktree, test); err != nil {
+			reason = "tests failed when Perch ran them"
+		}
+	}
+	if reason != "" {
+		if err := resetToCheckpoint(ctx, worktree, reviewed); err != nil {
+			return err
+		}
+		return fmt.Errorf("fix: %s; the Run stopped at the review Checkpoint in %s", reason, worktree)
+	}
+	if err := checkpoint(ctx, worktree, "fix"); err != nil {
+		return err
+	}
+	return options.Terminal.Show(stageReport("fix", "workhorse", 1, turn.Usage, options.Clock.Now().Sub(start)) +
+		fmt.Sprintf("Checkpoint: perch/%s (fix).\n", filepath.Base(worktree)))
+}

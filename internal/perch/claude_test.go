@@ -400,3 +400,87 @@ func TestClaudeRunnerLetsImplementRunOnlyTheProjectsCommands(t *testing.T) {
 		t.Fatalf("implement must not deny all of Bash: %s", denied)
 	}
 }
+
+func TestClaudeRunnerConfiguresTheReviewStages(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	for _, tt := range []struct{ stage, axis, other string }{
+		{"review-standards", "Standards", "Spec axis"},
+		{"review-spec", "Spec", "Standards axis"},
+	} {
+		t.Run(tt.stage, func(t *testing.T) {
+			runner, req := newClaudeProcess(t)
+			req.Stage = tt.stage
+			req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-haiku-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+			write(t, filepath.Join(req.Directory, "response.jsonl"), read(t, "../../testdata/fixtures/review/"+tt.stage+".jsonl"))
+
+			if _, err := runner.Start(context.Background(), req); err != nil {
+				t.Fatalf("the recorded %s fixture was rejected: %v", tt.stage, err)
+			}
+
+			args := processRecord(t, req.Directory).Args
+			steering := argument(args, "--append-system-prompt")
+			for _, want := range []string{"mattpocock-skills:code-review", tt.axis + " axis", "Do not spawn sub-agents", "Do not edit code"} {
+				if !strings.Contains(steering, want) {
+					t.Errorf("%s steering lacks %q:\n%s", tt.stage, want, steering)
+				}
+			}
+			if strings.Contains(steering, "only its "+tt.other) {
+				t.Errorf("%s steered to the other axis", tt.stage)
+			}
+			dir := filepath.ToSlash(req.Directory)
+			findings := "Edit(/" + dir + "/.scratch/" + filepath.Base(req.Directory) + "/" + tt.stage + ".md)"
+			allowed := strings.Split(argument(args, "--allowedTools"), ",")
+			var bash []string
+			for _, rule := range allowed {
+				if strings.HasPrefix(rule, "Bash") {
+					bash = append(bash, rule)
+				}
+				if strings.HasPrefix(rule, "Edit(") && rule != findings {
+					t.Errorf("%s may edit more than its findings: %s", tt.stage, rule)
+				}
+			}
+			if !slices.Contains(allowed, findings) || !slices.Contains(allowed, "Skill") {
+				t.Errorf("%s may not write its findings with the Skill: %q", tt.stage, allowed)
+			}
+			if got := strings.Join(bash, ","); got != "Bash(git diff:*),Bash(git log:*),Bash(git show:*)" {
+				t.Errorf("%s Bash beyond read-only git: %s", tt.stage, got)
+			}
+			denied := argument(args, "--disallowedTools")
+			for _, want := range []string{"Task", "Agent", "WebFetch", "Bash(git commit:*)", "Bash(git push:*)"} {
+				if !slices.Contains(strings.Split(denied, ","), want) {
+					t.Errorf("%s --disallowedTools lacks %q: %s", tt.stage, want, denied)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeRunnerGivesFixTheImplementPermissionsWithoutASkill(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	runner, req := newClaudeProcess(t)
+	req.Stage = "fix"
+	req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-sonnet-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+	req.AllowedCommands = []string{"go test ./..."}
+	write(t, filepath.Join(req.Directory, "response.jsonl"), read(t, "../../testdata/fixtures/review/fix.jsonl"))
+
+	if _, err := runner.Start(context.Background(), req); err != nil {
+		t.Fatalf("the recorded fix fixture was rejected: %v", err)
+	}
+
+	args := processRecord(t, req.Directory).Args
+	steering := argument(args, "--append-system-prompt")
+	for _, want := range []string{"review findings", "Leave the findings files", "Do not commit"} {
+		if !strings.Contains(steering, want) {
+			t.Errorf("fix steering lacks %q:\n%s", want, steering)
+		}
+	}
+	if !strings.Contains(argument(args, "--tools"), "Bash") || !strings.Contains(argument(args, "--allowedTools"), "Bash(go test ./...)") {
+		t.Fatalf("fix may not run the Project's commands: %q", args)
+	}
+	denied := strings.Split(argument(args, "--disallowedTools"), ",")
+	for _, want := range []string{"Bash(git commit:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)", "Agent"} {
+		if !slices.Contains(denied, want) {
+			t.Errorf("fix --disallowedTools lacks %q", want)
+		}
+	}
+}

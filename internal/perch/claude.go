@@ -94,7 +94,48 @@ var stageRunners = map[string]stageRunner{
 	"plan":      {planSteering, []string{"to-tickets"}, designTools, worktreeFilesAndSkills, deniedDesign},
 	"rate":      {rateSteering, nil, "", worktreeReadOnly, deniedDesign},
 	"implement": {implementSteering, []string{"tdd"}, implementTools, worktreeFilesSkillsAndCommands, deniedImplement},
+	// dontAsk denies every Bash command review is not explicitly allowed.
+	"review-standards": {reviewStandardsSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
+	"review-spec":      {reviewSpecSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
+	"fix":              {fixSteering, nil, implementTools, worktreeFilesSkillsAndCommands, deniedImplement},
 }
+
+// findingsAndReadOnlyGit lets a review run read the worktree, inspect the
+// diff, and write only its own findings file.
+func findingsAndReadOnlyGit(request StageRequest) string {
+	dir := filepath.ToSlash(request.Directory)
+	findings := "/" + dir + "/.scratch/" + filepath.Base(request.Directory) + "/" + request.Stage + ".md"
+	return "Skill,Read(/" + dir + "/**),Edit(" + findings + "),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+}
+
+const reviewSteering = `Read the Project's AGENTS.md or CLAUDE.md first, if present.
+Do not spawn sub-agents: review this one axis yourself, in this context.
+The fixed point in the prompt is the plan Checkpoint: it resolves and the diff
+is what implement added. Inspect it with git diff, git log and git show only.
+Do not ask questions; Perch runs this Stage unattended.
+Write the findings, under the axis heading, to the findings file named in the
+prompt, and change no other file. Do not edit code, commit, push, or access
+the network: Perch commits the findings and a later Stage acts on them.`
+
+const reviewStandardsSteering = `Run only mattpocock-skills:code-review, and only its Standards axis:
+the Project's documented coding standards plus the Skill's smell baseline.
+Do not review conformance to the Spec; a separate run covers that axis.
+` + reviewSteering
+
+const reviewSpecSteering = `Run only mattpocock-skills:code-review, and only its Spec axis:
+does the diff faithfully implement the approved Spec at the path in the
+prompt? That file is the originating spec; do not consult the issue tracker.
+Do not review coding standards; a separate run covers that axis.
+` + reviewSteering
+
+const fixSteering = `Make one pass over the review findings named in the prompt.
+Read the Project's AGENTS.md or CLAUDE.md first, if present, and respect its
+GLOSSARY.md and ADRs. Do not spawn sub-agents, run Skills or start other Stages.
+Change code only for findings that warrant it; a judgement call you disagree
+with may stay as it is. Leave the findings files and the Spec unchanged.
+Keep the Project's tests passing. Run only the Project's own test, build and
+lint commands. Do not ask questions. Do not commit, push, or access the
+network: Perch runs the tests itself and makes the Checkpoint.`
 
 const implementSteering = `Run only mattpocock-skills:tdd, for the single Ticket named in the prompt.
 Read the Project's AGENTS.md or CLAUDE.md first, if present, and respect its

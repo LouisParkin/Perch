@@ -5,7 +5,7 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials) and
-> `perch feature` runs **grill, spec, plan and implement**. Project setup,
+> `perch feature` runs **grill, spec, plan, implement, review and fix**. Project setup,
 > Local models, later Stages, resume and spending caps are not implemented yet.
 
 ## Run the walking skeleton
@@ -142,6 +142,20 @@ at the Ticket's base Checkpoint. The model may run only the Project's own test, 
 and lint commands; Perch commits, and pushes, `gh` and network tools are denied. The
 report lists each Ticket's outcome and the Escalation history.
 
+The review Stage then runs `code-review` twice against the diff since the plan
+Checkpoint, once per axis: Standards on `fast` and Spec on `frontier`. Each run may
+only read the worktree, run `git diff`, `git log` and `git show`, and write its findings
+to `.scratch/<slug>/review-standards.md` or `review-spec.md`. Both files must be
+non-empty regular files (at most 64 KiB); a missing file, or any other change, fails the
+Stage without a review Checkpoint. Otherwise Perch commits them with
+`Perch-Checkpoint: review`.
+
+The fix Stage then makes one pass over both findings files on `workhorse`, with the
+same command limits as implement. Perch runs the tests itself: green commits
+`Perch-Checkpoint: fix`, even when nothing changed. Red tests, a runner failure, the
+deadline or edited findings stop the Run with the worktree back at the review
+Checkpoint; fix is never retried or escalated.
+
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured
 Cloud model, including any secrets you enter. Do not include credentials you do
@@ -172,7 +186,8 @@ Clock and Stage runner adapters. `TestFeatureReplaysRecordedLiveGrillAndSpec`
 replays the recorded Bedrock grill and spec turns (including a Spec change
 request) and their incremental worktree patches from `testdata/fixtures/spec-live/`,
 checking each turn's recorded Stage. `testdata/fixtures/spec/` contains explicitly
-synthetic edge-case Spec fixtures. Entry-point checks cover repeated revisions,
+synthetic edge-case Spec fixtures. `testdata/fixtures/review/` holds hand-written, recorded-style
+review and fix turns (redacted `system/init` and `result` events, findings and a fix patch). Entry-point checks cover repeated revisions,
 invalid artifacts, approval, privacy and interruption. Smaller synthetic fixtures cover edge cases.
 Real-runner contract tests launch a local process replaying the recorded Bedrock
 turns. Ordinary tests make no Cloud calls.
