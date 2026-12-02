@@ -170,7 +170,8 @@ func runReport(config machineConfig, state runState) string {
 	b.WriteString("Run report:\n")
 	escalations := 0
 	for _, f := range state.Escalations {
-		if f.Next != "" {
+		// Short-call retries carry their Stage; implement Attempts don't.
+		if f.Stage == "" && f.Next != "" {
 			escalations++
 		}
 	}

@@ -395,7 +395,7 @@ func newLocalProject(t *testing.T, extra string) (string, string, *colibri, *ste
 func runLocalFeature(t *testing.T, extra string, tickets map[string]string, cloudRatings []string, reply func(string) (string, time.Duration, int)) localRun {
 	t.Helper()
 	project, config, endpoint, clock := newLocalProject(t, extra)
-	endpoint.reply = reply
+	endpoint.reply = localReplies{rate: reply}.reply
 	runner := newPlanRunner(t, tickets, cloudRatings...)
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
@@ -451,12 +451,19 @@ func TestFeatureRatesTicketsWithLocalShortCallsOnTheLightTier(t *testing.T) {
 		input += len(call.Prompt) / 4
 	}
 	output = (len("easy: one module")/4 + 1) + (len("hard: touches concurrency")/4 + 1)
+	// The Standards findings and the PR text are Local short calls too.
+	runInput, runOutput := input, output+(len("## Standards\n\n"+localFindings)/4+1)+(len(localPR)/4+1)
+	for _, kind := range []string{standardsPrompt, prPrompt} {
+		for _, call := range localCalls(run.endpoint.calls(), kind) {
+			runInput += len(call.Prompt) / 4
+		}
+	}
 	out := run.terminal.output.String()
 	for _, want := range []string{
 		"Local endpoint: " + run.endpoint.url + " serves qwen36-35b with a 65536-token context; prefill 160 tok/s, decode 8.0 tok/s: Tier light.",
 		fmt.Sprintf("rate: local qwen36-35b, 2 calls, %d input tokens, %d output tokens", input, output),
-		fmt.Sprintf("Local endpoint: 2 calls, %d input tokens, %d output tokens; avoided spend about $%.4f (Local tokens at workhorse rates).",
-			input, output, float64(input)*3/1e6+float64(output)*15/1e6),
+		fmt.Sprintf("Local endpoint: 4 calls, %d input tokens, %d output tokens; avoided spend about $%.4f (Local tokens at workhorse rates).",
+			runInput, runOutput, float64(runInput)*3/1e6+float64(runOutput)*15/1e6),
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -50,11 +51,117 @@ func splitPR(text string) (title, body string, err error) {
 	return title, body, nil
 }
 
-// draftPRText has the pr Skill write pr.md on fast and returns it with its
-// report line. It is the only Cloud call in deliver, so the light Tier can
-// replace it with a Local short call.
+const prBrief = `Write the pull request description for this branch from the Tickets, the Spec summary and the diff summary below.
+Reply with the description only: the first line is "# <title>", a short title, then a blank line, then the body in this template:
+
+## Summary
+
+<diagram, diff-sketch, or tree>
+
+## Evidence
+
+- **Before:** <output/failing test run>
+  **After:** <output/passing test run>
+
+## Merge Danger
+
+**Door:** <one-way or two-way>
+
+**Blast Radius:** <one-word description>
+
+Skip preambles and keep prose brief. In Summary, show the smallest diff sketch, call tree or file tree that makes the change clear.
+A two-way door is cheap to roll back; destructive or hard-to-reverse changes are one-way doors.`
+
+// prMaxTokens bounds a Local PR description.
+const prMaxTokens = 1024
+
+var markdownHeading = regexp.MustCompile(`^(#{1,6})[ \t]+(.*?)[ \t]*$`)
+
+// specSummary is the Spec's title with its Problem Statement and Solution
+// sections, or the whole Spec when it has neither.
+func specSummary(spec string) string {
+	var b strings.Builder
+	level := 0
+	found := false
+	for _, line := range strings.Split(spec, "\n") {
+		if heading := markdownHeading.FindStringSubmatch(line); heading != nil {
+			depth := len(heading[1])
+			if level > 0 && depth <= level {
+				level = 0
+			}
+			if depth == 1 {
+				b.WriteString(line + "\n")
+				continue
+			}
+			if name := strings.ToLower(heading[2]); level == 0 && (name == "problem statement" || name == "solution") {
+				level, found = depth, true
+			}
+		}
+		if level > 0 {
+			b.WriteString(line + "\n")
+		}
+	}
+	if !found {
+		return strings.TrimSpace(spec)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// prOnLocal writes pr.md from one Perch-built short prompt when the Router
+// sends the PR text to the Local model; done is false when it belongs to the
+// pr Skill on fast.
+func prOnLocal(ctx context.Context, short *shortCalls, worktree, base string) (bool, error) {
+	if short.tier() == tierCloudOnly {
+		return false, nil
+	}
+	stat, err := gitCommand(ctx, worktree, "diff", "--stat", base+"..HEAD")
+	if err != nil {
+		return false, err
+	}
+	// The pr Skill on fast reads the branch itself, so it can still describe
+	// a branch whose Tickets or Spec Perch can't read.
+	tickets, err := readTickets(worktree)
+	if err != nil {
+		return false, nil
+	}
+	spec, err := readSpec(worktree)
+	if err != nil {
+		return false, nil
+	}
+	var prompt strings.Builder
+	prompt.WriteString(prBrief + "\n\nTickets:\n")
+	for _, t := range tickets {
+		fmt.Fprintf(&prompt, "- %s: %s\n", t.number, t.title)
+	}
+	fmt.Fprintf(&prompt, "\nSpec summary:\n%s\n\nDiff summary (git diff --stat %s..HEAD):\n%s\n", specSummary(spec), base, stat)
+	call := shortCall{stage: "deliver", name: "deliver-local", prompt: prompt.String(), maxTokens: prMaxTokens,
+		check: func(reply string) bool { _, _, err := splitPR(reply); return err == nil }}
+	if !short.routesLocal(call) {
+		return false, nil
+	}
+	reply, ok, err := short.onLocal(ctx, call)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := os.WriteFile(filepath.Join(worktree, prPath(worktree)), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
+		return false, fmt.Errorf("deliver: write pr.md: %w", err)
+	}
+	return true, nil
+}
+
+// draftPRText has pr.md written, by a Local short call when the Router
+// allows, else by the pr Skill on fast, and returns it with its report.
 func draftPRText(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string, base string) (string, string, error) {
 	worktree := request.Directory
+	short := newShortCalls(config, options, request, runDir, state, redact)
+	done, err := prOnLocal(ctx, short, worktree, base)
+	if err != nil {
+		return "", "", err
+	}
+	if done {
+		text, err := readPR(worktree)
+		return text, short.report("deliver"), err
+	}
 	start := options.Clock.Now()
 	run := request
 	run.Stage, run.Slot, run.Cloud = "deliver", "fast", config.slot("fast")
@@ -76,7 +183,7 @@ func draftPRText(ctx context.Context, config machineConfig, request StageRequest
 		// The model may have asked or refused instead of writing pr.md.
 		return "", "", errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
 	}
-	return text, stageReport("deliver", "fast", 1, turn.Usage, options.Clock.Now().Sub(start)), nil
+	return text, short.report("deliver") + stageReport("deliver", "fast", 1, turn.Usage, options.Clock.Now().Sub(start)), nil
 }
 
 // deliverStage shows the diff summary and the PR description and, only on
