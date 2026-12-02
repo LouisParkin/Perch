@@ -477,6 +477,11 @@ func TestClaudeRunnerGivesFixTheImplementPermissionsWithoutASkill(t *testing.T) 
 	if !strings.Contains(argument(args, "--tools"), "Bash") || !strings.Contains(argument(args, "--allowedTools"), "Bash(go test ./...)") {
 		t.Fatalf("fix may not run the Project's commands: %q", args)
 	}
+	for _, flag := range []string{"--tools", "--allowedTools"} {
+		if slices.Contains(strings.Split(argument(args, flag), ","), "Skill") {
+			t.Errorf("fix %s allows a Skill: %s", flag, argument(args, flag))
+		}
+	}
 	denied := strings.Split(argument(args, "--disallowedTools"), ",")
 	for _, want := range []string{"Bash(git commit:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)", "Agent"} {
 		if !slices.Contains(denied, want) {

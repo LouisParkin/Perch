@@ -56,9 +56,13 @@ type stageRunner struct {
 	denied         string
 }
 
-func worktreeFilesAndSkills(request StageRequest) string {
+func worktreeFiles(request StageRequest) string {
 	dir := filepath.ToSlash(request.Directory)
-	return "Skill,Read(/" + dir + "/**),Edit(/" + dir + "/**)"
+	return "Read(/" + dir + "/**),Edit(/" + dir + "/**)"
+}
+
+func worktreeFilesAndSkills(request StageRequest) string {
+	return "Skill," + worktreeFiles(request)
 }
 
 func worktreeReadOnly(request StageRequest) string {
@@ -68,7 +72,11 @@ func worktreeReadOnly(request StageRequest) string {
 // worktreeFilesSkillsAndCommands also lets the model run the Project's own
 // commands, which tdd needs to see red and green.
 func worktreeFilesSkillsAndCommands(request StageRequest) string {
-	rules := []string{worktreeFilesAndSkills(request), "Bash(git diff:*)", "Bash(git status:*)"}
+	return "Skill," + worktreeFilesAndCommands(request)
+}
+
+func worktreeFilesAndCommands(request StageRequest) string {
+	rules := []string{worktreeFiles(request), "Bash(git diff:*)", "Bash(git status:*)"}
 	for _, command := range request.AllowedCommands {
 		rules = append(rules, "Bash("+command+")")
 		if fields := strings.Fields(command); len(fields) > 0 {
@@ -81,6 +89,7 @@ func worktreeFilesSkillsAndCommands(request StageRequest) string {
 const (
 	designTools    = "Read,Glob,Grep,Edit,Write,Skill"
 	implementTools = "Read,Glob,Grep,Edit,Write,Skill,Bash"
+	fixTools       = "Read,Glob,Grep,Edit,Write,Bash"
 	deniedAgents   = "Task,Agent,WebFetch,WebSearch,Workflow,EnterWorktree,ExitWorktree,mcp__*"
 	deniedDesign   = "Bash," + deniedAgents
 	// Perch runs the tests and makes the Checkpoint; the model never commits,
@@ -97,7 +106,7 @@ var stageRunners = map[string]stageRunner{
 	// dontAsk denies every Bash command review is not explicitly allowed.
 	"review-standards": {reviewStandardsSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
 	"review-spec":      {reviewSpecSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
-	"fix":              {fixSteering, nil, implementTools, worktreeFilesSkillsAndCommands, deniedImplement},
+	"fix":              {fixSteering, nil, fixTools, worktreeFilesAndCommands, deniedImplement},
 }
 
 // findingsAndReadOnlyGit lets a review run read the worktree, inspect the
