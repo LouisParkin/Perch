@@ -21,6 +21,23 @@ type Machine interface {
 	InstallClaudeCode(ctx context.Context, version string) error
 }
 
+// Forge hosts the Project's pull requests.
+type Forge interface {
+	// EnsureDraftPR returns the URL of the open pull request for a pushed
+	// branch, opening a draft one only when none exists.
+	EnsureDraftPR(context.Context, DraftPR) (string, error)
+}
+
+type DraftPR struct {
+	// Directory is a checkout of the Project; Remote names the git remote
+	// Branch was pushed to.
+	Directory string
+	Remote    string
+	Branch    string
+	Title     string
+	Body      string
+}
+
 type Clock interface {
 	Now() time.Time
 }
@@ -81,6 +98,7 @@ type Options struct {
 	Runner     StageRunner
 	Machine    Machine
 	Terminal   Terminal
+	Forge      Forge
 	Clock      Clock
 	// SkillsArchive overrides the pinned Skills download; nil means the pin.
 	SkillsArchive *SkillsArchive

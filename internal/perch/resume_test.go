@@ -28,7 +28,7 @@ func newSession(t *testing.T) session {
 func (s session) execute(ctx context.Context, runner perch.StageRunner, answers []string, args ...string) (*scriptedTerminal, error) {
 	terminal := &scriptedTerminal{answers: answers}
 	err := perch.Execute(ctx, args, perch.Options{
-		Directory: s.project, ConfigFile: s.config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: s.project, ConfigFile: s.config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: s.t},
 	})
 	return terminal, err
 }
@@ -61,7 +61,7 @@ func TestResumeContinuesImplementAtTheSavedPosition(t *testing.T) {
 
 	second := newPlanRunner(t, twoTickets(), ratings...)
 	second.attempts = []attempt{red(), green("handler.go")}
-	terminal, err := s.execute(context.Background(), second, []string{"discard"}, "resume")
+	terminal, err := s.execute(context.Background(), second, []string{"discard", "/approve"}, "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestResumeReranTheGrillWithTheAnswersSoFar(t *testing.T) {
 
 	runner := newPlanRunner(t, twoTickets(), "easy: a", "easy: b")
 	grill := runner.spec.grill.(*replayRunner)
-	terminal, err := s.execute(context.Background(), runner, append([]string{"discard"}, throughPlan...), "feature", "Add rate limiting")
+	terminal, err := s.execute(context.Background(), runner, append(append([]string{"discard"}, throughPlan...), "/approve"), "feature", "Add rate limiting")
 
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestResumeAsksASavedUnchangedPauseAgain(t *testing.T) {
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{}
-	terminal, err := s.execute(context.Background(), second, []string{"mark done"}, "resume", "add-rate-limiting")
+	terminal, err := s.execute(context.Background(), second, []string{"mark done", "/approve"}, "resume", "add-rate-limiting")
 
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestResumeWithoutStateJSONLosesDetailButNoProgress(t *testing.T) {
 
 	second := newPlanRunner(t, twoTickets(), ratings...)
 	second.attempts = []attempt{green("handler.go")}
-	terminal, err := s.execute(context.Background(), second, []string{"discard"}, "resume")
+	terminal, err := s.execute(context.Background(), second, []string{"discard", "/approve"}, "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +173,7 @@ func TestResumeKeepsDeveloperChangesWhenAsked(t *testing.T) {
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{}
-	terminal, err := s.execute(context.Background(), second, []string{"maybe", "keep", "mark done"}, "resume")
+	terminal, err := s.execute(context.Background(), second, []string{"maybe", "keep", "mark done", "/approve"}, "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{}
-	terminal, err := s.execute(context.Background(), second, []string{"discard", "mark done"}, "resume")
+	terminal, err := s.execute(context.Background(), second, []string{"discard", "mark done", "/approve"}, "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -308,5 +308,36 @@ func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 	}
 	if strings.Contains(git(t, s.project, "ls-tree", "-r", "--name-only", runBranch), "stray.txt") {
 		t.Fatal("discard kept the stray commit")
+	}
+}
+
+func TestResumeAtDeliverSkipsTheCheckpointedStages(t *testing.T) {
+	s := newSession(t)
+	tickets, ratings := oneTicket("easy: small")
+	first := newPlanRunner(t, tickets, ratings...)
+	first.attempts = []attempt{green("limiter.go")}
+	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
+		t.Fatal("want the Run to stop at the deliver approval")
+	}
+	if len(first.reviews) == 0 || len(first.fixes) == 0 {
+		t.Fatal("the first Run did not reach deliver")
+	}
+
+	second := newPlanRunner(t, tickets, ratings...)
+	second.attempts = []attempt{}
+	forge := &recordingForge{t: t}
+	terminal := &scriptedTerminal{answers: []string{"discard", "/approve"}}
+	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
+		Directory: s.project, ConfigFile: s.config, Runner: second, Terminal: terminal, Clock: fixedClock{}, Forge: forge,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.implements) != 0 || len(second.reviews) != 0 || len(second.fixes) != 0 {
+		t.Fatalf("resume reran checkpointed Stages: %d implement, %d review, %d fix", len(second.implements), len(second.reviews), len(second.fixes))
+	}
+	if len(forge.calls) != 1 || !strings.Contains(git(t, s.project, "log", "-1", "--format=%B", runBranch), "Perch-Checkpoint: deliver") {
+		t.Fatal("resume did not finish deliver")
 	}
 }

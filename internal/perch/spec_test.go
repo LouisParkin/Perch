@@ -18,9 +18,9 @@ func TestFeatureSpecShowsArtifactAndCheckpointsApproval(t *testing.T) {
 	project, config := newProject(t, "true")
 	before := git(t, project, "rev-parse", "HEAD")
 	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}}
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -70,9 +70,9 @@ func TestFeatureSpecRevisesUntilApproved(t *testing.T) {
 			t.Fatal("Spec was checkpointed before approval")
 		}
 	}}
-	terminal := &scriptedTerminal{answers: []string{"/approve", changes[0], changes[1], "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"/approve", changes[0], changes[1], "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestFeatureSpecRevisesUntilApproved(t *testing.T) {
 	if err := json.Unmarshal([]byte(read(t, filepath.Join(run, "state.json"))), &state); err != nil {
 		t.Fatal(err)
 	}
-	if len(state.Dialogue) != 5 || state.Dialogue[0].Stage != "grill" || state.Dialogue[4].Stage != "plan" ||
+	if len(state.Dialogue) != 6 || state.Dialogue[0].Stage != "grill" || state.Dialogue[4].Stage != "plan" || state.Dialogue[5].Stage != "deliver" ||
 		state.Dialogue[1].Stage != "spec" || state.Dialogue[1].Answer != changes[0] ||
 		state.Dialogue[2].Answer != changes[1] || state.Dialogue[3].Answer != "/approve" ||
 		!strings.Contains(state.Dialogue[3].Question, "Assert that Retry-After states") {
@@ -132,7 +132,7 @@ func TestFeatureSpecRefusesApprovalWithUnreviewedChanges(t *testing.T) {
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err == nil || !strings.Contains(err.Error(), tt.file) {
 				t.Fatalf("want refusal naming unreviewed %s, got %v", tt.file, err)
@@ -156,7 +156,7 @@ func TestFeatureSpecRefusesApprovalThatHidesARenamedSource(t *testing.T) {
 	}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
+		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err == nil || !strings.Contains(err.Error(), "docs/draft.md") {
 		t.Fatalf("want refusal naming the renamed source, got %v", err)
@@ -184,7 +184,7 @@ func TestFeatureSpecAcceptsTestSeamsContent(t *testing.T) {
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err != nil {
 				t.Fatalf("Spec has test-seams content: %v", err)
@@ -206,7 +206,7 @@ func TestFeatureSpecShowsModelReplyWhenNoSpecIsWritten(t *testing.T) {
 	}}
 	terminal := &scriptedTerminal{answers: []string{"/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err == nil || !strings.Contains(err.Error(), "read Spec") {
 		t.Fatalf("want missing Spec error, got %v", err)
@@ -252,7 +252,7 @@ func TestFeatureSpecRejectsInvalidArtifacts(t *testing.T) {
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("want invalid Spec error containing %q, got %v", tt.want, err)
@@ -269,7 +269,7 @@ func TestFeatureSpecCommitsAnIgnoredScratchArtifact(t *testing.T) {
 	git(t, project, "commit", "-qm", "Ignore scratch files")
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
-		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
+		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +295,7 @@ func TestFeatureSpecRejectsSymlinkedArtifacts(t *testing.T) {
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err == nil || !strings.Contains(err.Error(), "symlink") {
 				t.Fatalf("want confined Spec read, got %v", err)
@@ -316,7 +316,7 @@ func TestFeatureSpecRejectsChangesAfterDisplay(t *testing.T) {
 	}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
-		Terminal: terminal, Clock: fixedClock{},
+		Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err == nil || !strings.Contains(err.Error(), "changed after") {
 		t.Fatalf("must not checkpoint a different Spec than the one shown: %v", err)
@@ -342,7 +342,7 @@ func TestFeatureSpecStopsWithoutApproval(t *testing.T) {
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: tt.answers}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: tt.answers}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("want %q, got %v", tt.want, err)
@@ -380,7 +380,7 @@ func TestFeatureSpecPersistsRedactedDialogueBeforeContinuing(t *testing.T) {
 		}
 	}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err == nil || !strings.Contains(err.Error(), "interrupted Spec revision") || strings.Contains(err.Error(), secret) {
 		t.Fatalf("expected redacted Spec failure, got %v", err)

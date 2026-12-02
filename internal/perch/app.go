@@ -31,8 +31,8 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if !feature && !(args0(args) == "resume" && len(args) <= 2) {
 		return fmt.Errorf("usage: perch init | perch feature \"<description>\" | perch resume [<run>]")
 	}
-	if options.Runner == nil || options.Terminal == nil || options.Clock == nil {
-		return fmt.Errorf("Stage runner, Terminal and Clock are required")
+	if options.Runner == nil || options.Terminal == nil || options.Forge == nil || options.Clock == nil {
+		return fmt.Errorf("Stage runner, Terminal, Forge and Clock are required")
 	}
 	config, err := loadConfig(options.ConfigFile)
 	if err != nil {
@@ -147,7 +147,18 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := implementStage(ctx, config, request, options, runDir, &state, redact); err != nil {
 		return err
 	}
-	return options.Terminal.Show(runReport(state) + "Later Stages are not implemented yet.\n")
+	for _, stage := range []struct {
+		name string
+		run  func(context.Context, machineConfig, StageRequest, Options, string, *runState, func(string) string) error
+	}{{"review", reviewStage}, {"fix", fixStage}, {"deliver", deliverStage}} {
+		if done[stage.name] {
+			continue
+		}
+		if err := stage.run(ctx, config, request, options, runDir, &state, redact); err != nil {
+			return err
+		}
+	}
+	return options.Terminal.Show(runReport(state))
 }
 
 func args0(args []string) string {

@@ -37,6 +37,10 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 		t.Fatalf("clone public demo Project: %v: %s", err, output)
 	}
 	sourceCommit := git(t, project, "rev-parse", "HEAD")
+	// Never push to the demo repository, even if deliver is approved.
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	git(t, project, "init", "-q", "--bare", remote)
+	git(t, project, "remote", "set-url", "origin", remote)
 	git(t, project, "config", "user.name", "Perch Acceptance")
 	git(t, project, "config", "user.email", "perch@example.invalid")
 	ignore := filepath.Join(project, ".gitignore")
@@ -66,14 +70,19 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	var output strings.Builder
 	runner := &liveRecorder{t: t, runner: &perch.ClaudeRunner{}, capture: capture, tree: base + "^{tree}", base: base}
 	const revision = "Make the HTTP test seams explicitly cover independent client limits, Retry-After, and rejected requests not incrementing Visits. Retain the agreed scope."
+	forge := &recordingForge{t: t}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	err = perch.Execute(ctx, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &output, editor), Clock: perch.WallClock{},
+		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n/quit\n"), &output, editor), Clock: perch.WallClock{},
+		Forge: forge,
 	})
-	if err != nil {
-		t.Fatalf("live grill and spec: %v\n%s", err, output.String())
+	if err == nil || !strings.Contains(err.Error(), "deliver stopped without approval") {
+		t.Fatalf("live Run did not stop at deliver: %v\n%s", err, output.String())
+	}
+	if len(forge.calls) != 0 || git(t, project, "ls-remote", "origin") != "" {
+		t.Fatal("live Run delivered without approval")
 	}
 	t.Log(output.String())
 	if got := git(t, project, "rev-parse", "HEAD"); got != base {
