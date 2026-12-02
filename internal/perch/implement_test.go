@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
@@ -195,7 +196,8 @@ func TestFeatureImplementPausesWhenFrontierFailsTwice(t *testing.T) {
 	tickets, ratings := oneTicket("hard: risky")
 	run := runFeatureThroughImplement(t, tickets, ratings, red(), red())
 
-	if run.err == nil || !strings.Contains(run.err.Error(), "Ticket 01 failed twice on frontier") || !strings.Contains(run.err.Error(), "paused") {
+	if run.err == nil || !strings.Contains(run.err.Error(), "Ticket 01 failed twice on frontier") || !strings.Contains(run.err.Error(), "paused") ||
+		!strings.Contains(run.err.Error(), "Ticket 01, frontier Attempt 1: tests failed when Perch ran them") {
 		t.Fatalf("want a clear pause on frontier, got %v", run.err)
 	}
 	if strings.Contains(git(t, run.project, "log", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: implement/01") {
@@ -251,5 +253,45 @@ func TestFeatureImplementCountsARunnerFailureAsAFailedAttempt(t *testing.T) {
 	}
 	if !strings.Contains(run.terminal.output.String(), "Attempt 1: the Stage runner failed: stream-json ended early") {
 		t.Fatalf("report lacks the runner failure:\n%s", run.terminal.output.String())
+	}
+}
+
+func TestFeatureImplementFailsAnAttemptWhoseTestsHang(t *testing.T) {
+	tickets, ratings := oneTicket("easy: small")
+	project, config := newPlanProjectWithTests(t, "if [ -e SLOW ]; then sleep 30; fi; test ! -e FAIL")
+	runner := newPlanRunner(t, tickets, ratings...)
+	runner.attempts = []attempt{{files: map[string]string{"SLOW": "hangs\n"}, reply: "Done."}, green("limiter.go")}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		TestTimeout: 300 * time.Millisecond,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(terminal.output.String(), "Ticket 01, workhorse Attempt 1: tests exceeded the deadline of 300ms when Perch ran them") {
+		t.Fatalf("a hanging test run did not fail the Attempt:\n%s", terminal.output.String())
+	}
+}
+
+func TestFeatureRunsTheProjectsTestsWithoutTheDevelopersSecrets(t *testing.T) {
+	t.Setenv("PERCH_LEAK_TOKEN", "developer-private-value")
+	tickets, ratings := oneTicket("easy: small")
+	project, config := newPlanProjectWithTests(t, `test -z "$PERCH_LEAK_TOKEN" && test -n "$HOME" && test ! -e FAIL`)
+	runner := newPlanRunner(t, tickets, ratings...)
+	runner.attempts = []attempt{green("limiter.go")}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+	})
+
+	if err != nil {
+		t.Fatalf("the Project's tests saw the developer's environment: %v", err)
+	}
+	if slots(runner.implements) != "workhorse" {
+		t.Fatalf("want one passing Attempt, got %s", slots(runner.implements))
 	}
 }

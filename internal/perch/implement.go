@@ -17,6 +17,9 @@ import (
 // attemptDeadline bounds one implement Attempt; exceeding it fails the Attempt.
 const attemptDeadline = 30 * time.Minute
 
+// defaultTestDeadline bounds one run of the Project's tests by Perch.
+const defaultTestDeadline = 10 * time.Minute
+
 const refusalPrefix = "PERCH-REFUSAL:"
 
 // ladder is the order of Cloud slots an implement Ticket climbs on failure.
@@ -129,18 +132,16 @@ func resetToCheckpoint(ctx context.Context, worktree, base string) error {
 	return err
 }
 
-func runProjectTests(ctx context.Context, worktree, test string) error {
-	cmd := processCommand(ctx, "sh", "-c", test)
+// runProjectTests reports whether the Project's tests pass, and whether they
+// ran out of time.
+func runProjectTests(ctx context.Context, worktree, test string, deadline time.Duration) (passed, expired bool) {
+	testCtx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	cmd := processCommand(testCtx, "sh", "-c", test)
 	cmd.Dir = worktree
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		const keep = 4 << 10
-		if len(output) > keep {
-			output = output[len(output)-keep:]
-		}
-		return fmt.Errorf("%w\n%s", err, output)
-	}
-	return nil
+	cmd.Env = projectEnvironment()
+	err := cmd.Run()
+	return err == nil, errors.Is(testCtx.Err(), context.DeadlineExceeded)
 }
 
 // implementStage implements each Ticket test-first, one at a time, climbing
@@ -163,6 +164,10 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	}
 	if test == "" {
 		return fmt.Errorf("implement: configure commands.test in the committed .perch.toml")
+	}
+	testDeadline := options.TestTimeout
+	if testDeadline <= 0 {
+		testDeadline = defaultTestDeadline
 	}
 	start := options.Clock.Now()
 	usage := map[string]*Usage{}
@@ -218,7 +223,9 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 			if reason == "" {
 				if why, ok := refusal(turn.Text); ok {
 					reason, refused = "Refusal: "+redact(why), true
-				} else if err := runProjectTests(ctx, worktree, test); err != nil {
+				} else if passed, expired := runProjectTests(ctx, worktree, test, testDeadline); expired {
+					reason = fmt.Sprintf("tests exceeded the deadline of %s when Perch ran them", testDeadline)
+				} else if !passed {
 					reason = "tests failed when Perch ran them"
 				}
 			}
@@ -247,8 +254,8 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				if err := resetToCheckpoint(ctx, worktree, base); err != nil {
 					return err
 				}
-				return fmt.Errorf("implement: Ticket %s failed twice on frontier (%s); the Run is paused at the Ticket's base Checkpoint in %s",
-					ticket.number, reason, worktree)
+				return fmt.Errorf("implement: Ticket %s failed twice on frontier (%s); the Run is paused at the Ticket's base Checkpoint in %s\n%s",
+					ticket.number, reason, worktree, escalationHistory(state.Escalations))
 			}
 			slot = next
 		}
@@ -281,16 +288,23 @@ func implementReport(usage map[string]*Usage, calls map[string]int, outcomes []s
 	for _, outcome := range outcomes {
 		b.WriteString(outcome + "\n")
 	}
-	if len(failures) > 0 {
-		b.WriteString("Escalation history:\n")
-		for _, f := range failures {
-			line := fmt.Sprintf("  Ticket %s, %s Attempt %d: %s", f.Ticket, f.Slot, f.Attempt, f.Reason)
-			if f.Next != "" {
-				line += "; escalated to " + f.Next
-			}
-			b.WriteString(line + "\n")
-		}
-	}
+	b.WriteString(escalationHistory(failures))
 	fmt.Fprintf(&b, "Checkpoint: perch/%s (implement).\n", slug)
+	return b.String()
+}
+
+func escalationHistory(failures []failedAttempt) string {
+	if len(failures) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Escalation history:\n")
+	for _, f := range failures {
+		line := fmt.Sprintf("  Ticket %s, %s Attempt %d: %s", f.Ticket, f.Slot, f.Attempt, f.Reason)
+		if f.Next != "" {
+			line += "; escalated to " + f.Next
+		}
+		b.WriteString(line + "\n")
+	}
 	return b.String()
 }

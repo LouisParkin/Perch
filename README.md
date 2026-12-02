@@ -138,8 +138,13 @@ failure, an exceeded deadline (30 minutes) or a final reply line
 `PERCH-REFUSAL: <reason>` fails the Attempt, and the next Attempt starts again from the
 Ticket's base Checkpoint. Each level gets two Attempts; a Refusal below `frontier`
 escalates at once. When `frontier` fails twice the Run stops, with the worktree back
-at the Ticket's base Checkpoint. The model may run only the Project's own test, build
-and lint commands; Perch commits, and pushes, `gh` and network tools are denied. The
+at the Ticket's base Checkpoint, and the error shows the Escalation history. Besides
+reading `git diff` and `git status`, the model may run only the Project's exact test,
+build and lint commands, with trailing arguments; `git commit`, `git push`, `git reset`,
+`gh`, `curl` and `wget` are denied as direct commands. That is not a sandbox: the
+Project's tests run code the model wrote. Perch runs the tests itself, within a
+10-minute deadline and without the developer's environment (only `PATH`, `HOME`,
+`LANG`, `TERM`, `TMPDIR`, `USER` and Go's settings), and makes the Checkpoint. The
 report lists each Ticket's outcome and the Escalation history.
 
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
