@@ -32,17 +32,24 @@ type exchange struct {
 
 func gitCommand(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := processCommand(ctx, "git", args...)
-	cmd.Dir = dir
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "GIT_") {
-			cmd.Env = append(cmd.Env, value)
-		}
-	}
+	cmd.Dir, cmd.Env = dir, gitEnvironment()
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(output)))
 	}
 	return strings.TrimSpace(string(output)), nil
+}
+
+// gitEnvironment drops the parent's GIT_ variables, which could redirect a
+// command to another repository or index.
+func gitEnvironment() []string {
+	var env []string
+	for _, value := range os.Environ() {
+		if !strings.HasPrefix(value, "GIT_") {
+			env = append(env, value)
+		}
+	}
+	return env
 }
 
 func preflight(ctx context.Context, project, base string) (err error) {
@@ -62,6 +69,9 @@ func preflight(ctx context.Context, project, base string) (err error) {
 	}()
 	if _, err = gitCommand(ctx, project, "worktree", "add", "--detach", dir, base); err != nil {
 		return err
+	}
+	if _, err := gitCommand(ctx, project, "remote", "get-url", deliverRemote); err != nil {
+		return fmt.Errorf("the Project needs an %s remote: deliver pushes the Run's branch there: %w", deliverRemote, err)
 	}
 	for _, checkout := range []struct{ directory, name string }{
 		{dir, "base commit"},

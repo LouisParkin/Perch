@@ -20,7 +20,22 @@ const reviewFixtures = "../../testdata/fixtures/review/"
 func replayReviewFixture(t *testing.T, request perch.StageRequest) perch.Turn {
 	t.Helper()
 	slug := filepath.Base(request.Directory)
-	data := read(t, reviewFixtures+request.Stage+".jsonl")
+	turn := recordedTurn(t, read(t, reviewFixtures+request.Stage+".jsonl"), slug)
+	if request.Stage == "fix" {
+		cmd := exec.Command("git", "apply", "-")
+		cmd.Dir, cmd.Stdin = request.Directory, bytes.NewReader([]byte(read(t, reviewFixtures+"fix.patch")))
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("apply fix patch: %v: %s", err, output)
+		}
+		return turn
+	}
+	write(t, filepath.Join(request.Directory, ".scratch", slug, request.Stage+".md"), read(t, reviewFixtures+request.Stage+".md"))
+	return turn
+}
+
+// recordedTurn is the result event of a recorded-style fixture.
+func recordedTurn(t *testing.T, data, slug string) perch.Turn {
+	t.Helper()
 	var turn perch.Turn
 	for _, line := range strings.Split(strings.TrimSpace(data), "\n") {
 		var event struct {
@@ -37,15 +52,6 @@ func replayReviewFixture(t *testing.T, request perch.StageRequest) perch.Turn {
 				Usage: event.Usage, Done: true, Transcript: []byte(data)}
 		}
 	}
-	if request.Stage == "fix" {
-		cmd := exec.Command("git", "apply", "-")
-		cmd.Dir, cmd.Stdin = request.Directory, bytes.NewReader([]byte(read(t, reviewFixtures+"fix.patch")))
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("apply fix patch: %v: %s", err, output)
-		}
-		return turn
-	}
-	write(t, filepath.Join(request.Directory, ".scratch", slug, request.Stage+".md"), read(t, reviewFixtures+request.Stage+".md"))
 	return turn
 }
 
@@ -89,9 +95,9 @@ func runFeatureThroughFix(t *testing.T, configure func(*planRunner)) implementRu
 	if configure != nil {
 		configure(runner)
 	}
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	return implementRun{project: project, config: config, runner: runner, terminal: terminal, err: err}
 }
@@ -232,7 +238,7 @@ func TestFeatureFixRunsOnceOnWorkhorseAndCommitsAFixCheckpoint(t *testing.T) {
 		t.Fatalf("fix pass not committed:\n%s", got)
 	}
 	output := run.terminal.output.String()
-	for _, want := range []string{"fix: workhorse, 1 call, 7300 input tokens", "Checkpoint: perch/add-rate-limiting (fix).", "Later Stages are not implemented yet."} {
+	for _, want := range []string{"fix: workhorse, 1 call, 7300 input tokens", "Checkpoint: perch/add-rate-limiting (fix).", "Checkpoint: perch/add-rate-limiting (deliver)."} {
 		if !strings.Contains(output, want) {
 			t.Errorf("report lacks %q:\n%s", want, output)
 		}

@@ -30,33 +30,39 @@ func findingsPath(worktree, stage string) string {
 }
 
 // readFindings checks a review run's findings file the way readSpec checks
-// the Spec: a non-empty regular file beneath real directories.
+// the Spec.
 func readFindings(worktree, stage string) error {
-	path := findingsPath(worktree, stage)
+	_, err := readScratchFile(worktree, findingsPath(worktree, stage), stage, maxFindingsBytes)
+	return err
+}
+
+// readScratchFile reads a model-written Run artifact: a non-empty regular
+// file beneath real directories.
+func readScratchFile(worktree, path, stage string, limit int64) (string, error) {
 	full := worktree
 	parts := strings.Split(path, string(filepath.Separator))
 	for i, part := range parts {
 		full = filepath.Join(full, part)
 		info, err := os.Lstat(full)
 		if err != nil {
-			return fmt.Errorf("%s: read findings %s: %w", stage, path, err)
+			return "", fmt.Errorf("%s: read %s: %w", stage, path, err)
 		}
 		last := i == len(parts)-1
 		if info.Mode()&os.ModeSymlink != 0 || (!last && !info.IsDir()) || (last && !info.Mode().IsRegular()) {
-			return fmt.Errorf("%s: %s must be a regular file beneath real directories", stage, path)
+			return "", fmt.Errorf("%s: %s must be a regular file beneath real directories", stage, path)
 		}
-		if last && info.Size() > maxFindingsBytes {
-			return fmt.Errorf("%s: %s is larger than %d KiB", stage, path, maxFindingsBytes>>10)
+		if last && info.Size() > limit {
+			return "", fmt.Errorf("%s: %s is larger than %d KiB", stage, path, limit>>10)
 		}
 	}
 	data, err := os.ReadFile(full)
 	if err != nil {
-		return fmt.Errorf("%s: read findings %s: %w", stage, path, err)
+		return "", fmt.Errorf("%s: read %s: %w", stage, path, err)
 	}
 	if strings.TrimSpace(string(data)) == "" {
-		return fmt.Errorf("%s: %s is empty", stage, path)
+		return "", fmt.Errorf("%s: %s is empty", stage, path)
 	}
-	return nil
+	return string(data), nil
 }
 
 // reviewStage runs code-review once per axis against the diff implement

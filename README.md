@@ -5,8 +5,9 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials) and
-> `perch feature` runs **grill, spec, plan, implement, review and fix**. Project setup,
-> Local models, later Stages, resume and spending caps are not implemented yet.
+> `perch feature` runs the whole cloud-only Workflow: **grill, spec, plan, implement, review,
+> fix and deliver**, ending in a draft PR. Project setup, Local models, resume and spending
+> caps are not implemented yet.
 
 ## Run the walking skeleton
 
@@ -156,6 +157,20 @@ same command limits as implement. Perch runs the tests itself: green commits
 deadline or edited findings stop the Run with the worktree back at the review
 Checkpoint; fix is never retried or escalated.
 
+The deliver Stage then has `pr` write the pull request description on `fast` to
+`.scratch/<slug>/pr.md`: a `# <title>` line, then the body. Like review, the call may
+only read the worktree, run read-only git and write that one file. Perch shows
+`git diff --stat` since the Run's base commit and the description, then waits:
+`/approve` pushes, `/quit` stops with nothing pushed, and anything else is not
+understood. On approval Perch pushes `perch/<slug>` to the Project's `origin` remote
+(never forced), and the Forge ensures a draft PR exists for it: in production
+`gh pr list`/`gh pr create --draft` against origin's GitHub repository, using the `gh`
+already authenticated on the machine, so a second delivery reuses the open PR. Only
+then does Perch commit `pr.md` with `Perch-Checkpoint: deliver` and a `Perch-PR: <url>`
+trailer, and push that Checkpoint. A failed push or `gh` call is shown and can be
+retried with `/approve`. The PR targets the repository's default branch. A Project
+without an `origin` remote is refused before the Run starts.
+
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured
 Cloud model, including any secrets you enter. Do not include credentials you do
@@ -187,7 +202,10 @@ replays the recorded Bedrock grill and spec turns (including a Spec change
 request) and their incremental worktree patches from `testdata/fixtures/spec-live/`,
 checking each turn's recorded Stage. `testdata/fixtures/spec/` contains explicitly
 synthetic edge-case Spec fixtures. `testdata/fixtures/review/` holds hand-written, recorded-style
-review and fix turns (redacted `system/init` and `result` events, findings and a fix patch). Entry-point checks cover repeated revisions,
+review and fix turns (redacted `system/init` and `result` events, findings and a fix patch), and
+`testdata/fixtures/deliver/` the PR-text turn and its `pr.md`. Each test Project has a bare
+repository as `origin`, and a recording fake Forge stands in for GitHub; the `gh` adapter's
+contract test runs a fake `gh` on `PATH`. Entry-point checks cover repeated revisions,
 invalid artifacts, approval, privacy and interruption. Smaller synthetic fixtures cover edge cases.
 Real-runner contract tests launch a local process replaying the recorded Bedrock
 turns. Ordinary tests make no Cloud calls.
@@ -196,7 +214,8 @@ The grill-and-spec live acceptance check uses a disposable clone of
 `LouisParkin/perch-demo-api`, the real Stage runner and Console (including an editor
 answer), and scripted developer input. It verifies committed glossary/ADR edits
 and an approved Spec after a change request.
-It does not push to the demo repository. Run it explicitly with a valid AWS profile:
+It does not push to the demo repository: the clone's `origin` is replaced by a local
+bare repository and the check answers `/quit` at deliver. Run it explicitly with a valid AWS profile:
 
 ```sh
 PERCH_LIVE=1 \

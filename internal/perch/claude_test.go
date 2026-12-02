@@ -484,3 +484,56 @@ func TestClaudeRunnerGivesFixTheImplementPermissionsWithoutASkill(t *testing.T) 
 		}
 	}
 }
+
+func TestClaudeRunnerLetsTheDeliverCallWriteOnlyThePRDescription(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	runner, req := newClaudeProcess(t)
+	req.Stage = "deliver"
+	req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-haiku-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+	fixture := read(t, "../../testdata/fixtures/deliver/deliver.jsonl")
+	write(t, filepath.Join(req.Directory, "response.jsonl"), fixture)
+
+	if _, err := runner.Start(context.Background(), req); err != nil {
+		t.Fatalf("the recorded deliver fixture was rejected: %v", err)
+	}
+
+	args := processRecord(t, req.Directory).Args
+	steering := argument(args, "--append-system-prompt")
+	for _, want := range []string{"mattpocock-skills:pr", "AGENTS.md", "Do not spawn sub-agents", "pr.md", "Do not commit, push,\nrun gh"} {
+		if !strings.Contains(steering, want) {
+			t.Errorf("deliver steering lacks %q:\n%s", want, steering)
+		}
+	}
+	dir := filepath.ToSlash(req.Directory)
+	description := "Edit(/" + dir + "/.scratch/" + filepath.Base(req.Directory) + "/pr.md)"
+	allowed := strings.Split(argument(args, "--allowedTools"), ",")
+	var bash []string
+	for _, rule := range allowed {
+		if strings.HasPrefix(rule, "Bash") {
+			bash = append(bash, rule)
+		}
+		if strings.HasPrefix(rule, "Edit(") && rule != description {
+			t.Errorf("deliver may edit more than pr.md: %s", rule)
+		}
+	}
+	if !slices.Contains(allowed, description) || !slices.Contains(allowed, "Skill") {
+		t.Errorf("deliver may not write pr.md with the Skill: %q", allowed)
+	}
+	if got := strings.Join(bash, ","); got != "Bash(git diff:*),Bash(git log:*),Bash(git show:*)" {
+		t.Errorf("deliver Bash beyond read-only git: %s", got)
+	}
+	denied := strings.Split(argument(args, "--disallowedTools"), ",")
+	for _, want := range []string{"Agent", "WebFetch", "Bash(git commit:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)"} {
+		if !slices.Contains(denied, want) {
+			t.Errorf("deliver --disallowedTools lacks %q", want)
+		}
+	}
+
+	runner, req = newClaudeProcess(t)
+	req.Stage = "deliver"
+	req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-haiku-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+	write(t, filepath.Join(req.Directory, "response.jsonl"), strings.Replace(fixture, `"mattpocock-skills:pr",`, "", 1))
+	if _, err := runner.Start(context.Background(), req); err == nil || !strings.Contains(err.Error(), "mattpocock-skills:pr") {
+		t.Fatalf("want a missing pr Skill rejected, got %v", err)
+	}
+}

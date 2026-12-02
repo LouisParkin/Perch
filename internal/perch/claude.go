@@ -98,15 +98,36 @@ var stageRunners = map[string]stageRunner{
 	"review-standards": {reviewStandardsSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
 	"review-spec":      {reviewSpecSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
 	"fix":              {fixSteering, nil, implementTools, worktreeFilesSkillsAndCommands, deniedImplement},
+	"deliver":          {deliverSteering, []string{"pr"}, implementTools, prTextAndReadOnlyGit, deniedImplement},
 }
 
 // findingsAndReadOnlyGit lets a review run read the worktree, inspect the
 // diff, and write only its own findings file.
 func findingsAndReadOnlyGit(request StageRequest) string {
-	dir := filepath.ToSlash(request.Directory)
-	findings := "/" + dir + "/.scratch/" + filepath.Base(request.Directory) + "/" + request.Stage + ".md"
-	return "Skill,Read(/" + dir + "/**),Edit(" + findings + "),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+	return scratchFileAndReadOnlyGit(request, request.Stage+".md")
 }
+
+// prTextAndReadOnlyGit lets the PR-text call write only pr.md.
+func prTextAndReadOnlyGit(request StageRequest) string {
+	return scratchFileAndReadOnlyGit(request, "pr.md")
+}
+
+func scratchFileAndReadOnlyGit(request StageRequest, name string) string {
+	dir := filepath.ToSlash(request.Directory)
+	file := "/" + dir + "/.scratch/" + filepath.Base(request.Directory) + "/" + name
+	return "Skill,Read(/" + dir + "/**),Edit(" + file + "),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+}
+
+const deliverSteering = `Run only mattpocock-skills:pr, to describe the Run's branch for its
+draft pull request. Read the Project's AGENTS.md or CLAUDE.md first, if
+present, and use its GLOSSARY.md terms. Do not spawn sub-agents or start
+other Stages. Do not ask questions; Perch runs this call unattended.
+Inspect the changes since the fixed point in the prompt with git diff, git log
+and git show only. Write the description to the pr.md file named in the
+prompt: the first line is "# <title>", a short title, then a blank line, then
+the body in the Skill's template. Change no other file. Do not commit, push,
+run gh, or access the network: Perch shows the description to the developer
+and, on approval, pushes the branch and opens the draft pull request itself.`
 
 const reviewSteering = `Read the Project's AGENTS.md or CLAUDE.md first, if present.
 Do not spawn sub-agents: review this one axis yourself, in this context.

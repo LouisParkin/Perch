@@ -33,6 +33,7 @@ type implementRun struct {
 	project, config string
 	runner          *planRunner
 	terminal        *scriptedTerminal
+	forge           *recordingForge
 	err             error
 }
 
@@ -43,9 +44,9 @@ func runFeatureThroughImplement(t *testing.T, tickets map[string]string, ratings
 	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
 	runner := newPlanRunner(t, tickets, ratings...)
 	runner.attempts = attempts
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	return implementRun{project: project, config: config, runner: runner, terminal: terminal, err: err}
 }
@@ -173,10 +174,10 @@ func TestFeatureImplementEscalatesAfterTwoFailuresAndSavesThePositionFirst(t *te
 			t.Errorf("Attempt %d runs on %s but the saved position says %s", n, request.Slot, state.Position.Slot)
 		}
 	}
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 
 	if err != nil {

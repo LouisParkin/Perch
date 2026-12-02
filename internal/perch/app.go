@@ -30,8 +30,8 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if len(args) != 2 || args[0] != "feature" || strings.TrimSpace(args[1]) == "" {
 		return fmt.Errorf("usage: perch init | perch feature \"<description>\"")
 	}
-	if options.Runner == nil || options.Terminal == nil || options.Clock == nil {
-		return fmt.Errorf("Stage runner, Terminal and Clock are required")
+	if options.Runner == nil || options.Terminal == nil || options.Forge == nil || options.Clock == nil {
+		return fmt.Errorf("Stage runner, Terminal, Forge and Clock are required")
 	}
 	config, err := loadConfig(options.ConfigFile)
 	if err != nil {
@@ -144,7 +144,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := fixStage(ctx, config, request, options, runDir, &state, redact); err != nil {
 		return err
 	}
-	return options.Terminal.Show("Later Stages are not implemented yet.\n")
+	return deliverStage(ctx, config, request, options, runDir, &state, redact)
 }
 
 func specPath(worktree string) string {
