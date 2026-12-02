@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
@@ -44,6 +45,12 @@ func TestFeaturePlanRatesTicketsAndCheckpointsAfterApproval(t *testing.T) {
 		}
 	}
 	branch := "perch/add-rate-limiting"
+	spec := git(t, project, "show", branch+":.scratch/add-rate-limiting/spec.md")
+	for i, rate := range runner.rates {
+		if !strings.Contains(rate.Prompt, spec) {
+			t.Fatalf("rating call %d can't see the Spec, so its risks can't make a Ticket hard", i)
+		}
+	}
 	issues := ".scratch/add-rate-limiting/issues/"
 	if got := git(t, project, "show", branch+":"+issues+"01-limiter.md"); !strings.Contains(got, "**Rating:** easy — one module, no new dependency") {
 		t.Fatalf("Ticket 01 not checkpointed with its rating:\n%s", got)
@@ -94,12 +101,14 @@ type planRunner struct {
 
 	// reviewRuns and fixRun script those Stages; without them the review
 	// fixtures answer.
-	reviewRuns   map[string]attempt
-	fixRun       *attempt
-	reviews      []perch.StageRequest
-	reviewHeads  []string
-	beforeReview func(perch.StageRequest)
-	fixes        []perch.StageRequest
+	reviewRuns  map[string]attempt
+	fixRun      *attempt
+	reviews     []perch.StageRequest
+	reviewHeads []string
+	// reviewBudgets is the time each review run had before its deadline, or 0.
+	reviewBudgets []time.Duration
+	beforeReview  func(perch.StageRequest)
+	fixes         []perch.StageRequest
 
 	// deliverRun scripts the PR-text call; without it the deliver fixture
 	// answers.
@@ -132,7 +141,7 @@ func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (per
 	case "implement":
 		return r.implement(request)
 	case "review-standards", "review-spec":
-		return r.review(request)
+		return r.review(ctx, request)
 	case "fix":
 		return r.fix(request)
 	case "deliver":
@@ -224,6 +233,10 @@ func TestFeaturePlanFailsWithoutAPlanCheckpoint(t *testing.T) {
 			},
 			want: "did not review: README.md"},
 		{name: "Ticket without its heading", tickets: map[string]string{"01-a.md": "no heading\n"}, want: `heading "# 01: <title>"`},
+		{name: "stray file beside the Tickets", tickets: map[string]string{"01-a.md": ticket("01", "A", "None"), "notes.md": "scratch\n"},
+			ratings: []string{"easy: a"}, want: "notes.md is not a Ticket"},
+		{name: "misnamed Ticket", tickets: map[string]string{"01-a.md": ticket("01", "A", "None"), "1-b.md": ticket("01", "B", "None")},
+			ratings: []string{"easy: a"}, want: "1-b.md is not a Ticket"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newPlanProject(t)
@@ -258,4 +271,35 @@ func (r *failingRates) Start(ctx context.Context, request perch.StageRequest) (p
 		return perch.Turn{Transcript: []byte(`{"type":"result"}`)}, fmt.Errorf("Bedrock throttled the request")
 	}
 	return r.planRunner.Start(ctx, request)
+}
+
+func TestFeaturePlanUsesTheSpecSlotDefaultsWithAnAPIKey(t *testing.T) {
+	project, config := newProject(t, "true")
+	runner := newPlanRunner(t, map[string]string{"01-a.md": ticket("01", "A", "None")}, "easy: a")
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.plans[0].Cloud.Model != "claude-sonnet-5-5" || runner.rates[0].Cloud.Model != "claude-haiku-5-5" {
+		t.Fatalf("want the Spec's workhorse and fast defaults, got %q and %q", runner.plans[0].Cloud.Model, runner.rates[0].Cloud.Model)
+	}
+}
+
+func TestFeatureOnBedrockRequiresEverySlotModel(t *testing.T) {
+	project, config := newProject(t, "true")
+	write(t, config, "[cloud]\nauth = \"bedrock\"\nregion = \"eu-west-1\"\n"+
+		"[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: newPlanRunner(t, nil), Terminal: &scriptedTerminal{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+	})
+
+	if err == nil || !strings.Contains(err.Error(), "slots.workhorse") || !strings.Contains(err.Error(), "slots.fast") {
+		t.Fatalf("want Bedrock to require workhorse and fast models, got %v", err)
+	}
 }

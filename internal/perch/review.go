@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,40 +28,22 @@ func findingsPath(worktree, stage string) string {
 	return filepath.Join(".scratch", filepath.Base(worktree), stage+".md")
 }
 
-// readFindings checks a review run's findings file the way readSpec checks
-// the Spec.
-func readFindings(worktree, stage string) error {
-	_, err := readScratchFile(worktree, findingsPath(worktree, stage), stage, maxFindingsBytes)
-	return err
-}
-
-// readScratchFile reads a model-written Run artifact: a non-empty regular
-// file beneath real directories.
-func readScratchFile(worktree, path, stage string, limit int64) (string, error) {
-	full := worktree
-	parts := strings.Split(path, string(filepath.Separator))
-	for i, part := range parts {
-		full = filepath.Join(full, part)
-		info, err := os.Lstat(full)
-		if err != nil {
-			return "", fmt.Errorf("%s: read %s: %w", stage, path, err)
-		}
-		last := i == len(parts)-1
-		if info.Mode()&os.ModeSymlink != 0 || (!last && !info.IsDir()) || (last && !info.Mode().IsRegular()) {
-			return "", fmt.Errorf("%s: %s must be a regular file beneath real directories", stage, path)
-		}
-		if last && info.Size() > limit {
-			return "", fmt.Errorf("%s: %s is larger than %d KiB", stage, path, limit>>10)
-		}
-	}
-	data, err := os.ReadFile(full)
+// readFindings checks a review run's findings file: a regular file with
+// content under its axis heading, so a question, a Refusal or the other axis
+// fails the Stage check.
+func readFindings(worktree string, axis reviewAxis) error {
+	path := findingsPath(worktree, axis.stage)
+	data, err := readWorktreeFile(worktree, path, axis.stage, "findings", maxFindingsBytes)
 	if err != nil {
-		return "", fmt.Errorf("%s: read %s: %w", stage, path, err)
+		return err
 	}
 	if strings.TrimSpace(string(data)) == "" {
-		return "", fmt.Errorf("%s: %s is empty", stage, path)
+		return fmt.Errorf("%s: %s is empty", axis.stage, path)
 	}
-	return string(data), nil
+	if !hasSection(string(data), axis.axis) {
+		return fmt.Errorf("%s: %s must have findings under a Markdown heading named '%s'", axis.stage, path, axis.axis)
+	}
+	return nil
 }
 
 // reviewStage runs code-review once per axis against the diff implement
@@ -88,14 +69,26 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 		run.Prompt = fmt.Sprintf("Use /mattpocock-skills:code-review on the %s axis only, against the fixed point %s (the plan Checkpoint), "+
 			"so the diff is `git diff %s...HEAD`.\n%s\nWrite the findings to %s.",
 			axis.axis, planned, planned, axis.brief, findingsPath(worktree, axis.stage))
-		turn, err := options.Runner.Start(ctx, run)
+		runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
+		turn, err := options.Runner.Start(runCtx, run)
+		expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+		cancel()
 		if recordErr := recordTurn(runDir, axis.stage+"-001", turn, state, redact); recordErr != nil {
 			return recordErr
 		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", axis.stage, err)
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if err := readFindings(worktree, axis.stage); err != nil {
+		switch {
+		case expired:
+			return fmt.Errorf("%s: deadline of %s exceeded", axis.stage, attemptDeadline)
+		case err != nil:
+			return fmt.Errorf("%s: %w", axis.stage, err)
+		case !turn.Done:
+			// Partial findings from a turn cut off at its limit must not pass.
+			return errors.Join(fmt.Errorf("%s: incomplete turn", axis.stage), options.Terminal.Show(redact(turn.Text)+"\n"))
+		}
+		if err := readFindings(worktree, axis); err != nil {
 			// The model may have asked or refused instead of writing findings.
 			return errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
 		}

@@ -373,7 +373,8 @@ func TestFeatureBedrockAcceptsProfileOrRegion(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")
 			write(t, config, "[cloud]\nauth = \"bedrock\"\n"+tt.config+
-				"\n[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+				"\n[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n[slots.workhorse]\nmodel = \"eu.anthropic.claude-sonnet-5-5\"\n"+
+				"[slots.fast]\nmodel = \"eu.anthropic.claude-haiku-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 			runner := &replayRunner{t: t}
 			err := perch.Execute(context.Background(), []string{"feature", "bedrock credentials"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: runner},

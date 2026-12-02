@@ -56,9 +56,13 @@ type stageRunner struct {
 	denied         string
 }
 
-func worktreeFilesAndSkills(request StageRequest) string {
+func worktreeFiles(request StageRequest) string {
 	dir := filepath.ToSlash(request.Directory)
-	return "Skill,Read(/" + dir + "/**),Edit(/" + dir + "/**)"
+	return "Read(/" + dir + "/**),Edit(/" + dir + "/**)"
+}
+
+func worktreeFilesAndSkills(request StageRequest) string {
+	return "Skill," + worktreeFiles(request)
 }
 
 func worktreeReadOnly(request StageRequest) string {
@@ -68,12 +72,15 @@ func worktreeReadOnly(request StageRequest) string {
 // worktreeFilesSkillsAndCommands also lets the model run the Project's own
 // commands, which tdd needs to see red and green.
 func worktreeFilesSkillsAndCommands(request StageRequest) string {
-	rules := []string{worktreeFilesAndSkills(request), "Bash(git diff:*)", "Bash(git status:*)"}
+	return "Skill," + worktreeFilesAndCommands(request)
+}
+
+func worktreeFilesAndCommands(request StageRequest) string {
+	rules := []string{worktreeFiles(request), "Bash(git diff:*)", "Bash(git status:*)"}
 	for _, command := range request.AllowedCommands {
-		rules = append(rules, "Bash("+command+")")
-		if fields := strings.Fields(command); len(fields) > 0 {
-			rules = append(rules, "Bash("+strings.Join(fields[:min(2, len(fields))], " ")+":*)")
-		}
+		// The exact command, optionally with trailing arguments; never a
+		// shorter prefix, which for launchers like "bundle exec" runs anything.
+		rules = append(rules, "Bash("+command+")", "Bash("+command+":*)")
 	}
 	return strings.Join(rules, ",")
 }
@@ -81,10 +88,11 @@ func worktreeFilesSkillsAndCommands(request StageRequest) string {
 const (
 	designTools    = "Read,Glob,Grep,Edit,Write,Skill"
 	implementTools = "Read,Glob,Grep,Edit,Write,Skill,Bash"
+	fixTools       = "Read,Glob,Grep,Edit,Write,Bash"
 	deniedAgents   = "Task,Agent,WebFetch,WebSearch,Workflow,EnterWorktree,ExitWorktree,mcp__*"
 	deniedDesign   = "Bash," + deniedAgents
 	// Perch runs the tests and makes the Checkpoint; the model never commits,
-	// pushes or reaches the network.
+	// pushes, or runs gh, curl or wget directly.
 	deniedImplement = deniedAgents + ",Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(gh:*),Bash(curl:*),Bash(wget:*)"
 )
 
@@ -97,24 +105,24 @@ var stageRunners = map[string]stageRunner{
 	// dontAsk denies every Bash command review is not explicitly allowed.
 	"review-standards": {reviewStandardsSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
 	"review-spec":      {reviewSpecSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
-	"fix":              {fixSteering, nil, implementTools, worktreeFilesSkillsAndCommands, deniedImplement},
+	"fix":              {fixSteering, nil, fixTools, worktreeFilesAndCommands, deniedImplement},
 	"deliver":          {deliverSteering, []string{"pr"}, implementTools, prTextAndReadOnlyGit, deniedImplement},
 }
 
 // findingsAndReadOnlyGit lets a review run read the worktree, inspect the
 // diff, and write only its own findings file.
 func findingsAndReadOnlyGit(request StageRequest) string {
-	return scratchFileAndReadOnlyGit(request, request.Stage+".md")
+	return scratchFileAndReadOnlyGit(request, findingsPath(request.Directory, request.Stage))
 }
 
 // prTextAndReadOnlyGit lets the PR-text call write only pr.md.
 func prTextAndReadOnlyGit(request StageRequest) string {
-	return scratchFileAndReadOnlyGit(request, "pr.md")
+	return scratchFileAndReadOnlyGit(request, prPath(request.Directory))
 }
 
-func scratchFileAndReadOnlyGit(request StageRequest, name string) string {
+func scratchFileAndReadOnlyGit(request StageRequest, path string) string {
 	dir := filepath.ToSlash(request.Directory)
-	file := "/" + dir + "/.scratch/" + filepath.Base(request.Directory) + "/" + name
+	file := "/" + dir + "/" + filepath.ToSlash(path)
 	return "Skill,Read(/" + dir + "/**),Edit(" + file + "),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
 }
 
@@ -134,19 +142,21 @@ Do not spawn sub-agents: review this one axis yourself, in this context.
 The fixed point in the prompt is the plan Checkpoint: it resolves and the diff
 is what implement added. Inspect it with git diff, git log and git show only.
 Do not ask questions; Perch runs this Stage unattended.
-Write the findings, under the axis heading, to the findings file named in the
-prompt, and change no other file. Do not edit code, commit, push, or access
-the network: Perch commits the findings and a later Stage acts on them.`
+Write the findings to the findings file named in the prompt, and change no
+other file. Do not edit code, commit, push, or access the network: Perch
+commits the findings and a later Stage acts on them.`
 
 const reviewStandardsSteering = `Run only mattpocock-skills:code-review, and only its Standards axis:
 the Project's documented coding standards plus the Skill's smell baseline.
 Do not review conformance to the Spec; a separate run covers that axis.
+Put the findings under a "## Standards" heading; Perch checks for it.
 ` + reviewSteering
 
 const reviewSpecSteering = `Run only mattpocock-skills:code-review, and only its Spec axis:
 does the diff faithfully implement the approved Spec at the path in the
 prompt? That file is the originating spec; do not consult the issue tracker.
 Do not review coding standards; a separate run covers that axis.
+Put the findings under a "## Spec" heading; Perch checks for it.
 ` + reviewSteering
 
 const fixSteering = `Make one pass over the review findings named in the prompt.

@@ -17,6 +17,9 @@ import (
 // attemptDeadline bounds one implement Attempt; exceeding it fails the Attempt.
 const attemptDeadline = 30 * time.Minute
 
+// defaultTestDeadline bounds one run of the Project's tests by Perch.
+const defaultTestDeadline = 10 * time.Minute
+
 const refusalPrefix = "PERCH-REFUSAL:"
 
 // ladder is the order of Cloud slots an implement Ticket climbs on failure.
@@ -87,8 +90,9 @@ func dependencyOrder(tickets []planTicket) ([]planTicket, error) {
 	return order, nil
 }
 
-// projectCommands reads the committed Project commands from the worktree.
-func projectCommands(worktree string) (test string, allowed []string, err error) {
+// projectCommands reads the committed Project commands from the worktree for
+// the named Stage.
+func projectCommands(worktree, stage string) (test string, allowed []string, err error) {
 	var config struct {
 		Commands struct {
 			Test  string `toml:"test"`
@@ -98,10 +102,10 @@ func projectCommands(worktree string) (test string, allowed []string, err error)
 	}
 	data, err := os.ReadFile(filepath.Join(worktree, ".perch.toml"))
 	if err != nil {
-		return "", nil, fmt.Errorf("implement: read the committed .perch.toml: %w", err)
+		return "", nil, fmt.Errorf("%s: read the committed .perch.toml: %w", stage, err)
 	}
 	if err := toml.NewDecoder(bytes.NewReader(data)).Decode(&config); err != nil {
-		return "", nil, fmt.Errorf("implement: parse the committed .perch.toml: %w", err)
+		return "", nil, fmt.Errorf("%s: parse the committed .perch.toml: %w", stage, err)
 	}
 	for _, command := range []string{config.Commands.Test, config.Commands.Build, config.Commands.Lint} {
 		if strings.TrimSpace(command) != "" {
@@ -129,18 +133,16 @@ func resetToCheckpoint(ctx context.Context, worktree, base string) error {
 	return err
 }
 
-func runProjectTests(ctx context.Context, worktree, test string) error {
-	cmd := processCommand(ctx, "sh", "-c", test)
+// runProjectTests reports whether the Project's tests pass, and whether they
+// ran out of time.
+func runProjectTests(ctx context.Context, worktree, test string, deadline time.Duration) (passed, expired bool) {
+	testCtx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	cmd := processCommand(testCtx, "sh", "-c", test)
 	cmd.Dir = worktree
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		const keep = 4 << 10
-		if len(output) > keep {
-			output = output[len(output)-keep:]
-		}
-		return fmt.Errorf("%w\n%s", err, output)
-	}
-	return nil
+	cmd.Env = projectEnvironment()
+	err := cmd.Run()
+	return err == nil, errors.Is(testCtx.Err(), context.DeadlineExceeded)
 }
 
 // implementStage implements each Ticket test-first, one at a time, climbing
@@ -157,13 +159,14 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	if err != nil {
 		return err
 	}
-	test, allowed, err := projectCommands(worktree)
+	test, allowed, err := projectCommands(worktree, "implement")
 	if err != nil {
 		return err
 	}
 	if test == "" {
 		return fmt.Errorf("implement: configure commands.test in the committed .perch.toml")
 	}
+	testDeadline := testDeadline(options)
 	start := options.Clock.Now()
 	usage := map[string]*Usage{}
 	calls := map[string]int{}
@@ -218,7 +221,9 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 			if reason == "" {
 				if why, ok := refusal(turn.Text); ok {
 					reason, refused = "Refusal: "+redact(why), true
-				} else if err := runProjectTests(ctx, worktree, test); err != nil {
+				} else if passed, expired := runProjectTests(ctx, worktree, test, testDeadline); expired {
+					reason = fmt.Sprintf("tests exceeded the deadline of %s when Perch ran them", testDeadline)
+				} else if !passed {
 					reason = "tests failed when Perch ran them"
 				}
 			}
@@ -247,8 +252,8 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				if err := resetToCheckpoint(ctx, worktree, base); err != nil {
 					return err
 				}
-				return fmt.Errorf("implement: Ticket %s failed twice on frontier (%s); the Run is paused at the Ticket's base Checkpoint in %s",
-					ticket.number, reason, worktree)
+				return fmt.Errorf("implement: Ticket %s failed twice on frontier (%s); the Run is paused at the Ticket's base Checkpoint in %s\n%s",
+					ticket.number, reason, worktree, escalationHistory(state.Escalations))
 			}
 			slot = next
 		}
@@ -281,16 +286,30 @@ func implementReport(usage map[string]*Usage, calls map[string]int, outcomes []s
 	for _, outcome := range outcomes {
 		b.WriteString(outcome + "\n")
 	}
-	if len(failures) > 0 {
-		b.WriteString("Escalation history:\n")
-		for _, f := range failures {
-			line := fmt.Sprintf("  Ticket %s, %s Attempt %d: %s", f.Ticket, f.Slot, f.Attempt, f.Reason)
-			if f.Next != "" {
-				line += "; escalated to " + f.Next
-			}
-			b.WriteString(line + "\n")
-		}
-	}
+	b.WriteString(escalationHistory(failures))
 	fmt.Fprintf(&b, "Checkpoint: perch/%s (implement).\n", slug)
 	return b.String()
+}
+
+func escalationHistory(failures []failedAttempt) string {
+	if len(failures) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Escalation history:\n")
+	for _, f := range failures {
+		line := fmt.Sprintf("  Ticket %s, %s Attempt %d: %s", f.Ticket, f.Slot, f.Attempt, f.Reason)
+		if f.Next != "" {
+			line += "; escalated to " + f.Next
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String()
+}
+
+func testDeadline(options Options) time.Duration {
+	if options.TestTimeout > 0 {
+		return options.TestTimeout
+	}
+	return defaultTestDeadline
 }

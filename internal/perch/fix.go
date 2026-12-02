@@ -12,7 +12,7 @@ import (
 // at the review Checkpoint.
 func fixStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
 	worktree := request.Directory
-	test, allowed, err := projectCommands(worktree)
+	test, allowed, err := projectCommands(worktree, "fix")
 	if err != nil {
 		return err
 	}
@@ -58,7 +58,9 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 			return err
 		} else if changed != "" {
 			reason = "the findings files were changed"
-		} else if err := runProjectTests(ctx, worktree, test); err != nil {
+		} else if passed, expired := runProjectTests(ctx, worktree, test, testDeadline(options)); expired {
+			reason = fmt.Sprintf("tests exceeded the deadline of %s when Perch ran them", testDeadline(options))
+		} else if !passed {
 			reason = "tests failed when Perch ran them"
 		}
 	}

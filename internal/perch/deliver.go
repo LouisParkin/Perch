@@ -19,6 +19,19 @@ func prPath(worktree string) string {
 	return filepath.Join(".scratch", filepath.Base(worktree), "pr.md")
 }
 
+// readPR reads the model-written pr.md as readSpec reads the Spec.
+func readPR(worktree string) (string, error) {
+	path := prPath(worktree)
+	data, err := readWorktreeFile(worktree, path, "deliver", "PR text", maxPRBytes)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return "", fmt.Errorf("deliver: %s is empty", path)
+	}
+	return string(data), nil
+}
+
 // splitPR reads pr.md as a "# <title>" line followed by the body.
 func splitPR(text string) (title, body string, err error) {
 	first, rest, _ := strings.Cut(strings.TrimLeft(text, "\r\n"), "\n")
@@ -57,7 +70,7 @@ func draftPRText(ctx context.Context, config machineConfig, request StageRequest
 	if err != nil {
 		return "", "", fmt.Errorf("deliver: %w", err)
 	}
-	text, err := readScratchFile(worktree, prPath(worktree), "deliver", maxPRBytes)
+	text, err := readPR(worktree)
 	if err != nil {
 		// The model may have asked or refused instead of writing pr.md.
 		return "", "", errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
@@ -169,7 +182,7 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 			continue
 		}
 		if !committed {
-			current, err := readScratchFile(worktree, prPath(worktree), "deliver", maxPRBytes)
+			current, err := readPR(worktree)
 			if err != nil {
 				return err
 			}

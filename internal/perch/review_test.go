@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
@@ -55,8 +56,13 @@ func recordedTurn(t *testing.T, data, slug string) perch.Turn {
 	return turn
 }
 
-func (r *planRunner) review(request perch.StageRequest) (perch.Turn, error) {
+func (r *planRunner) review(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
 	r.reviews = append(r.reviews, request)
+	var budget time.Duration
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = time.Until(deadline)
+	}
+	r.reviewBudgets = append(r.reviewBudgets, budget)
 	r.reviewHeads = append(r.reviewHeads, git(r.t, request.Directory, "rev-parse", "HEAD"))
 	scripted, ok := r.reviewRuns[request.Stage]
 	if !ok {
@@ -68,7 +74,7 @@ func (r *planRunner) review(request perch.StageRequest) (perch.Turn, error) {
 	if r.beforeReview != nil {
 		r.beforeReview(request)
 	}
-	return perch.Turn{Text: scripted.reply, SessionID: request.Stage + "-session", Done: scripted.err == nil,
+	return perch.Turn{Text: scripted.reply, SessionID: request.Stage + "-session", Done: scripted.err == nil && !scripted.incomplete,
 		Usage: perch.Usage{Input: 30, Output: 10}, Transcript: []byte(`{"type":"result"}`)}, scripted.err
 }
 
@@ -80,7 +86,7 @@ func (r *planRunner) fix(request perch.StageRequest) (perch.Turn, error) {
 	for name, content := range r.fixRun.files {
 		write(r.t, filepath.Join(request.Directory, name), content)
 	}
-	return perch.Turn{Text: r.fixRun.reply, SessionID: "fix-session", Done: r.fixRun.err == nil,
+	return perch.Turn{Text: r.fixRun.reply, SessionID: "fix-session", Done: r.fixRun.err == nil && !r.fixRun.incomplete,
 		Usage: perch.Usage{Input: 70, Output: 30}, Transcript: []byte(`{"type":"result"}`)}, r.fixRun.err
 }
 
@@ -139,6 +145,11 @@ func TestFeatureReviewsEachAxisOnItsOwnSlotAndCommitsTheFindings(t *testing.T) {
 			t.Errorf("%s did not run from the implement Checkpoint", reviews[i].Stage)
 		}
 	}
+	for i, budget := range run.runner.reviewBudgets {
+		if budget <= 0 || budget > 30*time.Minute {
+			t.Errorf("%s ran without a deadline of at most 30 minutes (%s left)", reviews[i].Stage, budget)
+		}
+	}
 	if strings.Contains(reviews[0].Prompt, "Spec axis") || strings.Contains(reviews[1].Prompt, "Standards axis") {
 		t.Fatal("a review run was steered to both axes")
 	}
@@ -179,12 +190,22 @@ func TestFeatureReviewFailsWithoutAReviewCheckpoint(t *testing.T) {
 	}{
 		{name: "no findings", run: attempt{reply: "Which fixed point should I use?"}, want: "review-standards.md", replay: true},
 		{name: "empty findings", run: attempt{files: map[string]string{findings: " \n"}, reply: "Done."}, want: "empty"},
+		{name: "clarifying question", run: attempt{files: map[string]string{findings: "Which fixed point should I review from?\n"}, reply: "Done."},
+			want: "heading named 'Standards'"},
+		{name: "refusal", run: attempt{files: map[string]string{findings: "PERCH-REFUSAL: the diff is too large to review.\n"}, reply: "Done."},
+			want: "heading named 'Standards'"},
+		{name: "wrong axis", run: attempt{files: map[string]string{findings: "## Spec\n\n1. Idle expiry is untested.\n"}, reply: "Done."},
+			want: "heading named 'Standards'"},
+		{name: "axis heading with nothing under it", run: attempt{files: map[string]string{findings: "## Standards\n\n## Spec\n\n1. Idle expiry is untested.\n"}, reply: "Done."},
+			want: "heading named 'Standards'"},
 		{name: "symlinked findings", run: attempt{reply: "Done."}, after: func(t *testing.T, worktree string) {
 			write(t, filepath.Join(worktree, "elsewhere.md"), "## Standards\n")
 			if out, err := exec.Command("ln", "-s", "../../elsewhere.md", filepath.Join(worktree, findings)).CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
-		}, want: "regular file"},
+		}, want: "symlink"},
+		{name: "incomplete turn", run: attempt{files: map[string]string{findings: "## Standards\n\n1. `limiter.go`: possible\n"},
+			reply: "Stopped at the turn limit.", incomplete: true}, want: "incomplete turn"},
 		{name: "edits code", run: attempt{files: map[string]string{findings: "## Standards\n1. Renamed it.\n", "limiter.go": "rewritten by review\n"}, reply: "Done."},
 			want: "limiter.go"},
 	} {
@@ -289,5 +310,18 @@ func TestFeatureFixWithNothingToChangeStillCommitsAFixCheckpoint(t *testing.T) {
 	fixed := checkpointCommit(t, run.project, "Perch: fix")
 	if fixed == "" || git(t, run.project, "diff", "--name-only", fixed+"^", fixed) != "" {
 		t.Fatal("want an empty fix Checkpoint")
+	}
+}
+
+func TestFeatureFixNamesItselfWhenTheProjectCommandsCannotBeRead(t *testing.T) {
+	run := runFeatureThroughFix(t, func(r *planRunner) {
+		r.attempts = []attempt{{files: map[string]string{"limiter.go": "implemented\n", ".perch.toml": "[commands\n"}, reply: "Done."}}
+	})
+
+	if run.err == nil || !strings.HasPrefix(run.err.Error(), "fix: parse the committed .perch.toml") {
+		t.Fatalf("want a fix error about .perch.toml, got %v", run.err)
+	}
+	if len(run.runner.fixes) != 0 || checkpointCommit(t, run.project, "Perch: fix") != "" {
+		t.Fatal("fix ran without readable Project commands")
 	}
 }

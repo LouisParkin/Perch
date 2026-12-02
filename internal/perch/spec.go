@@ -24,39 +24,48 @@ var htmlMarkup = regexp.MustCompile(`(?s)<!--(?:>|->|.*?-->|.*)|<[^>]*>`)
 
 func readSpec(worktree string) (string, error) {
 	path := specPath(worktree)
+	data, err := readWorktreeFile(worktree, path, "spec", "Spec", maxSpecBytes)
+	if err != nil {
+		return "", err
+	}
+	if !hasSection(string(data), "test seams") {
+		return "", fmt.Errorf("spec: %s must have a nonempty test-seams section under a Markdown heading named 'Test seams'", path)
+	}
+	return string(data), nil
+}
+
+// readWorktreeFile reads a model-written file at path, relative to worktree:
+// a regular file of at most limit bytes beneath real directories.
+func readWorktreeFile(worktree, path, stage, label string, limit int) ([]byte, error) {
 	full := worktree
 	parts := strings.Split(path, string(filepath.Separator))
 	for i, part := range parts {
 		full = filepath.Join(full, part)
 		info, err := os.Lstat(full)
 		if err != nil {
-			return "", fmt.Errorf("spec: read Spec %s: %w", path, err)
+			return nil, fmt.Errorf("%s: read %s %s: %w", stage, label, path, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("spec: Spec path %s must not contain a symlink", path)
+			return nil, fmt.Errorf("%s: %s path %s must not contain a symlink", stage, label, path)
 		}
 		if (i < len(parts)-1 && !info.IsDir()) || (i == len(parts)-1 && !info.Mode().IsRegular()) {
-			return "", fmt.Errorf("spec: %s must be a regular file beneath real directories", path)
+			return nil, fmt.Errorf("%s: %s must be a regular file beneath real directories", stage, path)
 		}
-		if i == len(parts)-1 && info.Size() > maxSpecBytes {
-			return "", fmt.Errorf("spec: %s is larger than %d KiB", path, maxSpecBytes>>10)
+		if i == len(parts)-1 && info.Size() > int64(limit) {
+			return nil, fmt.Errorf("%s: %s is larger than %d KiB", stage, path, limit>>10)
 		}
 	}
 	data, err := os.ReadFile(full)
 	if err != nil {
-		return "", fmt.Errorf("spec: read Spec %s: %w", path, err)
+		return nil, fmt.Errorf("%s: read %s %s: %w", stage, label, path, err)
 	}
-	if len(data) > maxSpecBytes {
-		return "", fmt.Errorf("spec: %s is larger than %d KiB", path, maxSpecBytes>>10)
+	// The file can grow between Lstat and ReadFile.
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s: %s is larger than %d KiB", stage, path, limit>>10)
 	}
-	if !hasTestSeams(string(data)) {
-		return "", fmt.Errorf("spec: %s must have a nonempty test-seams section under a Markdown heading named 'Test seams'", path)
-	}
-	return string(data), nil
+	return data, nil
 }
 
-// refuseUnreviewedChanges fails if the worktree holds any change besides the
-// approved Spec, since approving the Spec must not commit unseen files.
 // refuseUnreviewedChanges fails if the worktree has changed or new files
 // other than those the developer reviewed for this Stage.
 func refuseUnreviewedChanges(ctx context.Context, worktree, stage string, reviewed func(file string) bool) error {
@@ -82,10 +91,10 @@ func refuseUnreviewedChanges(ctx context.Context, worktree, stage string, review
 	return nil
 }
 
-// hasTestSeams reports whether text, read as CommonMark, has a top-level
-// heading named "Test seams" followed by visible content before the next
-// heading of the same or a higher level.
-func hasTestSeams(text string) bool {
+// hasSection reports whether text, read as CommonMark, has a heading named
+// title (case-insensitive, hyphens read as spaces) followed by visible content
+// before the next heading of the same or a higher level.
+func hasSection(text, title string) bool {
 	source := []byte(text)
 	document := goldmark.DefaultParser().Parse(mdtext.NewReader(source))
 	var sectionLevel int
@@ -94,8 +103,8 @@ func hasTestSeams(text string) bool {
 			if heading.Level <= sectionLevel {
 				sectionLevel = 0
 			}
-			title := strings.Join(strings.Fields(strings.ReplaceAll(visibleText(heading, source), "-", " ")), " ")
-			if sectionLevel == 0 && strings.EqualFold(title, "test seams") {
+			name := strings.Join(strings.Fields(strings.ReplaceAll(visibleText(heading, source), "-", " ")), " ")
+			if sectionLevel == 0 && strings.EqualFold(name, title) {
 				sectionLevel = heading.Level
 			}
 			continue
