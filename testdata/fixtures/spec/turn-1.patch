@@ -1,0 +1,16 @@
+diff --git a/.scratch/__slug__/spec.md b/.scratch/__slug__/spec.md
+new file mode 100644
+--- /dev/null
++++ b/.scratch/__slug__/spec.md
+@@ -0,0 +1,11 @@
++# Per-client rate limiting
++
++## Solution
++
++Limit each client to 60 requests per minute on the Visit route.
++Return 429 when the limit is exceeded.
++
++## Test seams
++
++Exercise the HTTP handler with requests from distinct clients.
++Assert that rejected requests do not count as Visits.

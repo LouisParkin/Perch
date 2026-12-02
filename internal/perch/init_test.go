@@ -896,18 +896,25 @@ func TestFeatureUsesTheSkillsInstalledByInitByDefault(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", "")
 	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n")
-	runner := &replayRunner{t: t}
+	grill := &replayRunner{t: t}
+	runner := &specFixtureRunner{t: t, grill: grill}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Clock: fixedClock{},
-		Terminal: &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve"}},
+		Terminal: &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve"}},
 	})
 
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := filepath.Join(home, ".local/share/perch/skills/255351f0a1d3a3a1b6fcf87200c1110f5e8c5777")
-	if len(runner.requests) == 0 || runner.requests[0].SkillsDirectory != want {
-		t.Fatalf("want the Stage to use the pinned Skills installed by perch init (%s), got %+v", want, runner.requests)
+	requests := append(append([]perch.StageRequest{}, grill.requests...), runner.requests...)
+	if len(grill.requests) == 0 || len(runner.requests) == 0 {
+		t.Fatalf("want both grill and spec Stage requests, got %d grill and %d spec", len(grill.requests), len(runner.requests))
+	}
+	for _, request := range requests {
+		if request.SkillsDirectory != want {
+			t.Fatalf("want every Stage to use the pinned Skills installed by perch init (%s), got %q", want, request.SkillsDirectory)
+		}
 	}
 }

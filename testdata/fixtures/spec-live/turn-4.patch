@@ -1,0 +1,51 @@
+diff --git a/.scratch/add-per-client-rate-limiting/spec.md b/.scratch/add-per-client-rate-limiting/spec.md
+index 95af13c..2ac02db 100644
+--- a/.scratch/add-per-client-rate-limiting/spec.md
++++ b/.scratch/add-per-client-rate-limiting/spec.md
+@@ -62,16 +62,39 @@ All behaviour is tested through one public seam, which already exists: **the HTT
+ 
+ Observable behaviour covered at this seam:
+ 
+-- With a small limit (e.g. 3), the first 3 `GET /{code}` attempts from one **Client** redirect with `302`, and the 4th gets `429`, `Content-Type: application/json`, `{"error": "too many requests"}` and a `Retry-After` header.
+-- `Retry-After` equals the seconds remaining in the window, rounded up: with a fake clock advanced part of the way through the window, the value matches the remaining time rounded up, and it is never below 1.
+-- A refused attempt is not a **Visit**: after refusals, `GET /links/{code}` reports **Visits** equal to only the allowed `GET`s.
+-- Advancing the fake clock to the window end lets the same **Client** be served again with a full allowance. Refused attempts mid-window don't push the window end later.
+-- Different `RemoteAddr` hosts have independent limits. The same host with different ports shares one limit. Distinct IPv6 addresses in the same /64 are independent.
+-- Setting `X-Forwarded-For` / `X-Real-IP` to a fresh address does not get round an exhausted limit.
++### Independent Client limits
++
++Built with a small limit (e.g. 3) and a fake clock, on one **Link**:
++
++- **Client** A (`RemoteAddr` `192.0.2.1:1234`) makes 3 `GET /{code}` attempts. All get `302` to the **Target**. A's 4th attempt gets `429`.
++- **Client** B (`RemoteAddr` `198.51.100.7:1234`) then makes 3 attempts in the same window, and all get `302`. A's exhausted limit doesn't affect B. B's 4th attempt gets `429`, and A is still refused.
++- Same host, different ports: `192.0.2.1:1234` and `192.0.2.1:5678` share one limit, so 3 attempts split across the two ports exhaust it.
++- IPv6: `[2001:db8::1]:1234` and `[2001:db8::2]:1234` (same /64) have independent limits.
++- Forwarding headers: once A is exhausted, an attempt from A with `X-Forwarded-For` / `X-Real-IP` set to a fresh address still gets `429`. An attempt from B claiming A's address in those headers is still counted against B.
++
++### Retry-After
++
++Built with a limit of 3, a one-minute window and a fake clock:
++
++- A refused attempt gets `429`, `Content-Type: application/json`, body `{"error": "too many requests"}` and a `Retry-After` header with a positive whole number of seconds.
++- The window starts at the **Client**'s first attempt. If the clock is advanced 20s after the first attempt and the next attempt is refused, `Retry-After` is `40`. At 20.4s it is `40` (39.6s rounded up). At 59.5s it is `1` (never `0`).
++- Refused attempts don't move the window. Further refusals at later clock times report a correspondingly smaller `Retry-After`, all counting down to the same window end.
++- At the window end, the next attempt gets `302` and a new window begins with a full allowance of 3.
++- Successful (`302`) responses have no `Retry-After` and no `RateLimit-*` / `X-RateLimit-*` headers.
++- Capacity refusal: with a **Client** cap of 2 filled by live windows, a new **Client** gets `429` with `Retry-After` equal to the seconds until the earliest tracked window ends.
++
++### Rejected requests don't increment Visits
++
++Built with a limit of 3:
++
++- The **Client** makes 3 allowed `GET /{code}` attempts and then 5 more that are refused with `429`. `GET /links/{code}` (which is not limited) then reports `visits: 3`, not 8.
++- A refused attempt never touches the **Link** store. A refused `GET` from **Client** B leaves the **Visits** count unchanged, while an allowed `GET` from a fresh **Client** C increments it by exactly 1.
++- Under concurrency (as in the existing concurrent-Visits test), 50 parallel `GET /{code}` attempts from one **Client** with a limit of 10 give exactly 10 `302`s and 40 `429`s, and **Visits** ends at exactly 10, under `go test -race`.
++
++### Other behaviour covered at the same seam
+ - Unknown **Codes** (`404`) and `HEAD /{code}` both count against the limit, and `HEAD` still isn't a **Visit**.
+ - `POST /links`, `GET /links/{code}` and `GET /health` keep succeeding from a **Client** whose Visit limit is exhausted.
+ - With a small **Client** cap (e.g. 2): once the cap is filled with live windows, a new **Client** gets `429` with `Retry-After` based on the earliest window end, while the existing **Clients** are still served. After the clock passes one tracked **Client**'s window end, a new **Client** is admitted (the expired entry is evicted).
+-- Concurrent attempts from one **Client** (as in the existing concurrent-Visits test) allow exactly the limit and refuse the rest, under `go test -race`.
+ - Existing handler tests and the `run` startup test keep passing unchanged with the default configuration. `httptest` requests all share one default `RemoteAddr`, and no existing test exceeds 60 Visit-route attempts.
+ 
+ The process-startup seam (`run`) doesn't need new tests. It only has to keep building the handler with defaults.

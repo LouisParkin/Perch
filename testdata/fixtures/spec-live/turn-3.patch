@@ -1,0 +1,110 @@
+diff --git a/.scratch/add-per-client-rate-limiting/spec.md b/.scratch/add-per-client-rate-limiting/spec.md
+new file mode 100644
+index 0000000..95af13c
+--- /dev/null
++++ b/.scratch/add-per-client-rate-limiting/spec.md
+@@ -0,0 +1,104 @@
++# Spec: Per-Client Rate limit on Visits
++
++## Problem Statement
++
++Anyone can follow a **Code** as fast as they like. One **Client** can hammer `GET /{code}`, either to inflate a **Link**'s **Visit** count or to guess **Codes** by brute force, and nothing slows it down. Every request costs the single in-memory process (ADR 0001) a mutex acquisition, and every successful one inflates **Visits**, which makes the counts less trustworthy for everyone. The operator has no way to limit one noisy **Client** without affecting all the others.
++
++## Solution
++
++The Visit route `GET /{code}` (and `HEAD /{code}`) gets a per-**Client** **Rate limit**, as recorded in ADR 0002. Each **Client** (the direct peer IP of the request) may make 60 attempts per one-minute window, and that window starts at the **Client**'s first attempt. Further attempts in the same window are refused with `429 Too Many Requests`, a JSON error body and a `Retry-After` header saying how many seconds remain until the window ends. A refused attempt is never a **Visit**. Creating **Links**, reading a **Link**'s details and `/health` are not limited.
++
++State is kept in memory in the one process and is bounded to 10,000 tracked **Clients**. When the table is full, entries whose window has ended are evicted first. If none have ended, the new **Client** is refused rather than discarding a live counter.
++
++## User Stories
++
++1. As the operator, I want each **Client** limited to 60 attempts to follow **Codes** per minute, so that one **Client** cannot flood the Visit route.
++2. As the operator, I want the limit to apply per **Client** rather than globally, so that one abusive **Client** cannot lock everyone else out of every **Link**.
++3. As a person following a **Link** at a normal pace, I want my requests to redirect exactly as they do today, so that the **Rate limit** is invisible to me.
++4. As a person following a **Link**, I want my first 60 attempts in a window to succeed, so that ordinary bursts of use are never refused.
++5. As a **Client** that has used up its window, I want a `429 Too Many Requests` response, so that I know I was refused rather than that the **Link** is broken.
++6. As a refused **Client**, I want the error body to be `{"error": "too many requests"}` with `Content-Type: application/json`, so that it matches every other error the API returns.
++7. As a refused **Client**, I want a `Retry-After` header giving the whole seconds (rounded up, at least 1) until my window ends, so that I know when to retry.
++8. As a refused **Client**, I want my window to end one minute after my first attempt regardless of how many refused attempts I make, so that retrying too early does not punish me further.
++9. As a **Client** whose window has ended, I want my next attempt to start a new window with a full allowance, so that I am not refused indefinitely.
++10. As a **Link** owner, I want refused attempts not to count as **Visits**, so that a **Link**'s **Visit** count reflects only real redirects.
++11. As a **Link** owner, I want to read my **Link**'s details without being limited, so that checking **Visits** never fails because of someone else's traffic.
++12. As someone creating **Links**, I want `POST /links` to stay unlimited, so that creating **Links** is unaffected by this feature.
++13. As the operator, I want `/health` never to be limited, so that health checks cannot be refused.
++14. As the operator, I want attempts on unknown **Codes** (which get `404`) to count against the **Rate limit**, so that guessing **Codes** by brute force is slowed down.
++15. As the operator, I want `HEAD /{code}` attempts to count against the **Rate limit**, even though they are not **Visits**, so that link checkers cannot bypass it.
++16. As the operator, I want the **Client** to be the direct peer IP with the port removed, so that one host opening many connections is still one **Client**.
++17. As the operator, I want `X-Forwarded-For`, `X-Real-IP` and similar forwarding headers to be ignored, so that a **Client** cannot dodge its limit by claiming another address.
++18. As the operator, I want each IPv6 address treated as its own **Client** (no prefix grouping), so that the **Client** definition stays the literal direct peer IP from the glossary.
++19. As the operator, I want each **Client**'s window to start at its own first attempt rather than on the clock minute, so that **Clients** don't all reset at the same moment.
++20. As the operator, I want at most 10,000 **Clients** tracked at once, so that memory stays bounded under an address-flooding attack.
++21. As the operator, I want **Clients** whose window has ended to be evicted before anything else when the table is full, so that idle entries never block new **Clients**.
++22. As the operator, I want a new **Client** refused with `429` when the table is full of live windows, so that an attacker cannot reset their own limit by flooding the table with fresh addresses.
++23. As a new **Client** refused because the table is full, I want a `Retry-After` giving the seconds until the earliest tracked window ends, so that I know when room may become available.
++24. As an existing **Client** with a live window, I want to keep being served normally while the table is full, so that a flood of newcomers does not affect me.
++25. As the operator, I want concurrent attempts from the same **Client** to be counted exactly, so that the limit holds under parallel load (and `go test -race` passes).
++26. As the operator, I want the limit (60 per minute) and the cap (10,000 **Clients**) to be fixed defaults with no new environment variables, so that deployment does not change.
++27. As a maintainer, I want to build the handler with a smaller limit, a smaller cap and a controllable clock, so that tests can check windows and eviction quickly and deterministically.
++28. As a maintainer, I want existing callers of the handler constructor to keep compiling and behaving as before (apart from the new limit), so that `run` and the existing tests need no changes.
++29. As a maintainer, I want the feature to use only the standard library, so that the project keeps its no-dependencies standard.
++30. As the operator, I want **Rate limit** state to be lost on restart and kept within one process, so that the feature stays consistent with ADR 0001.
++
++## Implementation Decisions
++
++- **Scope:** only the route the mux matches as `GET /{code}` (which also serves `HEAD /{code}`) is limited. Requests that fall through to the JSON routing-error path (unknown paths, `405`s) are not counted. `POST /links`, `GET /links/{code}` and `GET /health` are untouched.
++- **Order of operations on the Visit route:** the **Rate limit** check happens first, before the **Code** lookup and before any **Visit** is counted. That means unknown **Codes** count, and a refused attempt never touches the **Link** store or its **Visit** count.
++- **Client identity:** the host part of the request's `RemoteAddr`, split with the standard library's host/port splitting. If `RemoteAddr` can't be split (for example, it has no port), the whole `RemoteAddr` string is used as the **Client**. Forwarding headers are never read. IPv6 addresses are not grouped.
++- **Algorithm (fixed window, per ADR 0002):** each tracked **Client** has a window start time and an attempt count. An attempt is allowed if the **Client** has no entry, or its window has ended (now ≥ start + window, which starts a fresh window with count 1), or its count is below the limit (count incremented). Otherwise it is refused. Refused attempts don't move the window start.
++- **Rejection response:** status `429`, body `{"error": "too many requests"}` through the existing JSON error helper, and `Retry-After` set to the whole seconds until the relevant window ends, rounded up with a minimum of 1. Successful responses get no rate-limit headers (no `RateLimit-*` / `X-RateLimit-*`).
++- **Bounded table:** at most `maxClients` (default 10,000) entries. An entry is expired once its window has ended and can be dropped at any time. When a **Client** with no entry arrives and the table is full, expired entries are evicted first. If the table is still full, the newcomer is refused with `429`, and its `Retry-After` is based on the earliest window end among tracked entries. A live entry is never evicted. A **Client** that already has an entry (live or expired) is always handled by its own entry and never refused for capacity.
++- **Concurrency:** the limiter's state is guarded by a mutex, following the project rule that shared state is guarded by the server's mutex. It can share the server's mutex or have its own, but the limiter must never hand out pointers into its table.
++- **Configuration seam:** the handler constructor takes optional settings (recommended: variadic functional options, so the existing zero-argument `NewHandler()` calls keep compiling) for the per-window limit, the window length, the **Client** cap and the clock (a `func() time.Time`). The defaults are 60 attempts, 1 minute, 10,000 **Clients** and `time.Now`. No environment variables are added, and `run` keeps calling the constructor with defaults.
++- **Module shape:** the limiter is a small unexported, deep module inside the shortlinks package with one operation, roughly "may this **Client** attempt now? If not, how long until it may?". The Visit route calls it. It is tested only through the HTTP handler, never directly (AGENTS.md).
++- **Domain records:** `GLOSSARY.md` (**Client**, **Rate limit**, and the **Visit** clarification) and ADR 0002 are already written and are authoritative. The code must use these terms in names, messages and tests.
++
++## Test seams
++
++All behaviour is tested through one public seam, which already exists: **the HTTP handler returned by `shortlinks.NewHandler`, exercised with `httptest`** (the same `do` / `createLink` / `decode` helpers style as the existing handler tests). The only addition to that seam is the optional configuration (limit, window, **Client** cap, clock) accepted by the constructor. Tests set `RemoteAddr` on the request to choose the **Client**.
++
++Observable behaviour covered at this seam:
++
++- With a small limit (e.g. 3), the first 3 `GET /{code}` attempts from one **Client** redirect with `302`, and the 4th gets `429`, `Content-Type: application/json`, `{"error": "too many requests"}` and a `Retry-After` header.
++- `Retry-After` equals the seconds remaining in the window, rounded up: with a fake clock advanced part of the way through the window, the value matches the remaining time rounded up, and it is never below 1.
++- A refused attempt is not a **Visit**: after refusals, `GET /links/{code}` reports **Visits** equal to only the allowed `GET`s.
++- Advancing the fake clock to the window end lets the same **Client** be served again with a full allowance. Refused attempts mid-window don't push the window end later.
++- Different `RemoteAddr` hosts have independent limits. The same host with different ports shares one limit. Distinct IPv6 addresses in the same /64 are independent.
++- Setting `X-Forwarded-For` / `X-Real-IP` to a fresh address does not get round an exhausted limit.
++- Unknown **Codes** (`404`) and `HEAD /{code}` both count against the limit, and `HEAD` still isn't a **Visit**.
++- `POST /links`, `GET /links/{code}` and `GET /health` keep succeeding from a **Client** whose Visit limit is exhausted.
++- With a small **Client** cap (e.g. 2): once the cap is filled with live windows, a new **Client** gets `429` with `Retry-After` based on the earliest window end, while the existing **Clients** are still served. After the clock passes one tracked **Client**'s window end, a new **Client** is admitted (the expired entry is evicted).
++- Concurrent attempts from one **Client** (as in the existing concurrent-Visits test) allow exactly the limit and refuse the rest, under `go test -race`.
++- Existing handler tests and the `run` startup test keep passing unchanged with the default configuration. `httptest` requests all share one default `RemoteAddr`, and no existing test exceeds 60 Visit-route attempts.
++
++The process-startup seam (`run`) doesn't need new tests. It only has to keep building the handler with defaults.
++
++## Testing Decisions
++
++- Good tests assert only externally observable HTTP behaviour: status codes, headers, JSON bodies and **Visit** counts read back through `GET /links/{code}`. They don't reach into the limiter's table, counters or eviction internals, and they don't call unexported functions (AGENTS.md).
++- Time is controlled with the injected clock, never `time.Sleep`, so window and `Retry-After` tests are deterministic and fast.
++- Limits and caps are shrunk through the constructor's options so tests don't need 60 or 10,000 requests.
++- Prior art: the handler tests in the shortlinks package (`TestLinkDetailsCountVisits`, `TestAHeadRequestIsNotAVisit`, `TestConcurrentVisitsAreAllCounted`, `TestRoutingErrorsAreJSON`) show the style: build a fresh handler per test, drive it with `httptest`, and check JSON errors with the `decode` helper.
++- Test names use the glossary terms (**Client**, **Rate limit**, **Visit**, **Code**, **Link**).
++- `go vet ./...` and `go test -race ./...` must pass.
++
++## Out of Scope
++
++- Limiting `POST /links`, `GET /links/{code}` or `/health`.
++- Trusting `X-Forwarded-For`, `X-Real-IP` or any proxy configuration, and IPv6 prefix grouping.
++- Token-bucket, sliding-window or sliding-log algorithms (ADR 0002 records why).
++- Distributed or persistent limiter state, or sharing limits across instances. State resets on restart (ADR 0001).
++- Authentication, API keys or per-user identities.
++- Configuring the limits through environment variables or flags.
++- `RateLimit-*` / `X-RateLimit-*` headers on successful responses.
++- Any third-party dependency, including `golang.org/x/time/rate`.
++
++## Further Notes
++
++- Behind a NAT or proxy, everyone shares one **Client**'s limit. Behind a reverse proxy, the whole service would share one limit. ADR 0002 records this as an accepted consequence until trusted forwarding is designed.
++- A fixed window allows up to 120 attempts close together around a window boundary, which is accepted in ADR 0002.
++- The 10,000 cap means a flood of distinct addresses can temporarily refuse legitimate new **Clients**. This is chosen deliberately over evicting live counters.
++- The five gap-fillers from the grill (no IPv6 grouping, `404`s count, `HEAD` counts, `Retry-After` for capacity refusals, fixed defaults with test-only configuration through the handler) were approved and are part of this spec.

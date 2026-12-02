@@ -102,67 +102,127 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := saveState(stateFile, state, redact); err != nil {
 		return err
 	}
-	request := StageRequest{
-		Directory: worktree, ConfigDirectory: filepath.Join(runDir, "claude"),
-		SkillsDirectory: config.Skills.Directory, Slot: "frontier", Cloud: config.frontier(),
-		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + args[1],
+	claudeDirectory := filepath.Join(runDir, "claude")
+	if err := os.Mkdir(claudeDirectory, 0700); err != nil {
+		return err
 	}
 	defer func() {
 		// Claude's native session files are needed between turns but are not
 		// redacted. Only Perch's redacted transcript and Q&A log survive.
-		if cleanup := os.RemoveAll(request.ConfigDirectory); cleanup != nil {
+		if cleanup := os.RemoveAll(claudeDirectory); cleanup != nil {
 			err = errors.Join(err, fmt.Errorf("remove private Claude session files: %w", cleanup))
 		}
 	}()
+	request := StageRequest{
+		Stage: "grill", Directory: worktree, ConfigDirectory: filepath.Join(claudeDirectory, "grill"),
+		SkillsDirectory: config.Skills.Directory, Slot: "frontier", Cloud: config.frontier(),
+		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + args[1],
+	}
+	if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
+		return err
+	}
+	dialogue, err := json.MarshalIndent(state.Dialogue, "", "  ")
+	if err != nil {
+		return err
+	}
+	request.Stage = "spec"
+	request.ConfigDirectory = filepath.Join(claudeDirectory, "spec")
+	request.Prompt = fmt.Sprintf("Use /mattpocock-skills:to-spec to write %s with a Test seams section.\nFeature:\n%s\n\nApproved grill questions and answers:\n%s",
+		specPath(worktree), args[1], dialogue)
+	if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
+		return err
+	}
+	return options.Terminal.Show("Later Stages are not implemented yet.\n")
+}
+
+func specPath(worktree string) string {
+	return filepath.Join(".scratch", filepath.Base(worktree), "spec.md")
+}
+
+func interactiveStage(ctx context.Context, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
+	stateFile := filepath.Join(runDir, "state.json")
 	start := options.Clock.Now()
+	var calls int
+	var usage Usage
 	turn, turnErr := options.Runner.Start(ctx, request)
 	for {
+		calls++
 		state.Calls++
-		transcript := filepath.Join(runDir, fmt.Sprintf("grill-%03d.jsonl", state.Calls))
+		transcript := filepath.Join(runDir, fmt.Sprintf("%s-%03d.jsonl", request.Stage, calls))
 		if err := os.WriteFile(transcript, []byte(redact(string(turn.Transcript))), 0600); err != nil {
 			return err
 		}
-		state.Usage.Input += turn.Usage.Input
-		state.Usage.Output += turn.Usage.Output
-		state.Usage.CacheCreation += turn.Usage.CacheCreation
-		state.Usage.CacheRead += turn.Usage.CacheRead
-		if err := saveState(stateFile, state, redact); err != nil {
+		usage.add(turn.Usage)
+		state.Usage.add(turn.Usage)
+		if err := saveState(stateFile, *state, redact); err != nil {
 			return err
 		}
 		if turnErr != nil {
-			return fmt.Errorf("grill: %w", turnErr)
+			return fmt.Errorf("%s: %w", request.Stage, turnErr)
 		}
 		if !turn.Done || turn.SessionID == "" {
-			return fmt.Errorf("grill: incomplete turn or missing session ID")
+			return fmt.Errorf("%s: incomplete turn or missing session ID", request.Stage)
 		}
-		state.Dialogue = append(state.Dialogue, exchange{Question: turn.Text})
-		if err := saveState(stateFile, state, redact); err != nil {
+		question := turn.Text
+		instructions := "Answer inline, /edit for $EDITOR, /approve to confirm our shared understanding, or /quit."
+		if request.Stage == "spec" {
+			spec, err := readSpec(request.Directory)
+			if err != nil {
+				// The model may have asked or refused instead of writing.
+				return errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
+			}
+			question = spec
+			instructions = "Request changes inline or with /edit, /approve to approve the Spec including its test seams, or /quit."
+		}
+		state.Dialogue = append(state.Dialogue, exchange{Stage: request.Stage, Question: question})
+		if err := saveState(stateFile, *state, redact); err != nil {
 			return err
 		}
-		if err := options.Terminal.Show(redact(turn.Text) + "\n\nAnswer inline, /edit for $EDITOR, /approve to confirm our shared understanding, or /quit.\n"); err != nil {
+		if err := options.Terminal.Show(redact(question) + "\n\n" + instructions + "\n"); err != nil {
 			return err
 		}
 		answer, err := options.Terminal.Answer(ctx)
 		if err != nil {
-			return fmt.Errorf("grill input: %w", err)
+			return fmt.Errorf("%s input: %w", request.Stage, err)
 		}
 		state.Dialogue[len(state.Dialogue)-1].Answer = answer
-		if err := saveState(stateFile, state, redact); err != nil {
+		if err := saveState(stateFile, *state, redact); err != nil {
 			return err
 		}
 		switch strings.TrimSpace(answer) {
 		case "/approve":
-			if err := checkpoint(ctx, worktree, "grill"); err != nil {
+			if request.Stage == "spec" {
+				spec, err := readSpec(request.Directory)
+				if err != nil {
+					return err
+				}
+				if spec != question {
+					return fmt.Errorf("spec: Spec changed after it was shown; refusing to checkpoint unreviewed content")
+				}
+				if err := refuseUnreviewedChanges(ctx, request.Directory, specPath(request.Directory)); err != nil {
+					return err
+				}
+				// Projects often ignore .scratch; an approved Spec must still be
+				// part of its Checkpoint, without force-adding other ignored files.
+				if _, err := gitCommand(ctx, request.Directory, "add", "--force", "--", specPath(request.Directory)); err != nil {
+					return err
+				}
+			}
+			if err := checkpoint(ctx, request.Directory, request.Stage); err != nil {
 				return err
 			}
+			noun := "calls"
+			if calls == 1 {
+				noun = "call"
+			}
 			return options.Terminal.Show(fmt.Sprintf(
-				"grill: frontier, %d calls, %d input tokens, %d output tokens, %d cache creation tokens, %d cache read tokens, %s\nCheckpoint: perch/%s (grill). Later Stages are not implemented yet.\n",
-				state.Calls, state.Usage.Input, state.Usage.Output, state.Usage.CacheCreation,
-				state.Usage.CacheRead, options.Clock.Now().Sub(start), slug))
+				"%s: %s, %d %s, %d input tokens, %d output tokens, %d cache creation tokens, %d cache read tokens, %s\nCheckpoint: perch/%s (%s).\n",
+				request.Stage, request.Slot, calls, noun, usage.Input, usage.Output, usage.CacheCreation,
+				usage.CacheRead, options.Clock.Now().Sub(start), filepath.Base(request.Directory), request.Stage))
 		case "/quit":
-			return fmt.Errorf("grill stopped without approval; work is kept at %s", worktree)
+			return fmt.Errorf("%s stopped without approval; work is kept at %s", request.Stage, request.Directory)
 		case "":
-			return fmt.Errorf("grill answer must not be empty")
+			return fmt.Errorf("%s answer must not be empty", request.Stage)
 		}
 		turn, turnErr = options.Runner.Continue(ctx, request, turn.SessionID, answer)
 	}

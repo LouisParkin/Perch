@@ -1,0 +1,41 @@
+diff --git a/GLOSSARY.md b/GLOSSARY.md
+index 4992044..2deb6f4 100644
+--- a/GLOSSARY.md
++++ b/GLOSSARY.md
+@@ -17,5 +17,13 @@ The absolute http or https URL a **Link** leads to.
+ _Avoid_: destination, long URL
+ 
+ **Visit**:
+-One time someone follows a **Link**'s **Code** and is redirected to its **Target**. Automated checks that only inspect the redirect are not Visits.
++One time someone follows a **Link**'s **Code** and is redirected to its **Target**. Automated checks that only inspect the redirect are not Visits. An attempt refused by the **Rate limit** is not a Visit.
+ _Avoid_: click, hit
++
++**Client**:
++The IP address a request arrives from directly, as seen by the service. Addresses claimed in forwarding headers are not considered.
++_Avoid_: user, caller, visitor, consumer
++
++**Rate limit**:
++The most attempts one **Client** may make to follow **Codes** within a window that begins at its first attempt. Attempts beyond it are refused until that window ends. Creating **Links** and reading a **Link**'s details are not limited.
++_Avoid_: throttle, quota
+diff --git a/docs/adr/0002-per-client-fixed-window-rate-limit.md b/docs/adr/0002-per-client-fixed-window-rate-limit.md
+new file mode 100644
+index 0000000..30b3490
+--- /dev/null
++++ b/docs/adr/0002-per-client-fixed-window-rate-limit.md
+@@ -0,0 +1,16 @@
++# Rate-limit Visits per Client with a fixed window
++
++The Visit route `GET /{code}` is rate-limited per Client: each Client gets 60 requests per window, and the window is one minute long, starting at that Client's first request. A Client is the direct peer IP. Forwarding headers are ignored. The counters live in memory, as ADR 0001 already anticipates. At most 10,000 Clients are tracked at once. When a new Client arrives and the table is full, entries whose window has expired are evicted first. If none have expired, the new Client is refused with 429 rather than discarding a live counter. Creating Links, reading Link details and `/health` are not limited.
++
++## Considered options
++
++- **Per-Client rather than global.** A global limit is simpler and caps total load. But one noisy Client could use up the whole allowance and lock everyone else out of every Link, which turns abuse into an outage. A per-Client limit confines the damage to the Client causing it. That costs a table of counters and a bound on its size.
++- **Fixed window rather than a token bucket or sliding window.** A fixed window is one counter and one start time per Client, it's easy to reason about, and it gives an exact `Retry-After`: the time left until the window ends. The tradeoff is burstiness at the boundary. A Client can send 60 requests at the end of one window and 60 more at the start of the next, so up to 120 in a short span. We accept that for a single-instance demo service. A token bucket or sliding log would smooth this out, but each needs more state and more explanation.
++- **Each window starts at the Client's first request, not on the clock-minute.** This avoids every Client resetting at the same moment, and windows expire on their own once the Client goes idle.
++- **Refuse new Clients when full rather than evicting live counters.** Evicting a live counter would let an attacker reset their own limit by flooding the table with fresh addresses. Refusing newcomers keeps existing limits intact, at the cost of refusing legitimate new Clients while the table is full of active ones.
++
++## Consequences
++
++- Limits reset on restart, and they wouldn't be shared if the service ever ran as more than one instance.
++- Behind a proxy or NAT, every user shares one Client's limit. Behind a reverse proxy, the whole service would share a single limit until trusted forwarding is designed.
++- A request refused by the limit is never counted as a Visit.
