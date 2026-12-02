@@ -11,9 +11,11 @@ Perch is a CLI that runs end-to-end software development Workflows on your Proje
 
 ## Run the walking skeleton
 
-Requires Linux, Go 1.23+, Git, Claude Code **2.1.332 or 2.1.333**, and either an Anthropic API key
-or an authenticated AWS profile with Bedrock access. Other Claude versions fail
-startup validation until their compatibility has been checked.
+Requires Linux, Go 1.23+, Git, Claude Code **2.1.332 or a later 2.1 patch release**, and either an
+Anthropic API key or an authenticated AWS profile with Bedrock access. 2.1.332 and 2.1.333 are
+verified; later 2.1 patch releases are accepted in good faith, so Claude Code's auto-updates don't
+stop Perch. Other minor or major versions fail startup validation until their compatibility has
+been checked.
 
 ```sh
 go build -o perch ./cmd/perch
@@ -57,8 +59,9 @@ Then set up the machine:
 `perch init` reports one line per step and exits non-zero if any step fails:
 
 - **Claude Code**: if `claude` is not on `PATH`, Perch installs 2.1.333 with
-  Anthropic's official installer (into `~/.local/bin`). An installed version other than
-  2.1.332 or 2.1.333 is reported, never changed; run `claude install 2.1.333` to switch.
+  Anthropic's official installer (into `~/.local/bin`). A later 2.1 patch release is
+  accepted and reported as not verified. Any other version is reported, never changed;
+  run `claude install 2.1.333` to switch.
 - **Skills**: Perch downloads [LouisParkin/skills](https://github.com/LouisParkin/skills)
   at commit `255351f0a1d3a3a1b6fcf87200c1110f5e8c5777` into
   `~/.local/share/perch/skills/<commit>/` (or under `$XDG_DATA_HOME`), with its licence.
