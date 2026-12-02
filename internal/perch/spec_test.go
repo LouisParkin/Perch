@@ -110,16 +110,19 @@ func TestFeatureSpecRevisesUntilApproved(t *testing.T) {
 }
 
 func TestFeatureSpecRefusesApprovalWithUnreviewedChanges(t *testing.T) {
-	for _, tt := range []struct{ name, file, content string }{
-		{"new file", "internal/limiter.go", "package limiter\n"},
-		{"edited tracked file", "README.md", "Rewritten while writing the Spec.\n"},
-		{"deleted tracked file", "README.md", ""},
-		{"new file beside the Spec", ".scratch/add-rate-limiting/notes.md", "Unshown notes.\n"},
+	for _, tt := range []struct {
+		name, file, content string
+		deleted             bool
+	}{
+		{name: "new file", file: "internal/limiter.go", content: "package limiter\n"},
+		{name: "edited tracked file", file: "README.md", content: "Rewritten while writing the Spec.\n"},
+		{name: "deleted tracked file", file: "README.md", deleted: true},
+		{name: "new file beside the Spec", file: ".scratch/add-rate-limiting/notes.md", content: "Unshown notes.\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")
 			runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
-				if tt.content == "" {
+				if tt.deleted {
 					if err := os.Remove(filepath.Join(request.Directory, tt.file)); err != nil {
 						t.Fatal(err)
 					}
@@ -165,6 +168,10 @@ func TestFeatureSpecAcceptsTestSeamsContent(t *testing.T) {
 	for _, test := range []struct{ name, spec string }{
 		{"fenced scenario", "# Feature\n\n## Test seams\n\n```gherkin\nScenario: the HTTP boundary returns 429\n```\n"},
 		{"setext heading", "# Feature\n\nTest seams\n----------\nThe HTTP boundary returns 429.\n"},
+		{"visible text after a comment", "# Feature\n\n## Test seams\n<!-- note --> The HTTP handler returns 429.\n"},
+		{"indented comment before text", "# Feature\n\n## Test seams\n  <!-- x -->\nThe HTTP handler returns 429.\n"},
+		{"empty comment before text", "# Feature\n\n<!-->\n## Test seams\nThe HTTP handler returns 429.\n"},
+		{"CRLF setext heading", "# Feature\r\n\r\nTest seams\r\n----------\r\nThe HTTP boundary returns 429.\r\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project, config := newProject(t, "true")
@@ -179,7 +186,8 @@ func TestFeatureSpecAcceptsTestSeamsContent(t *testing.T) {
 				t.Fatalf("Spec has test-seams content: %v", err)
 			}
 			if !strings.Contains(git(t, project, "log", "-1", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: spec") ||
-				git(t, project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/spec.md") != strings.TrimSpace(test.spec) {
+				git(t, project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/spec.md") !=
+					strings.TrimSpace(strings.ReplaceAll(test.spec, "\r\n", "\n")) {
 				t.Fatal("approved Spec was not checkpointed")
 			}
 		})
@@ -218,6 +226,11 @@ func TestFeatureSpecRejectsInvalidArtifacts(t *testing.T) {
 		{"empty fence", "# Feature\n\n## Test seams\n```\n```\n", "test-seams section"},
 		{"heading inside a comment block", "# Feature\n\n<!-- x --> ## Test seams\nDraft only.\n", "test-seams section"},
 		{"setext heading only", "# Feature\n\n## Test seams\nOut of scope\n---\nNothing else.\n", "test-seams section"},
+		{"thematic breaks only", "# Feature\n\n## Test seams\n***\n- - -\n\n## Next\nNothing else.\n", "test-seams section"},
+		{"empty heading only", "# Feature\n\n## Test seams\n###\n", "test-seams section"},
+		{"indented code above a break", "# Feature\n\n    Test seams\n---\nNot a section.\n", "test-seams section"},
+		{"setext heading with an inline comment", "# Feature\n\n## Test seams\nOut of\nscope <!-- x -->\n---\nNothing else.\n", "test-seams section"},
+		{"CRLF setext heading only", "# Feature\r\n\r\n## Test seams\r\nOut of scope\r\n---\r\nNothing else.\r\n", "test-seams section"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")

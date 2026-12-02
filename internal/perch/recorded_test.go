@@ -78,9 +78,8 @@ func TestFeatureReplaysRecordedLiveGrillAndSpec(t *testing.T) {
 		t.Fatal("recorded revised Spec was not shown and committed")
 	}
 	const title, revision = "# Spec: Per-Client Rate limit on Visits", "### Independent Client limits"
-	first := strings.Index(output, title)
-	second := first + 1 + strings.Index(output[first+1:], title)
-	if first < 0 || second <= first || !(second < strings.Index(output, revision)) || strings.Count(output, revision) != 1 {
+	if strings.Count(output, title) < 2 || strings.Count(output, revision) != 1 ||
+		strings.Count(output[:strings.Index(output, revision)], title) < 2 {
 		t.Fatal("first Spec was not shown before the change request")
 	}
 }

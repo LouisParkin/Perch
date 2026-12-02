@@ -7,12 +7,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	mdtext "github.com/yuin/goldmark/text"
 )
 
-var markdownHeading = regexp.MustCompile(`^ {0,3}(#{1,6})[ \t]+(.+?)\s*$`)
-var markdownFence = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
-var markdownUnderline = regexp.MustCompile(`^ {0,3}(=+|-+)[ \t]*$`)
-var markdownCommentBlock = regexp.MustCompile(`^ {0,3}<!--`)
+var htmlComment = regexp.MustCompile(`(?s)<!--(?:>|->|.*?-->|.*)`)
 
 func readSpec(worktree string) (string, error) {
 	path := specPath(worktree)
@@ -66,111 +67,50 @@ func refuseUnreviewedChanges(ctx context.Context, worktree, spec string) error {
 	return nil
 }
 
-// hasTestSeams reports whether text has nonempty content under a heading named
-// "Test seams". It reads the CommonMark subset a Spec uses: ATX and setext
-// headings, fenced code, and HTML comments as blocks or inline. Anything else,
-// such as indented code, other HTML blocks, or headings nested in lists and
-// block quotes, is read as paragraph text.
+// hasTestSeams reports whether text, read as CommonMark, has a top-level
+// heading named "Test seams" followed by visible content before the next
+// heading of the same or a higher level. HTML comments, thematic breaks and
+// empty blocks are not content.
 func hasTestSeams(text string) bool {
-	lines := strings.Split(text, "\n")
-	var fence string
+	source := []byte(text)
+	document := goldmark.DefaultParser().Parse(mdtext.NewReader(source))
 	var sectionLevel int
-	var inComment, inCommentBlock bool
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		marker := markdownFence.FindStringSubmatch(line)
-		if fence != "" {
-			if marker != nil && marker[1][0] == fence[0] && len(marker[1]) >= len(fence) && strings.TrimSpace(marker[2]) == "" {
-				fence = ""
-			} else if sectionLevel > 0 && strings.TrimSpace(line) != "" {
-				return true
+	for node := document.FirstChild(); node != nil; node = node.NextSibling() {
+		if heading, ok := node.(*ast.Heading); ok {
+			if heading.Level <= sectionLevel {
+				sectionLevel = 0
+			}
+			title := strings.ReplaceAll(blockText(heading, source), "-", " ")
+			if sectionLevel == 0 && strings.EqualFold(title, "test seams") {
+				sectionLevel = heading.Level
 			}
 			continue
 		}
-		if inCommentBlock {
-			inCommentBlock = !strings.Contains(line, "-->")
-			continue
-		}
-		if !inComment && markdownCommentBlock.MatchString(line) {
-			inCommentBlock = !strings.Contains(line[strings.Index(line, "<!--")+4:], "-->")
-			continue
-		}
-		line, inComment = withoutHTMLComments(line, inComment)
-		if marker = markdownFence.FindStringSubmatch(line); marker != nil {
-			fence = marker[1]
-			continue
-		}
-		var level int
-		var title string
-		if heading := markdownHeading.FindStringSubmatch(line); heading != nil {
-			level, title = len(heading[1]), strings.TrimSpace(heading[2])
-			if index := strings.LastIndex(title, " #"); index >= 0 && strings.Trim(title[index+1:], "#") == "" {
-				title = strings.TrimSpace(title[:index])
-			}
-		} else if strings.TrimSpace(line) == "" || markdownUnderline.MatchString(line) {
-			continue
-		} else {
-			end := i + 1
-			for !inComment && end < len(lines) && isParagraphContinuation(lines[end]) {
-				end++
-			}
-			if !inComment && end < len(lines) && markdownUnderline.MatchString(lines[end]) {
-				level = 1
-				if strings.TrimSpace(lines[end])[0] == '-' {
-					level = 2
-				}
-				parts := []string{strings.TrimSpace(line)}
-				for _, continuation := range lines[i+1 : end] {
-					parts = append(parts, strings.TrimSpace(continuation))
-				}
-				title, i = strings.Join(parts, " "), end
-			} else if sectionLevel > 0 {
-				return true
-			} else {
-				if !inComment {
-					i = end - 1
-				}
-				continue
-			}
-		}
-		if level <= sectionLevel {
-			sectionLevel = 0
-		}
-		if strings.EqualFold(strings.ReplaceAll(title, "-", " "), "test seams") {
-			sectionLevel = level
+		if sectionLevel > 0 && node.Kind() != ast.KindThematicBreak && blockText(node, source) != "" {
+			return true
 		}
 	}
 	return false
 }
 
-// isParagraphContinuation reports whether line continues a paragraph, so a
-// setext underline after it makes the whole paragraph a heading.
-func isParagraphContinuation(line string) bool {
-	return strings.TrimSpace(line) != "" && !strings.Contains(line, "<!--") &&
-		markdownFence.FindStringSubmatch(line) == nil && !markdownHeading.MatchString(line) &&
-		!markdownUnderline.MatchString(line)
-}
-
-// withoutHTMLComments removes comment text from a line outside fences, since
-// comments render nothing and must not count as headings or content.
-func withoutHTMLComments(line string, inComment bool) (string, bool) {
-	var kept strings.Builder
-	for line != "" {
-		if inComment {
-			end := strings.Index(line, "-->")
-			if end < 0 {
-				return kept.String(), true
-			}
-			line, inComment = line[end+3:], false
-			continue
+// blockText returns the source text of a block and its nested blocks with HTML
+// comments removed and surrounding whitespace trimmed.
+func blockText(node ast.Node, source []byte) string {
+	var text strings.Builder
+	if node.Type() == ast.TypeBlock && node.Kind() != ast.KindThematicBreak {
+		lines := node.Lines()
+		for i := 0; i < lines.Len(); i++ {
+			segment := lines.At(i)
+			text.Write(segment.Value(source))
 		}
-		start := strings.Index(line, "<!--")
-		if start < 0 {
-			kept.WriteString(line)
-			break
+		if block, ok := node.(*ast.HTMLBlock); ok && block.HasClosure() {
+			text.Write(block.ClosureLine.Value(source))
 		}
-		kept.WriteString(line[:start])
-		line, inComment = line[start+4:], true
 	}
-	return kept.String(), inComment
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		if child.Type() == ast.TypeBlock {
+			text.WriteString(" " + blockText(child, source))
+		}
+	}
+	return strings.TrimSpace(htmlComment.ReplaceAllString(text.String(), ""))
 }
