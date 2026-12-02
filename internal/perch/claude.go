@@ -9,17 +9,52 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// testedClaudeVersions are the Claude Code releases Perch runs against
-// (ADR-0001's exception); installClaudeVersion is what perch init installs.
-var testedClaudeVersions = []string{"2.1.332", "2.1.333"}
+// verifiedClaudeVersions are the Claude Code releases whose process contract
+// Perch has checked. Later patch releases on the same major.minor line are
+// accepted in good faith (ADR-0001); validateInit's startup checks still fail
+// closed. installClaudeVersion is what perch init installs.
+var verifiedClaudeVersions = []string{"2.1.332", "2.1.333"}
 
 const installClaudeVersion = "2.1.333"
 
+// claudeVersionSupport reports whether version is accepted, and whether it is
+// one of the verified releases rather than a good-faith patch release.
+func claudeVersionSupport(version string) (supported, verified bool) {
+	if slices.Contains(verifiedClaudeVersions, version) {
+		return true, true
+	}
+	base, _ := parseClaudeVersion(verifiedClaudeVersions[0])
+	got, ok := parseClaudeVersion(version)
+	return ok && got[0] == base[0] && got[1] == base[1] && got[2] >= base[2], false
+}
+
+func parseClaudeVersion(version string) ([3]int, bool) {
+	var parsed [3]int
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return parsed, false
+	}
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 || strconv.Itoa(n) != part {
+			return parsed, false
+		}
+		parsed[i] = n
+	}
+	return parsed, true
+}
+
+func claudeVersionLine() string {
+	base, _ := parseClaudeVersion(verifiedClaudeVersions[0])
+	return fmt.Sprintf("%d.%d", base[0], base[1])
+}
+
 func supportedClaudeVersions() string {
-	return strings.Join(testedClaudeVersions, " and ")
+	return fmt.Sprintf("%s and later %s patch releases", verifiedClaudeVersions[0], claudeVersionLine())
 }
 
 const grillSteering = `Run only mattpocock-skills:grill-with-docs, using
@@ -237,7 +272,7 @@ func validateInit(data []byte, requiredSkills []string) error {
 	if err := json.Unmarshal(data, &init); err != nil {
 		return fmt.Errorf("invalid Claude system/init: %w", err)
 	}
-	if !slices.Contains(testedClaudeVersions, init.Version) {
+	if supported, _ := claudeVersionSupport(init.Version); !supported {
 		return fmt.Errorf("unsupported Claude Code version %q; this Perch release supports %s", init.Version, supportedClaudeVersions())
 	}
 	if init.PermissionMode != "dontAsk" {

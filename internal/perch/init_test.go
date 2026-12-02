@@ -60,6 +60,23 @@ func TestInitAcceptsSupportedClaudeCodeWithoutInstalling(t *testing.T) {
 	}
 }
 
+func TestInitAcceptsAnUnverifiedPatchReleaseInGoodFaith(t *testing.T) {
+	m := newMachine(t)
+	m.installClaude("2.1.340")
+
+	err := m.init()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.machine.installs) != 0 {
+		t.Fatalf("changed the developer's Claude Code installation: %v", m.machine.installs)
+	}
+	if !strings.Contains(m.terminal.output.String(), "Claude Code: 2.1.340, supported as a 2.1 patch release; not verified with this Perch release") {
+		t.Fatalf("missing the unverified Claude Code status: %s", m.terminal.output.String())
+	}
+}
+
 func TestInitInstallsTheSupportedClaudeCodeWhenMissing(t *testing.T) {
 	m := newMachine(t)
 
@@ -77,21 +94,25 @@ func TestInitInstallsTheSupportedClaudeCodeWhenMissing(t *testing.T) {
 }
 
 func TestInitReportsAnUnsupportedClaudeCodeWithoutChangingIt(t *testing.T) {
-	m := newMachine(t)
-	m.installClaude("2.1.334")
+	for _, version := range []string{"2.2.0", "3.0.0", "2.1.331"} {
+		t.Run(version, func(t *testing.T) {
+			m := newMachine(t)
+			m.installClaude(version)
 
-	err := m.init()
+			err := m.init()
 
-	if err == nil {
-		t.Fatal("accepted an unsupported Claude Code version")
-	}
-	for _, want := range []string{"2.1.334", "supports 2.1.332 and 2.1.333", "claude install 2.1.333"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not mention %q", err, want)
-		}
-	}
-	if len(m.machine.installs) != 0 {
-		t.Fatalf("changed the developer's Claude Code installation: %v", m.machine.installs)
+			if err == nil {
+				t.Fatal("accepted an unsupported Claude Code version")
+			}
+			for _, want := range []string{version, "supports 2.1.332 and later 2.1 patch releases", "claude install 2.1.333"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+			if len(m.machine.installs) != 0 {
+				t.Fatalf("changed the developer's Claude Code installation: %v", m.machine.installs)
+			}
+		})
 	}
 }
 
@@ -547,12 +568,12 @@ func TestInitReportsBedrockCredentialFailures(t *testing.T) {
 
 func TestInitReportsEveryFailingStepAndKeepsTheRest(t *testing.T) {
 	m := newMachine(t)
-	m.installClaude("2.1.334")
+	m.installClaude("2.2.0")
 	m.anthropic.status = http.StatusUnauthorized
 
 	err := m.init()
 
-	if err == nil || !strings.Contains(err.Error(), "supports 2.1.332 and 2.1.333") ||
+	if err == nil || !strings.Contains(err.Error(), "supports 2.1.332 and later 2.1 patch releases") ||
 		!strings.Contains(err.Error(), "rejected the API key") {
 		t.Fatalf("want both the Claude Code and credential problems, got %v", err)
 	}
