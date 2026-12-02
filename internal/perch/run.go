@@ -19,6 +19,9 @@ type runState struct {
 	Dialogue []exchange `json:"dialogue"`
 	Usage    Usage      `json:"usage"`
 	Calls    int        `json:"calls"`
+	// Position is the implement Attempt about to run, written before it starts.
+	Position    *attemptPosition `json:"position,omitempty"`
+	Escalations []failedAttempt  `json:"escalations,omitempty"`
 }
 
 type exchange struct {

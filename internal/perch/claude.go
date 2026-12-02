@@ -52,26 +52,59 @@ type stageRunner struct {
 	steering       string
 	requiredSkills []string
 	tools          string
-	allowedTools   func(worktree string) string
+	allowedTools   func(StageRequest) string
+	denied         string
 }
 
-func worktreeFilesAndSkills(worktree string) string {
-	dir := filepath.ToSlash(worktree)
+func worktreeFilesAndSkills(request StageRequest) string {
+	dir := filepath.ToSlash(request.Directory)
 	return "Skill,Read(/" + dir + "/**),Edit(/" + dir + "/**)"
 }
 
-const designTools = "Read,Glob,Grep,Edit,Write,Skill"
-
-func worktreeReadOnly(worktree string) string {
-	return "Read(/" + filepath.ToSlash(worktree) + "/**)"
+func worktreeReadOnly(request StageRequest) string {
+	return "Read(/" + filepath.ToSlash(request.Directory) + "/**)"
 }
+
+// worktreeFilesSkillsAndCommands also lets the model run the Project's own
+// commands, which tdd needs to see red and green.
+func worktreeFilesSkillsAndCommands(request StageRequest) string {
+	rules := []string{worktreeFilesAndSkills(request), "Bash(git diff:*)", "Bash(git status:*)"}
+	for _, command := range request.AllowedCommands {
+		rules = append(rules, "Bash("+command+")")
+		if fields := strings.Fields(command); len(fields) > 0 {
+			rules = append(rules, "Bash("+strings.Join(fields[:min(2, len(fields))], " ")+":*)")
+		}
+	}
+	return strings.Join(rules, ",")
+}
+
+const (
+	designTools    = "Read,Glob,Grep,Edit,Write,Skill"
+	implementTools = "Read,Glob,Grep,Edit,Write,Skill,Bash"
+	deniedAgents   = "Task,Agent,WebFetch,WebSearch,Workflow,EnterWorktree,ExitWorktree,mcp__*"
+	deniedDesign   = "Bash," + deniedAgents
+	// Perch runs the tests and makes the Checkpoint; the model never commits,
+	// pushes or reaches the network.
+	deniedImplement = deniedAgents + ",Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(gh:*),Bash(curl:*),Bash(wget:*)"
+)
 
 var stageRunners = map[string]stageRunner{
-	"grill": {grillSteering, []string{"grill-with-docs", "grilling", "domain-modeling"}, designTools, worktreeFilesAndSkills},
-	"spec":  {specSteering, []string{"to-spec"}, designTools, worktreeFilesAndSkills},
-	"plan":  {planSteering, []string{"to-tickets"}, designTools, worktreeFilesAndSkills},
-	"rate":  {rateSteering, nil, "", worktreeReadOnly},
+	"grill":     {grillSteering, []string{"grill-with-docs", "grilling", "domain-modeling"}, designTools, worktreeFilesAndSkills, deniedDesign},
+	"spec":      {specSteering, []string{"to-spec"}, designTools, worktreeFilesAndSkills, deniedDesign},
+	"plan":      {planSteering, []string{"to-tickets"}, designTools, worktreeFilesAndSkills, deniedDesign},
+	"rate":      {rateSteering, nil, "", worktreeReadOnly, deniedDesign},
+	"implement": {implementSteering, []string{"tdd"}, implementTools, worktreeFilesSkillsAndCommands, deniedImplement},
 }
+
+const implementSteering = `Run only mattpocock-skills:tdd, for the single Ticket named in the prompt.
+Read the Project's AGENTS.md or CLAUDE.md first, if present, and respect its
+GLOSSARY.md and ADRs. Do not spawn sub-agents or start other Stages.
+The developer approved the Spec, including the seams in its Test seams
+section: test at those seams and do not stop to confirm them.
+Do not call code-review: Perch reviews the work in a later Stage.
+Implement only this Ticket's acceptance criteria. Run only the Project's
+own test, build and lint commands. Do not commit, push, or access the
+network: Perch runs the tests itself and makes the Checkpoint.`
 
 const planSteering = `Run only mattpocock-skills:to-tickets.
 Read the Project's AGENTS.md or CLAUDE.md first, if present, and respect its
@@ -147,8 +180,8 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 		"--output-format", "stream-json", "--verbose",
 		"--model", request.Cloud.Model,
 		"--tools", stage.tools,
-		"--allowedTools", stage.allowedTools(request.Directory),
-		"--disallowedTools", "Bash,Task,Agent,WebFetch,WebSearch,Workflow,EnterWorktree,ExitWorktree,mcp__*",
+		"--allowedTools", stage.allowedTools(request),
+		"--disallowedTools", stage.denied,
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 		"--add-dir", request.SkillsDirectory,
 		"--settings", string(settings), "--append-system-prompt", stage.steering,

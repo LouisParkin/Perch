@@ -135,6 +135,9 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := planStage(ctx, config, request, options, runDir, &state, redact); err != nil {
 		return err
 	}
+	if err := implementStage(ctx, config, request, options, runDir, &state, redact); err != nil {
+		return err
+	}
 	return options.Terminal.Show("Later Stages are not implemented yet.\n")
 }
 

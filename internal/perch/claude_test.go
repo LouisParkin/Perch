@@ -368,3 +368,35 @@ func TestClaudeRunnerConfiguresThePlanAndRateStages(t *testing.T) {
 		t.Fatalf("rate not run without tools and one-line steering: %q", args)
 	}
 }
+
+func TestClaudeRunnerLetsImplementRunOnlyTheProjectsCommands(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	runner, req := newClaudeProcess(t)
+	req.Stage = "implement"
+	req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-sonnet-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+	req.AllowedCommands = []string{"go test ./...", "go vet ./..."}
+
+	if _, err := runner.Start(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+
+	args := processRecord(t, req.Directory).Args
+	if !strings.Contains(argument(args, "--append-system-prompt"), "mattpocock-skills:tdd") ||
+		!strings.Contains(argument(args, "--tools"), "Bash") {
+		t.Fatalf("implement not steered to tdd with Bash: %q", args)
+	}
+	allowed, denied := argument(args, "--allowedTools"), argument(args, "--disallowedTools")
+	for _, want := range []string{"Bash(go test ./...)", "Bash(go test:*)", "Bash(go vet:*)"} {
+		if !strings.Contains(allowed, want) {
+			t.Errorf("--allowedTools lacks %q: %s", want, allowed)
+		}
+	}
+	for _, want := range []string{"Bash(git push:*)", "Bash(git commit:*)", "Bash(gh:*)", "Bash(curl:*)", "WebFetch"} {
+		if !strings.Contains(denied, want) {
+			t.Errorf("--disallowedTools lacks %q: %s", want, denied)
+		}
+	}
+	if slices.Contains(strings.Split(denied, ","), "Bash") {
+		t.Fatalf("implement must not deny all of Bash: %s", denied)
+	}
+}

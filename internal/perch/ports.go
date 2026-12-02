@@ -37,6 +37,9 @@ type StageRequest struct {
 	Slot            string
 	Cloud           CloudSlotConfig
 	Prompt          string
+	// AllowedCommands are the Project's test, build and lint commands the
+	// Stage may run.
+	AllowedCommands []string
 }
 
 type CloudSlotConfig struct {

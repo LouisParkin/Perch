@@ -5,7 +5,7 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials) and
-> `perch feature` runs **grill, spec and plan**, ending with developer approval. Project setup,
+> `perch feature` runs **grill, spec, plan and implement**. Project setup,
 > Local models, later Stages, resume and spending caps are not implemented yet.
 
 ## Run the walking skeleton
@@ -129,6 +129,18 @@ reason and writes it into the Ticket as `**Rating:**`; a rating it can't read co
 with `NN easy|medium|hard`, then `/approve` to commit `Perch-Checkpoint: plan`. No
 Tickets, an unrated Ticket, or changes outside the Tickets fail the Stage without a
 plan Checkpoint.
+
+The implement Stage then works through the Tickets one at a time, in dependency order,
+with `tdd` and the approved test seams. A Ticket rated `easy` or `medium` starts on
+`workhorse`, `hard` on `frontier`. After each Attempt Perch runs the Project's test
+command itself; green commits `Perch-Checkpoint: implement/NN`. A red run, a runner
+failure, an exceeded deadline (30 minutes) or a final reply line
+`PERCH-REFUSAL: <reason>` fails the Attempt, and the next Attempt starts again from the
+Ticket's base Checkpoint. Each level gets two Attempts; a Refusal below `frontier`
+escalates at once. When `frontier` fails twice the Run stops, with the worktree back
+at the Ticket's base Checkpoint. The model may run only the Project's own test, build
+and lint commands; Perch commits, and pushes, `gh` and network tools are denied. The
+report lists each Ticket's outcome and the Escalation history.
 
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured
