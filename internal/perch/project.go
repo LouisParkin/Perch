@@ -137,7 +137,7 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 		}
 		files[".perch.toml"] = string(data)
 	}
-	if _, err := gitCommand(ctx, top, "check-ignore", "--quiet", ".perch/"); err != nil {
+	if err := ignoresRunState(ctx, top); err != nil {
 		gitignore, err := readProjectFile(top, ".gitignore")
 		if err != nil {
 			return "", err
@@ -170,7 +170,7 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 			return "", err
 		}
 	}
-	if _, err := gitCommand(ctx, top, "check-ignore", "--quiet", ".perch/"); err != nil {
+	if err := ignoresRunState(ctx, top); err != nil {
 		return "", fmt.Errorf("added .perch/ to .gitignore, but another ignore rule still includes it; remove that rule and rerun perch init")
 	}
 
