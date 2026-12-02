@@ -34,6 +34,9 @@ var localModels = map[string]string{
 	"qwen3-coder-30b-a3b-colibri": "Qwen3-Coder-30B-A3B",
 }
 
+// coderModel is the allowlisted model for easy Tickets on the full Tier.
+const coderModel = "Qwen3-Coder-30B-A3B"
+
 const (
 	identityTimeout  = 10 * time.Second
 	benchmarkTimeout = 10 * time.Minute

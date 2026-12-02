@@ -133,9 +133,8 @@ func TestFeatureWritesThePRTextWithALocalShortCall(t *testing.T) {
 		standardsSlot            string
 	}{
 		{"light Tier", 160, 8, 65536, "Tier light.", ""},
-		// The full Tier's Standards axis is a Local Skill run, which needs a
-		// Local agentic runner; until then it stays on fast.
-		{"full Tier", 2000, 50, 131072, "Tier full.", "fast"},
+		// The full Tier's Standards axis is a Local Skill run, not a short call.
+		{"full Tier", 2000, 50, 131072, "Tier full.", "local"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := runLocalStages(t, "", func(_ string, endpoint *colibri) {

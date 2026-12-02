@@ -101,6 +101,75 @@ func TestClaudeRunnerIsolatesEnvironmentAndContinuesRecordedTurn(t *testing.T) {
 	}
 }
 
+func TestClaudeRunnerGivesALocalRunExactlyTheLocalEnvironment(t *testing.T) {
+	runner, req := newClaudeProcess(t)
+	req.Stage, req.Slot = "implement", "local"
+	req.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Model: "eu.anthropic.claude-opus-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY",
+		Profile: "perch-test-profile", Region: "eu-west-1"}
+	req.Local = &perch.LocalLease{URL: "http://127.0.0.1:8017", Model: "qwen3-coder-30b", Token: "coli-lease-private-value"}
+	req.MaxBudgetUSD = 1.5
+	for _, name := range []string{"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+		"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE", "AWS_REGION"} {
+		t.Setenv(name, "must-not-inherit")
+	}
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	t.Setenv("LANG", "C.UTF-8")
+	t.Setenv("TERM", "dumb")
+	write(t, filepath.Join(req.Directory, "stderr.txt"), "warning: unrecognized_model; key coli-lease-private-value\n")
+
+	turn, err := runner.Start(context.Background(), req)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := processRecord(t, req.Directory)
+	env := map[string]string{}
+	for _, entry := range record.Env {
+		key, value, _ := strings.Cut(entry, "=")
+		env[key] = value
+	}
+	want := map[string]string{
+		"PATH": os.Getenv("PATH"), "HOME": os.Getenv("HOME"), "LANG": "C.UTF-8", "TERM": "dumb",
+		"CLAUDE_CONFIG_DIR":                        req.ConfigDirectory,
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+		"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS":   "1",
+		"CLAUDE_CODE_DISABLE_STRUCTURED_OUTPUTS":   "1",
+		"ANTHROPIC_BASE_URL":                       "http://127.0.0.1:8017",
+		"ANTHROPIC_API_KEY":                        "coli-lease-private-value",
+		"ANTHROPIC_MODEL":                          "qwen3-coder-30b",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL":             "qwen3-coder-30b",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL":           "qwen3-coder-30b",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL":            "qwen3-coder-30b",
+		"ANTHROPIC_DEFAULT_FABLE_MODEL":            "qwen3-coder-30b",
+		"CLAUDE_CODE_SUBAGENT_MODEL":               "qwen3-coder-30b",
+	}
+	for key, value := range want {
+		if env[key] != value {
+			t.Errorf("%s = %q, want %q", key, env[key], value)
+		}
+	}
+	for key := range env {
+		// The fake claude is a shell script, and the shell exports these itself.
+		if _, ok := want[key]; !ok && key != "PWD" && key != "OLDPWD" && key != "SHLVL" && key != "_" {
+			t.Errorf("unexpected %s in the Local environment", key)
+		}
+	}
+	if got := argument(record.Args, "--model"); got != "qwen3-coder-30b" {
+		t.Fatalf("--model = %q, want the served model", got)
+	}
+	if slices.Contains(record.Args, "--max-budget-usd") {
+		t.Fatal("a Local run was given a Cloud budget backstop")
+	}
+	if strings.Contains(string(turn.Transcript), "coli-lease-private-value") {
+		t.Fatal("the lease token reached the transcript")
+	}
+
+	req.Local, req.ConfigDirectory = nil, filepath.Join(req.Directory, "config-2")
+	if _, err := runner.Start(context.Background(), req); err == nil || !strings.Contains(err.Error(), "Local endpoint lease") {
+		t.Fatalf("want a Local run without a lease rejected, got %v", err)
+	}
+}
+
 func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 	cases := []struct {
 		name   string

@@ -125,6 +125,43 @@ func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned 
 	return true, readFindings(worktree, axis)
 }
 
+// reviewRun runs code-review on one axis and checks the findings. failure is
+// the Stage check it failed, show whether the model's reply explains it, and
+// err is fatal to the Run.
+func reviewRun(ctx context.Context, options Options, run StageRequest, name string, axis reviewAxis, written []string,
+	release func(), runDir string, state *runState, redact func(string) string) (turn Turn, failure error, show bool, err error) {
+	runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
+	turn, runErr := options.Runner.Start(runCtx, run)
+	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	release()
+	if err := recordTurn(runDir, name, turn, state, redact); err != nil {
+		return turn, nil, false, err
+	}
+	if ctx.Err() != nil {
+		return turn, nil, false, ctx.Err()
+	}
+	switch {
+	case expired:
+		return turn, fmt.Errorf("%s: deadline of %s exceeded", axis.stage, attemptDeadline), false, nil
+	case runErr != nil:
+		return turn, fmt.Errorf("%s: %w", axis.stage, runErr), false, nil
+	case !turn.Done:
+		// Partial findings from a turn cut off at its limit must not pass.
+		return turn, fmt.Errorf("%s: incomplete turn", axis.stage), true, nil
+	}
+	if err := readFindings(run.Directory, axis); err != nil {
+		return turn, err, true, nil
+	}
+	allowed := append(slices.Clone(written), filepath.ToSlash(findingsPath(run.Directory, axis.stage)))
+	if err := refuseUnreviewedChanges(ctx, run.Directory, axis.stage, func(file string) bool {
+		return slices.Contains(allowed, file)
+	}); err != nil {
+		return turn, fmt.Errorf("%w (review runs may write only their findings)", err), false, nil
+	}
+	return turn, nil, false, nil
+}
+
 // reviewStage runs code-review once per axis against the diff implement
 // added since the plan Checkpoint, then commits both findings files.
 func reviewStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
@@ -141,55 +178,76 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 	var written []string
 	short := newShortCalls(config, options, request, runDir, state, redact)
 	for _, axis := range reviewAxes(worktree) {
+		slot := axis.slot
 		if axis.stage == "review-standards" {
-			done, err := standardsOnLocal(ctx, short, worktree, planned, axis, redact)
+			switch short.tier() {
+			case tierLight:
+				done, err := standardsOnLocal(ctx, short, worktree, planned, axis, redact)
+				if err != nil {
+					return err
+				}
+				report.WriteString(short.report(axis.stage))
+				if done {
+					written = append(written, filepath.ToSlash(findingsPath(worktree, axis.stage)))
+					continue
+				}
+			case tierFull:
+				slot = route(axis.stage, tierFull, "", false)
+			}
+		}
+		for {
+			run := request
+			run.Stage, run.Slot, run.Cloud = axis.stage, slot, config.slot(slot)
+			run.ConfigDirectory = filepath.Join(claude, axis.stage)
+			run.AllowedCommands = nil
+			run.Prompt = fmt.Sprintf("Use /mattpocock-skills:code-review on the %s axis only, against the fixed point %s (the plan Checkpoint), "+
+				"so the diff is `git diff %s...HEAD`.\n%s\nWrite the findings to %s.",
+				axis.axis, planned, planned, axis.brief, findingsPath(worktree, axis.stage))
+			name, label, release := axis.stage+"-001", slot, func() {}
+			if slot == routeLocal {
+				lease, done, err := localLease(ctx, config, options, state, redact)
+				if err != nil {
+					return err
+				}
+				if lease == nil {
+					slot = axis.slot
+					continue
+				}
+				run.Cloud, run.Local, release = CloudSlotConfig{}, lease, done
+				run.ConfigDirectory, name, label = filepath.Join(claude, axis.stage+"-local"), axis.stage+"-local", routeLocal+" "+lease.Model
+			}
+			start := options.Clock.Now()
+			turn, failure, show, err := reviewRun(ctx, options, run, name, axis, written, release, runDir, state, redact)
 			if err != nil {
 				return err
 			}
-			report.WriteString(short.report(axis.stage))
-			if done {
+			report.WriteString(stageReport(axis.stage, label, 1, turn.Usage, options.Clock.Now().Sub(start)))
+			if failure == nil {
 				written = append(written, filepath.ToSlash(findingsPath(worktree, axis.stage)))
-				continue
+				break
 			}
+			if slot != routeLocal {
+				if show {
+					// The model may have asked or refused instead of writing findings.
+					return errors.Join(failure, options.Terminal.Show(redact(turn.Text)+"\n"))
+				}
+				return failure
+			}
+			f := failedAttempt{Stage: axis.stage, Slot: routeLocal, Attempt: 1, Reason: redact(failure.Error()), Next: axis.slot}
+			state.Escalations = append(state.Escalations, f)
+			report.WriteString(escalationLine(f))
+			if err := saveState(filepath.Join(runDir, "state.json"), *state, redact); err != nil {
+				return err
+			}
+			// The Standards axis runs first, so nothing else is uncommitted.
+			if err := os.Remove(filepath.Join(worktree, findingsPath(worktree, axis.stage))); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if err := resetToCheckpoint(ctx, worktree, "HEAD"); err != nil {
+				return err
+			}
+			slot = axis.slot
 		}
-		start := options.Clock.Now()
-		run := request
-		run.Stage, run.Slot, run.Cloud = axis.stage, axis.slot, config.slot(axis.slot)
-		run.ConfigDirectory = filepath.Join(claude, axis.stage)
-		run.AllowedCommands = nil
-		run.Prompt = fmt.Sprintf("Use /mattpocock-skills:code-review on the %s axis only, against the fixed point %s (the plan Checkpoint), "+
-			"so the diff is `git diff %s...HEAD`.\n%s\nWrite the findings to %s.",
-			axis.axis, planned, planned, axis.brief, findingsPath(worktree, axis.stage))
-		runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
-		turn, err := options.Runner.Start(runCtx, run)
-		expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
-		cancel()
-		if recordErr := recordTurn(runDir, axis.stage+"-001", turn, state, redact); recordErr != nil {
-			return recordErr
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		switch {
-		case expired:
-			return fmt.Errorf("%s: deadline of %s exceeded", axis.stage, attemptDeadline)
-		case err != nil:
-			return fmt.Errorf("%s: %w", axis.stage, err)
-		case !turn.Done:
-			// Partial findings from a turn cut off at its limit must not pass.
-			return errors.Join(fmt.Errorf("%s: incomplete turn", axis.stage), options.Terminal.Show(redact(turn.Text)+"\n"))
-		}
-		if err := readFindings(worktree, axis); err != nil {
-			// The model may have asked or refused instead of writing findings.
-			return errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
-		}
-		written = append(written, filepath.ToSlash(findingsPath(worktree, axis.stage)))
-		if err := refuseUnreviewedChanges(ctx, worktree, axis.stage, func(file string) bool {
-			return slices.Contains(written, file)
-		}); err != nil {
-			return fmt.Errorf("%w (review runs may write only their findings)", err)
-		}
-		report.WriteString(stageReport(axis.stage, axis.slot, 1, turn.Usage, options.Clock.Now().Sub(start)))
 	}
 	// Projects often ignore .scratch; the findings must still be part of the
 	// Checkpoint, without force-adding other ignored files.

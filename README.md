@@ -8,8 +8,9 @@ Perch is a CLI that runs end-to-end software development Workflows on your Proje
 > and the Tier of the Local endpoint, external or a managed colibri) and `perch feature`
 > runs the whole Workflow: **grill, spec, plan, implement, review, fix and deliver**, ending
 > in a draft PR, within a spending cap, with Ticket ratings, the Standards review and the PR
-> text as Local short calls; `perch resume` continues an interrupted Run. Project setup,
-> installing colibri and Local implement are not implemented yet.
+> text as Local short calls, and on the full Tier the Ticket split, easy Tickets and the
+> Standards review as Local agent runs; `perch resume` continues an interrupted Run. Project
+> setup and installing colibri are not implemented yet.
 
 ## Run the walking skeleton
 
@@ -44,7 +45,7 @@ region = "eu-west-1"
 
 Set `slots.frontier.model` to the exact model ID or inference-profile ARN available
 to that profile. grill and spec run on `frontier`; plan splits the Spec on `workhorse`
-and rates each Ticket on `fast` (or on the Local model; see below), with the Spec in view so its
+(Local on the full Tier) and rates each Ticket on `fast` (or on the Local model; see below), with the Spec in view so its
 risks count. With an API key, `workhorse` defaults to `claude-sonnet-5-5` and `fast` to
 `claude-haiku-5-5`; Bedrock must set `[slots.workhorse]` and `[slots.fast]` models too, because
 Bedrock IDs depend on the region's inference profiles. Ambient AWS credentials, endpoint overrides, and parent Claude settings
@@ -138,8 +139,7 @@ fits the time budget × measured prefill speed (estimated at 3 characters per to
 - **The Standards review axis**, on the light Tier: one prompt with the Project's
   `AGENTS.md`, `CLAUDE.md`, `CODING_STANDARDS.md` and `CONTRIBUTING.md`, the smell
   baseline and the whole diff since the plan Checkpoint. Perch writes the reply under
-  the `## Standards` heading. On the full Tier the Spec's Local Skill run needs a Local
-  agentic runner, so the code-review Skill stays on `fast` for now.
+  the `## Standards` heading.
 - **The PR text**, on the light and full Tiers: one prompt with the diff stat, the
   Ticket titles, the Spec's Problem Statement and Solution, and the `pr` Skill's template.
   Perch writes the reply to `pr.md`.
@@ -149,6 +149,28 @@ Skill run for review and deliver, and the report shows the Escalation. An endpoi
 fails the identity check, or stops answering mid-Run, is unavailable: nothing more is sent
 to it and the Run uses `fast`. Local calls bypass the spending cap. The report shows Local
 calls and tokens, and the Cloud spend they avoided at `workhorse` prices.
+
+On the **full** Tier the Local model also takes three agent runs, each a headless Claude
+Code process like a Cloud run but pointed at the Local endpoint:
+
+- **plan's Ticket split** (`to-tickets`); a Local run that fails its check is retried once
+  on `workhorse` from a clean worktree.
+- **easy Tickets**, which start on Local and climb Local → `workhorse` → `frontier`, two
+  Attempts per level; a Refusal on Local escalates at once. The allowlist's
+  Qwen3-Coder-30B-A3B is meant for them; when the endpoint serves Qwen3.6-35B-A3B
+  instead, easy Tickets run on that and Perch says so.
+- **the Standards review axis** with the `code-review` Skill; a failure is retried once with
+  the Skill on `fast`.
+
+The child environment is built from scratch as for Cloud runs (`PATH`, `HOME`, `LANG`,
+`TERM`), plus `ANTHROPIC_BASE_URL` (the endpoint's URL), `ANTHROPIC_API_KEY` (the managed
+token, or the external endpoint's `api_key_env` value), every model alias and
+`CLAUDE_CODE_SUBAGENT_MODEL` set to the served model id, and
+`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`, `CLAUDE_CODE_DISABLE_STRUCTURED_OUTPUTS=1` and
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. No Cloud credential is passed. Local agent runs
+bypass the spending cap and count as Local usage. Perch checks the endpoint's identity
+before each one; if it stops answering, that and later runs take the cloud-only column,
+which is routing, not Escalation.
 
 Rerunning `perch init` skips finished work and resumes after an interruption;
 credentials are checked on every run because they expire. `perch init` does not yet
@@ -210,7 +232,7 @@ plan Checkpoint.
 
 The implement Stage then works through the Tickets one at a time, in dependency order,
 with `tdd` and the approved test seams. A Ticket rated `easy` or `medium` starts on
-`workhorse`, `hard` on `frontier`. After each Attempt Perch runs the Project's test
+`workhorse` (`easy` starts on Local on the full Tier), `hard` on `frontier`. After each Attempt Perch runs the Project's test
 command itself; green commits `Perch-Checkpoint: implement/NN`. A red run, a runner
 failure, an exceeded deadline (30 minutes) or a final reply line
 `PERCH-REFUSAL: <reason>` fails the Attempt, and the next Attempt starts again from the
@@ -228,7 +250,7 @@ An Attempt that changes nothing while the tests pass pauses the Run and asks whe
 `mark done` (an empty Checkpoint), `another attempt` or `escalate`.
 
 The review Stage then runs `code-review` twice against the diff since the plan
-Checkpoint, once per axis: Standards on `fast` (or a Local short call; see above) and
+Checkpoint, once per axis: Standards on `fast` (or on Local; see above) and
 Spec on `frontier`. Each run may
 only read the worktree, run `git diff`, `git log` and `git show`, and write its findings
 to `.scratch/<slug>/review-standards.md` or `review-spec.md`. Both files must be

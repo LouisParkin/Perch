@@ -217,7 +217,11 @@ func (r *ClaudeRunner) Continue(ctx context.Context, request StageRequest, sessi
 }
 
 func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, prompt string) (turn Turn, err error) {
-	redact := redactor(request.Cloud.APIKeyEnv)
+	var secrets []string
+	if request.Local != nil && request.Local.Token != "" {
+		secrets = append(secrets, request.Local.Token)
+	}
+	redact := redactorWith(secrets, request.Cloud.APIKeyEnv)
 	var transcript bytes.Buffer
 	defer func() {
 		turn.Transcript = []byte(redact(transcript.String()))
@@ -230,7 +234,7 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 	if !ok {
 		return turn, fmt.Errorf("unsupported Stage %q", request.Stage)
 	}
-	env, err := cloudEnvironment(request)
+	env, model, err := childEnvironment(request)
 	if err != nil {
 		return turn, err
 	}
@@ -251,7 +255,7 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 		"-p", "--plugin-dir", request.SkillsDirectory,
 		"--setting-sources", "user", "--permission-mode", "dontAsk",
 		"--output-format", "stream-json", "--verbose",
-		"--model", request.Cloud.Model,
+		"--model", model,
 		"--tools", stage.tools,
 		"--allowedTools", stage.allowedTools(request),
 		"--disallowedTools", stage.denied,
@@ -262,7 +266,7 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 	if session != "" {
 		args = append(args, "--resume", session)
 	}
-	if request.MaxBudgetUSD > 0 {
+	if request.MaxBudgetUSD > 0 && request.Local == nil {
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(request.MaxBudgetUSD, 'f', 4, 64))
 	}
 	args = append(args, "--", prompt)
@@ -430,6 +434,36 @@ func scratchEnvironment() []string {
 	return env
 }
 
+var modelAliases = []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+	"ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"}
+
+// childEnvironment is the child's whole environment for the request's
+// backend, and the model it runs.
+func childEnvironment(request StageRequest) ([]string, string, error) {
+	if request.Slot != routeLocal {
+		env, err := cloudEnvironment(request)
+		return env, request.Cloud.Model, err
+	}
+	lease := request.Local
+	if lease == nil || lease.URL == "" || lease.Model == "" {
+		return nil, "", fmt.Errorf("a Local run needs a Local endpoint lease")
+	}
+	// Claude Code refuses to start without an API key; an external endpoint
+	// without one accepts any.
+	token := lease.Token
+	if token == "" {
+		token = "perch-local"
+	}
+	// ADR-0003's Local backend: no betas or structured outputs a Local endpoint lacks.
+	env := append(scratchEnvironment(), "CLAUDE_CONFIG_DIR="+request.ConfigDirectory,
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1",
+		"CLAUDE_CODE_DISABLE_STRUCTURED_OUTPUTS=1", "ANTHROPIC_BASE_URL="+lease.URL, "ANTHROPIC_API_KEY="+token)
+	for _, name := range modelAliases {
+		env = append(env, name+"="+lease.Model)
+	}
+	return env, lease.Model, nil
+}
+
 func cloudEnvironment(request StageRequest) ([]string, error) {
 	env := scratchEnvironment()
 	env = append(env, "CLAUDE_CONFIG_DIR="+request.ConfigDirectory,
@@ -456,8 +490,7 @@ func cloudEnvironment(request StageRequest) ([]string, error) {
 	default:
 		return nil, fmt.Errorf("unsupported Cloud authentication method %q", request.Cloud.Auth)
 	}
-	for _, name := range []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
-		"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"} {
+	for _, name := range modelAliases {
 		env = append(env, name+"="+request.Cloud.Model)
 	}
 	return env, nil
