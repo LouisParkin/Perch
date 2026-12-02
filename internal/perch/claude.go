@@ -114,8 +114,8 @@ The fixed point in the prompt is the plan Checkpoint: it resolves and the diff
 is what implement added. Inspect it with git diff, git log and git show only.
 Do not ask questions; Perch runs this Stage unattended.
 Write the findings to the findings file named in the prompt, and change no
-other file. Do not edit code, commit, push, or access
-the network: Perch commits the findings and a later Stage acts on them.`
+other file. Do not edit code, commit, push, or access the network: Perch
+commits the findings and a later Stage acts on them.`
 
 const reviewStandardsSteering = `Run only mattpocock-skills:code-review, and only its Standards axis:
 the Project's documented coding standards plus the Skill's smell baseline.

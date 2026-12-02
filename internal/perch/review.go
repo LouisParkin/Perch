@@ -69,12 +69,24 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 		run.Prompt = fmt.Sprintf("Use /mattpocock-skills:code-review on the %s axis only, against the fixed point %s (the plan Checkpoint), "+
 			"so the diff is `git diff %s...HEAD`.\n%s\nWrite the findings to %s.",
 			axis.axis, planned, planned, axis.brief, findingsPath(worktree, axis.stage))
-		turn, err := options.Runner.Start(ctx, run)
+		runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
+		turn, err := options.Runner.Start(runCtx, run)
+		expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+		cancel()
 		if recordErr := recordTurn(runDir, axis.stage+"-001", turn, state, redact); recordErr != nil {
 			return recordErr
 		}
-		if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		switch {
+		case expired:
+			return fmt.Errorf("%s: deadline of %s exceeded", axis.stage, attemptDeadline)
+		case err != nil:
 			return fmt.Errorf("%s: %w", axis.stage, err)
+		case !turn.Done:
+			// Partial findings from a turn cut off at its limit must not pass.
+			return errors.Join(fmt.Errorf("%s: incomplete turn", axis.stage), options.Terminal.Show(redact(turn.Text)+"\n"))
 		}
 		if err := readFindings(worktree, axis); err != nil {
 			// The model may have asked or refused instead of writing findings.

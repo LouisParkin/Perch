@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
@@ -49,8 +50,13 @@ func replayReviewFixture(t *testing.T, request perch.StageRequest) perch.Turn {
 	return turn
 }
 
-func (r *planRunner) review(request perch.StageRequest) (perch.Turn, error) {
+func (r *planRunner) review(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
 	r.reviews = append(r.reviews, request)
+	var budget time.Duration
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = time.Until(deadline)
+	}
+	r.reviewBudgets = append(r.reviewBudgets, budget)
 	r.reviewHeads = append(r.reviewHeads, git(r.t, request.Directory, "rev-parse", "HEAD"))
 	scripted, ok := r.reviewRuns[request.Stage]
 	if !ok {
@@ -62,7 +68,7 @@ func (r *planRunner) review(request perch.StageRequest) (perch.Turn, error) {
 	if r.beforeReview != nil {
 		r.beforeReview(request)
 	}
-	return perch.Turn{Text: scripted.reply, SessionID: request.Stage + "-session", Done: scripted.err == nil,
+	return perch.Turn{Text: scripted.reply, SessionID: request.Stage + "-session", Done: scripted.err == nil && !scripted.incomplete,
 		Usage: perch.Usage{Input: 30, Output: 10}, Transcript: []byte(`{"type":"result"}`)}, scripted.err
 }
 
@@ -74,7 +80,7 @@ func (r *planRunner) fix(request perch.StageRequest) (perch.Turn, error) {
 	for name, content := range r.fixRun.files {
 		write(r.t, filepath.Join(request.Directory, name), content)
 	}
-	return perch.Turn{Text: r.fixRun.reply, SessionID: "fix-session", Done: r.fixRun.err == nil,
+	return perch.Turn{Text: r.fixRun.reply, SessionID: "fix-session", Done: r.fixRun.err == nil && !r.fixRun.incomplete,
 		Usage: perch.Usage{Input: 70, Output: 30}, Transcript: []byte(`{"type":"result"}`)}, r.fixRun.err
 }
 
@@ -133,6 +139,11 @@ func TestFeatureReviewsEachAxisOnItsOwnSlotAndCommitsTheFindings(t *testing.T) {
 			t.Errorf("%s did not run from the implement Checkpoint", reviews[i].Stage)
 		}
 	}
+	for i, budget := range run.runner.reviewBudgets {
+		if budget <= 0 || budget > 30*time.Minute {
+			t.Errorf("%s ran without a deadline of at most 30 minutes (%s left)", reviews[i].Stage, budget)
+		}
+	}
 	if strings.Contains(reviews[0].Prompt, "Spec axis") || strings.Contains(reviews[1].Prompt, "Standards axis") {
 		t.Fatal("a review run was steered to both axes")
 	}
@@ -187,6 +198,8 @@ func TestFeatureReviewFailsWithoutAReviewCheckpoint(t *testing.T) {
 				t.Fatalf("%v: %s", err, out)
 			}
 		}, want: "symlink"},
+		{name: "incomplete turn", run: attempt{files: map[string]string{findings: "## Standards\n\n1. `limiter.go`: possible\n"},
+			reply: "Stopped at the turn limit.", incomplete: true}, want: "incomplete turn"},
 		{name: "edits code", run: attempt{files: map[string]string{findings: "## Standards\n1. Renamed it.\n", "limiter.go": "rewritten by review\n"}, reply: "Done."},
 			want: "limiter.go"},
 	} {

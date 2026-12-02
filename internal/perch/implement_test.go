@@ -15,9 +15,10 @@ import (
 // attempt is one scripted implement Attempt: what it writes into the
 // worktree and the model's final reply.
 type attempt struct {
-	files map[string]string
-	reply string
-	err   error
+	files      map[string]string
+	reply      string
+	err        error
+	incomplete bool
 }
 
 func green(file string) attempt {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
@@ -94,12 +95,14 @@ type planRunner struct {
 
 	// reviewRuns and fixRun script those Stages; without them the review
 	// fixtures answer.
-	reviewRuns   map[string]attempt
-	fixRun       *attempt
-	reviews      []perch.StageRequest
-	reviewHeads  []string
-	beforeReview func(perch.StageRequest)
-	fixes        []perch.StageRequest
+	reviewRuns  map[string]attempt
+	fixRun      *attempt
+	reviews     []perch.StageRequest
+	reviewHeads []string
+	// reviewBudgets is the time each review run had before its deadline, or 0.
+	reviewBudgets []time.Duration
+	beforeReview  func(perch.StageRequest)
+	fixes         []perch.StageRequest
 }
 
 func newPlanRunner(t *testing.T, tickets map[string]string, ratings ...string) *planRunner {
@@ -126,7 +129,7 @@ func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (per
 	case "implement":
 		return r.implement(request)
 	case "review-standards", "review-spec":
-		return r.review(request)
+		return r.review(ctx, request)
 	case "fix":
 		return r.fix(request)
 	case "rate":
