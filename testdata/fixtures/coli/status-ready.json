@@ -1,0 +1,47 @@
+{
+  "configured": true,
+  "config_path": "/home/developer/.local/share/colibri/setup.json",
+  "setup": {
+    "status": "ready",
+    "model": {
+      "id": "qwen36-35b",
+      "name": "Qwen3.6-35B-A3B",
+      "repo": "Kreuzzelg/qwen36-35b-a3b-colibri-i4-gs64",
+      "revision": "main"
+    },
+    "model_dir": "/home/developer/colibri-models/qwen36-35b-a3b-colibri-i4-gs64",
+    "backend": "vulkan",
+    "engine": "/home/developer/.local/share/colibri/engine/qwen36",
+    "env": {
+      "COLI_VULKAN": "1",
+      "COLI_VK_SHADERS": "/home/developer/.local/share/colibri/engine/shaders"
+    },
+    "ready": true
+  },
+  "server": {
+    "state": "ready",
+    "pid": 48213,
+    "urls": {
+      "browser": "http://127.0.0.1:8791/",
+      "openai_base_url": "http://127.0.0.1:8001/v1",
+      "anthropic_base_url": "http://127.0.0.1:8001"
+    },
+    "model": "Qwen3.6-35B-A3B",
+    "model_dir": "/home/developer/colibri-models/qwen36-35b-a3b-colibri-i4-gs64",
+    "backend": "vulkan",
+    "model_id": null,
+    "tokens_per_second": null,
+    "last_turn": null
+  },
+  "install": {
+    "phase": "started",
+    "pid": 48190,
+    "updated": 1796229168.41,
+    "urls": {
+      "browser": "http://127.0.0.1:8791/",
+      "openai_base_url": "http://127.0.0.1:8001/v1",
+      "anthropic_base_url": "http://127.0.0.1:8001"
+    },
+    "running": false
+  }
+}

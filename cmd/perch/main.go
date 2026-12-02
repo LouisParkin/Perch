@@ -16,6 +16,7 @@ func main() {
 	err := perch.Execute(ctx, os.Args[1:], perch.Options{
 		Runner: &perch.ClaudeRunner{}, Machine: &perch.OfficialInstaller{},
 		Terminal: perch.NewConsole(os.Stdin, os.Stdout, os.Getenv("EDITOR")),
+		Colibri:  &perch.ColiCLI{},
 		Clock:    perch.WallClock{},
 	})
 	if err != nil {

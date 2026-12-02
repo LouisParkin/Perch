@@ -21,6 +21,27 @@ type Machine interface {
 	InstallClaudeCode(ctx context.Context, version string) error
 }
 
+// Colibri is the `coli` CLI: colibri's configured server, started in the
+// background, its status, and stopping it.
+type Colibri interface {
+	// Start starts the server with token as its API key, or reports the one
+	// already running.
+	Start(ctx context.Context, token string) (ColibriServer, error)
+	Status(ctx context.Context) (ColibriServer, error)
+	// Stop stops server, unless its pid is no longer that colibri server.
+	Stop(ctx context.Context, server ColibriServer) error
+}
+
+// ColibriServer is a colibri server as `coli` reports it.
+type ColibriServer struct {
+	// State is ready, loading or stopped.
+	State string
+	PID   int
+	// URL is the Anthropic base URL; colibri moves to the next free port
+	// when its configured one is taken.
+	URL string
+}
+
 type Clock interface {
 	Now() time.Time
 }
@@ -78,6 +99,7 @@ type Options struct {
 	Runner     StageRunner
 	Machine    Machine
 	Terminal   Terminal
+	Colibri    Colibri
 	Clock      Clock
 	// SkillsArchive overrides the pinned Skills download; nil means the pin.
 	SkillsArchive *SkillsArchive

@@ -705,6 +705,7 @@ type machineFixture struct {
 	downloadTimeout time.Duration
 	sts             *stsServer
 	clock           perch.Clock
+	colibri         perch.Colibri
 }
 
 // newMachine isolates HOME and PATH so the developer's own Claude Code,
@@ -756,7 +757,7 @@ func (m *machineFixture) init(flags ...string) error {
 		clock = m.clock
 	}
 	return perch.Execute(context.Background(), append([]string{"init"}, flags...), perch.Options{
-		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: clock,
+		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: clock, Colibri: m.colibri,
 		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url, DownloadTimeout: m.downloadTimeout,
 	})
 }
