@@ -19,7 +19,12 @@ var sensitiveField = regexp.MustCompile(`(?i)^` + credentialNames + `$`)
 type redaction struct{ secrets []string }
 
 func redactor(credentialEnvs ...string) func(string) string {
-	var secrets []string
+	return redactorWith(nil, credentialEnvs...)
+}
+
+// redactorWith also scrubs secrets that are not in the environment.
+func redactorWith(secrets []string, credentialEnvs ...string) func(string) string {
+	secrets = slices.Clone(secrets)
 	for _, entry := range os.Environ() {
 		key, value, _ := strings.Cut(entry, "=")
 		upper := strings.ToUpper(key)

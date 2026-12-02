@@ -5,11 +5,11 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials,
-> and the Tier of an external Local endpoint) and `perch feature` runs the whole Workflow:
-> **grill, spec, plan, implement, review, fix and deliver**, ending in a draft PR, within a
-> spending cap, with Ticket ratings, the Standards review and the PR text as Local short calls;
-> `perch resume` continues an interrupted Run. Project setup, managed colibri and Local
-> implement are not implemented yet.
+> and the Tier of the Local endpoint, external or a managed colibri) and `perch feature`
+> runs the whole Workflow: **grill, spec, plan, implement, review, fix and deliver**, ending
+> in a draft PR, within a spending cap, with Ticket ratings, the Standards review and the PR
+> text as Local short calls; `perch resume` continues an interrupted Run. Project setup,
+> installing colibri and Local implement are not implemented yet.
 
 ## Run the walking skeleton
 
@@ -78,15 +78,33 @@ Then set up the machine:
 - **Local endpoint**: measures the configured Local endpoint's **Tier** (below), or
   reports `not configured; Tier cloud-only.`
 
-### External Local endpoint and Tier
+### Local endpoint and Tier
 
-To let a Local model take short calls, point Perch at a `coli serve` you run yourself
-(on this machine or your LAN). Perch never starts or stops it; managed colibri is not
-available yet.
+Without a `[local]` table Perch uses the cloud-only Tier. With `[local]` and no
+`mode` (or `mode = "managed"`), the Local endpoint is **managed**: Perch runs the
+colibri you set up with `coli setup` (installing it from `perch init` is not
+implemented yet), with no URL in the config:
+
+- It starts colibri (`coli start --json --no-ui`) only when it needs the Local
+  endpoint: at init, at the first Run with nothing measured yet, and otherwise at a
+  Run's first Local call. It waits for the model to load and reads the URL from
+  colibri's status, because colibri moves to the next free port when 8000 is taken.
+- colibri's API key is a random per-machine token kept in machine state (mode
+  `0600`) and passed to colibri in its environment. Perch sends it on every request
+  and redacts it from its output, transcripts and Run state.
+- The URL and pid are recorded in machine state. Perch stops colibri (`coli stop`)
+  after 10 idle minutes and whenever it exits, including on errors and Ctrl+C. After
+  a crash, the next `perch` invocation stops the recorded colibri, once it has
+  checked that the pid still runs a colibri server on the recorded port.
+- Perch never adopts or stops a colibri it did not start: if one is already running,
+  the managed endpoint is unavailable for that invocation.
+
+Set `mode = "external"` to point Perch at a `coli serve` you run yourself (on this
+machine or your LAN). Perch never starts or stops it.
 
 ```toml
 [local]
-mode = "external"
+mode = "external"              # omit for the managed colibri, with no url or api_key_env
 url = "http://gpu-box:8000"
 api_key_env = "COLI_API_KEY"   # optional: the variable holding colibri's --api-key
 time_budget = "60s"            # expected prefill time a short call may use
@@ -109,8 +127,9 @@ exactly), then times an ~8k-token prompt and a 128-token reply to measure prefil
 decode speed and assign the Tier: **cloud-only** (unavailable, or decode below
 `light_min_decode`), **full** (all three `full_min_*` met), otherwise **light**. The
 measurement is saved in `~/.local/state/perch/local-endpoint.json` (or under
-`$XDG_STATE_HOME`), never in the config, and is repeated when the URL or served model
-changes, or on `perch init --remeasure`. Each Run snapshots the Tier into its
+`$XDG_STATE_HOME`), never in the config, and is repeated when the external URL or the
+served model changes (for the managed colibri, checked at `perch init`), or on
+`perch init --remeasure`. Each Run snapshots the Tier into its
 `state.json`. A Perch-built prompt goes to the Local model as a short call only when it
 fits the time budget × measured prefill speed (estimated at 3 characters per token plus
 25%), and is never split; otherwise it goes to `fast`. The short calls are:
@@ -313,7 +332,10 @@ repository as `origin`, and a recording fake Forge stands in for GitHub; the `gh
 contract test runs a fake `gh` on `PATH`. Entry-point checks cover repeated revisions,
 invalid artifacts, approval, privacy and interruption. Smaller synthetic fixtures cover edge cases.
 Real-runner contract tests launch a local process replaying the recorded Bedrock
-turns. Ordinary tests make no Cloud calls.
+turns. Managed-colibri tests use a fake Colibri port that starts a real HTTP test server
+on whatever port it gets; the `coli` adapter's contract test runs a fake `coli` printing
+`testdata/fixtures/coli/`, which is derived from colibri's source, not captured live.
+Ordinary tests make no Cloud calls and never start a real colibri.
 
 The grill-and-spec live acceptance check uses a disposable clone of
 `LouisParkin/perch-demo-api`, the real Stage runner and Console (including an editor

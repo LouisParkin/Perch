@@ -167,6 +167,18 @@ func (s *shortCalls) call(ctx context.Context, c shortCall) (string, error) {
 // Run to the cloud-only column, which is routing, not Escalation.
 func (s *shortCalls) local(ctx context.Context, c shortCall) (string, error, error) {
 	snapshot := s.state.Local
+	if managed := s.config.Local.managed; managed != nil {
+		release, err := managed.use(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", nil, ctx.Err()
+			}
+			snapshot.Unavailable = s.redact(err.Error())
+			return "", fmt.Errorf("%w: %v", errLocalUnavailable, err), s.options.Terminal.Show(fmt.Sprintf(
+				"Local endpoint became unavailable (%s); the rest of the Run uses the cloud-only Tier.\n", snapshot.Unavailable))
+		}
+		defer release()
+	}
 	deadline := s.config.Local.TimeBudget.Duration +
 		time.Duration(float64(c.maxTokens)/snapshot.Decode*float64(time.Second))
 	callCtx, cancel := context.WithTimeout(ctx, deadline)

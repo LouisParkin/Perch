@@ -148,7 +148,7 @@ func localStatus(ctx context.Context, config machineConfig, options Options, rem
 		return "", err
 	}
 	if unavailable != nil {
-		return fmt.Sprintf("%s is unavailable (%v); Tier cloud-only.", config.Local.URL, unavailable), nil
+		return fmt.Sprintf("%s is unavailable (%v); Tier cloud-only.", config.Local.name(), unavailable), nil
 	}
 	if !fresh {
 		return measured.String() + " Measured earlier; run perch init --remeasure to measure again.", nil

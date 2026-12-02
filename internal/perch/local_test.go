@@ -43,6 +43,8 @@ func (c *steppedClock) Advance(d time.Duration) {
 type colibri struct {
 	t       *testing.T
 	url     string
+	close   func()
+	pid     int
 	clock   *steppedClock
 	model   string
 	context int
@@ -52,6 +54,9 @@ type colibri struct {
 	apiKey  string
 	// redirect sends every request to another address.
 	redirect string
+	// loaded, when set, says whether the model has loaded; until then every
+	// request is answered 503.
+	loaded func() bool
 	// reply answers a prompt that is not a benchmark; nil fills max_tokens.
 	reply func(prompt string) (text string, extra time.Duration, status int)
 
@@ -71,7 +76,7 @@ func newColibri(t *testing.T, clock *steppedClock) *colibri {
 	c := &colibri{t: t, clock: clock, model: "qwen36-35b", context: 65536, prefill: 160, decode: 8}
 	server := httptest.NewServer(http.HandlerFunc(c.serve))
 	t.Cleanup(server.Close)
-	c.url = server.URL
+	c.url, c.close = server.URL, server.Close
 	return c
 }
 
@@ -79,6 +84,11 @@ func (c *colibri) serve(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	c.keys = append(c.keys, r.Header.Get("x-api-key"))
 	c.mu.Unlock()
+	if c.loaded != nil && !c.loaded() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, `{"status":"loading"}`)
+		return
+	}
 	if c.redirect != "" {
 		http.Redirect(w, r, c.redirect+r.URL.Path, http.StatusTemporaryRedirect)
 		return
@@ -662,8 +672,9 @@ func TestFeatureUsesTheCloudOnlyColumnWhenTheLocalEndpointIsUnavailable(t *testi
 
 func TestFeatureRejectsUnsupportedOrUnsafeLocalConfiguration(t *testing.T) {
 	for _, tt := range []struct{ name, local, want string }{
-		{"managed mode", "[local]\nmode = \"managed\"\n", `local.mode = "managed" is not available yet`},
-		{"no mode", "[local]\nurl = \"http://gpu-box:8000\"\n", `local.mode = "managed" is not available yet`},
+		{"a URL for the managed colibri", "[local]\nurl = \"http://gpu-box:8000\"\n", `local.url and local.api_key_env are for local.mode = "external"`},
+		{"a key for the managed colibri", "[local]\nmode = \"managed\"\napi_key_env = \"LAN_COLI\"\n", `local.url and local.api_key_env are for local.mode = "external"`},
+		{"unknown mode", "[local]\nmode = \"lan\"\n", "local.mode must be managed or external"},
 		{"credentials in the URL", "[local]\nmode = \"external\"\nurl = \"http://user:secret@gpu-box:8000\"\n", "local.url must be an http or https URL without credentials"},
 		{"not HTTP", "[local]\nmode = \"external\"\nurl = \"gpu-box:8000\"\n", "local.url must be an http or https URL"},
 		{"key value instead of a variable", "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\napi_key_env = \"coli-key-value\"\n", "local.api_key_env must be an environment variable name"},

@@ -1,0 +1,3 @@
+
+  stopping 48213: coli serve (pidfile, port 8001)
+  ✓ stopped — RAM released
