@@ -17,7 +17,9 @@ var bedrockModel = regexp.MustCompile(`^(?:(?:us|eu|apac|global|us-gov)\.)?anthr
 var bedrockProfile = regexp.MustCompile(`^arn:(?:aws|aws-us-gov|aws-cn):bedrock:[a-z0-9-]+:[0-9]{12}:(?:application-inference-profile|inference-profile)/[A-Za-z0-9._:-]+$`)
 
 type commands struct {
-	Test string `toml:"test"`
+	Test  string `toml:"test,omitempty"`
+	Build string `toml:"build,omitempty"`
+	Lint  string `toml:"lint,omitempty"`
 }
 
 type machineConfig struct {

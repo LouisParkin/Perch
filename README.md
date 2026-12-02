@@ -5,8 +5,9 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials) and
-> `perch feature` runs **grill and spec**, ending with developer approval. Project setup,
-> Local models, later Stages, resume and spending caps are not implemented yet.
+> `perch feature` runs **grill and spec**, ending with developer approval. `perch init`
+> also sets up the Project. Local models, later Stages, resume and spending caps are not
+> implemented yet.
 
 ## Run the walking skeleton
 
@@ -69,16 +70,32 @@ Then set up the machine:
   (and that profile's own SSO or `credential_process` helpers) are used. No model is
   called, so this costs nothing.
   STS proves the profile authenticates, not that it may invoke the configured model.
+- **Project**: run from inside your Project's git repository (elsewhere this step is
+  skipped). Perch writes `docs/agents/issue-tracker.md` (local markdown under `.scratch/`),
+  `docs/agents/triage-labels.md` and `docs/agents/domain.md` from the pinned Skills'
+  setup templates, keeping any that already exist, and puts an `## Agent skills` block
+  in `CLAUDE.md`, else `AGENTS.md` (creating `AGENTS.md` if neither exists), replacing an
+  existing block in place. It detects test, build and lint commands (`go.mod`,
+  `package.json` scripts, `Makefile` targets) and asks you to confirm each: Enter accepts
+  the offered value, any other text replaces it, and `-` clears it. A test command is
+  required. They are saved to `.perch.toml`; once it has a test command, Perch keeps it
+  and stops asking. It adds `.perch/` to `.gitignore` unless Git already ignores it,
+  then lists the files it changed and asks before committing exactly those files, so
+  anything else you staged stays out. If you decline, it prints the `git add` and
+  `git commit` commands to run; `perch feature` needs these files committed.
 
 Rerunning `perch init` skips finished work and resumes after an interruption;
-credentials are checked on every run because they expire. `perch init` does not yet
-write the machine config or set up the Project.
+credentials are checked on every run because they expire. A Project that is already
+set up is reported as such, with no questions and no commit. `perch init` does not yet
+write the machine config.
 
-In your **Project**, commit `.perch/` to `.gitignore` and a `.perch.toml`:
+The committed Project config looks like this:
 
 ```toml
 [commands]
 test = "go test ./..."
+build = "go build ./..."
+lint = "go vet ./..."
 ```
 
 Test commands belong to the committed Project config, not machine config.
