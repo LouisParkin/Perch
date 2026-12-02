@@ -119,11 +119,14 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 	if err != nil {
 		return "", err
 	}
-	config, err := parseProjectConfig(saved)
+	config, err := parseProjectConfig(saved, false)
 	if err != nil {
 		return "", err
 	}
 	if config.Commands.missing() {
+		if _, err := parseProjectConfig(saved, true); err != nil {
+			return "", err
+		}
 		confirmed, err := confirmCommands(ctx, options.Terminal, config.Commands, detectCommands(top))
 		if err != nil {
 			return "", err
@@ -285,7 +288,7 @@ func managedFiles(instructions string) []managedFile {
 			return false
 		}},
 		{".perch.toml", func(content string) bool {
-			config, err := parseProjectConfig(content)
+			config, err := parseProjectConfig(content, false)
 			return err == nil && !config.Commands.missing()
 		}},
 		// Every agent doc exists once perch init has written them.
@@ -299,11 +302,15 @@ func managedFiles(instructions string) []managedFile {
 	return files
 }
 
-// parseProjectConfig is stricter than preflight because perch init may
-// rewrite the file, which would silently drop settings it does not know.
-func parseProjectConfig(data string) (projectSetup, error) {
+// parseProjectConfig is strict before perch init rewrites the file, which
+// would silently drop settings it does not know.
+func parseProjectConfig(data string, strict bool) (projectSetup, error) {
 	var config projectSetup
-	if err := toml.NewDecoder(strings.NewReader(data)).DisallowUnknownFields().Decode(&config); err != nil {
+	decoder := toml.NewDecoder(strings.NewReader(data))
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
+	if err := decoder.Decode(&config); err != nil {
 		return config, fmt.Errorf("parse .perch.toml: %w", err)
 	}
 	return config, nil

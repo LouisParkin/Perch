@@ -542,6 +542,20 @@ func TestInitRejectsUnknownProjectSettings(t *testing.T) {
 	}
 }
 
+func TestInitAcceptsUnknownProjectSettingsItDoesNotRewrite(t *testing.T) {
+	config := "[commands]\ntest = \"true\"\nbuild = \"\"\nlint = \"\"\nformat = \"gofmt\"\n"
+	m := newSetupProject(t, map[string]string{".perch.toml": config})
+	m.terminal.answers = []string{"yes"}
+
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	if got := read(t, filepath.Join(m.directory, ".perch.toml")); got != config {
+		t.Fatalf("rewrote .perch.toml:\n%s", got)
+	}
+}
+
 func TestInitAddsTheIgnoreRuleOnlyWhenGitDoesNotAlreadyIgnoreRunState(t *testing.T) {
 	for _, tt := range []struct{ name, before, after string }{
 		{"no trailing newline", "node_modules", "node_modules\n.perch/\n"},
