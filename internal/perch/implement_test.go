@@ -276,7 +276,7 @@ func TestFeatureImplementPausesOnAnUnchangedAttemptAndMarksItDone(t *testing.T) 
 		t.Fatal(run.err)
 	}
 	output := run.terminal.output.String()
-	for _, want := range []string{"Ticket 01", "changed nothing", "mark done", "retry", "escalate"} {
+	for _, want := range []string{"Ticket 01", "changed nothing", "mark done", "another attempt", "escalate"} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("the pause doesn't offer %q:\n%s", want, output)
 		}
@@ -297,10 +297,10 @@ func TestFeatureImplementPausesOnAnUnchangedAttemptAndMarksItDone(t *testing.T) 
 	}
 }
 
-func TestFeatureImplementRetriesAnUnchangedAttemptWithoutCountingIt(t *testing.T) {
+func TestFeatureImplementRunsAnotherAttemptAfterAnUnchangedOneWithoutCountingIt(t *testing.T) {
 	tickets, ratings := oneTicket("easy: small")
 	run := runFeatureWithPauseAnswers(t, "test ! -e FAIL", tickets, ratings,
-		[]string{"retry", "retry"}, noOp(), noOp(), red(), green("limiter.go"))
+		[]string{"another attempt", "another attempt"}, noOp(), noOp(), red(), green("limiter.go"))
 
 	if run.err != nil {
 		t.Fatal(run.err)
@@ -308,8 +308,8 @@ func TestFeatureImplementRetriesAnUnchangedAttemptWithoutCountingIt(t *testing.T
 	if got := slots(run.runner.implements); got != "workhorse,workhorse,workhorse,workhorse" {
 		t.Fatalf("want two retries then a red and a green Attempt on workhorse, got %s", got)
 	}
-	if !strings.Contains(run.terminal.output.String(), "Ticket 01, workhorse Attempt 1: unchanged worktree with green tests; developer chose retry\n") {
-		t.Fatalf("Escalation history lacks the retry:\n%s", run.terminal.output.String())
+	if !strings.Contains(run.terminal.output.String(), "Ticket 01, workhorse Attempt 1: unchanged worktree with green tests; developer chose another attempt\n") {
+		t.Fatalf("Escalation history lacks the other attempt:\n%s", run.terminal.output.String())
 	}
 }
 

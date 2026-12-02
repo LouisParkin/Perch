@@ -251,7 +251,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 						return err
 					}
 					switch choice {
-					case "retry":
+					case "another attempt":
 						atSlot--
 						continue
 					case "escalate":
@@ -310,7 +310,7 @@ func unchangedSince(ctx context.Context, worktree, base string) (bool, error) {
 // askUnchanged pauses the Run until the developer decides what an Attempt
 // that changed nothing means. escalate is offered only below frontier.
 func askUnchanged(ctx context.Context, options Options, stateFile string, state *runState, redact func(string) string, pause unchangedPause) (string, error) {
-	choices := []string{"mark done", "retry"}
+	choices := []string{"mark done", "another attempt"}
 	if nextSlot(pause.Slot) != "" {
 		choices = append(choices, "escalate")
 	}

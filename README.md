@@ -139,7 +139,7 @@ failure, an exceeded deadline (30 minutes) or a final reply line
 Ticket's base Checkpoint. Each level gets two Attempts; a Refusal below `frontier`
 escalates at once. When `frontier` fails twice the Run stops, with the worktree back
 at the Ticket's base Checkpoint. An Attempt that changes nothing while the tests pass
-pauses the Run and asks whether to `mark done` (an empty Checkpoint), `retry` or
+pauses the Run and asks whether to `mark done` (an empty Checkpoint), `another attempt` or
 `escalate`. The model may run only the Project's own test, build
 and lint commands; Perch commits, and pushes, `gh` and network tools are denied. The
 report lists each Ticket's outcome and the Escalation history.
