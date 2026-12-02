@@ -400,3 +400,22 @@ func TestClaudeRunnerLetsImplementRunOnlyTheProjectsCommands(t *testing.T) {
 		t.Fatalf("implement must not deny all of Bash: %s", denied)
 	}
 }
+
+func TestClaudeRunnerPassesTheRemainingCapAndReportsABudgetStop(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	runner, req := newClaudeProcess(t)
+	req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-opus-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+	req.MaxBudgetUSD = 0.1234
+	response := filepath.Join(req.Directory, "response.jsonl")
+	write(t, response, strings.Replace(strings.Replace(read(t, response),
+		`"is_error":false`, `"is_error":true`, 1), `"subtype":"success"`, `"subtype":"error_max_budget_usd"`, 1))
+
+	_, err := runner.Start(context.Background(), req)
+
+	if got := argument(processRecord(t, req.Directory).Args, "--max-budget-usd"); got != "0.1234" {
+		t.Fatalf("want --max-budget-usd 0.1234, got %q", got)
+	}
+	if err == nil || !strings.Contains(err.Error(), "--max-budget-usd") || !strings.Contains(err.Error(), "spending cap reached") {
+		t.Fatalf("want a budget stop, got %v", err)
+	}
+}

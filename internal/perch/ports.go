@@ -40,6 +40,9 @@ type StageRequest struct {
 	// AllowedCommands are the Project's test, build and lint commands the
 	// Stage may run.
 	AllowedCommands []string
+	// MaxBudgetUSD is the spending cap left for this Cloud run; zero means no
+	// backstop.
+	MaxBudgetUSD float64
 }
 
 type CloudSlotConfig struct {

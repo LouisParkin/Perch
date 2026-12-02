@@ -29,7 +29,13 @@ type machineConfig struct {
 	} `toml:"cloud"`
 	Slots map[string]struct {
 		Model string `toml:"model"`
+		// Prices are USD per million tokens.
+		InputPrice  float64 `toml:"input_price"`
+		OutputPrice float64 `toml:"output_price"`
 	} `toml:"slots"`
+	Budget struct {
+		Cap *float64 `toml:"cap"`
+	} `toml:"budget"`
 	Skills struct {
 		Directory string `toml:"directory"`
 	} `toml:"skills"`

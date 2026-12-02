@@ -18,6 +18,7 @@ type attempt struct {
 	files map[string]string
 	reply string
 	err   error
+	usage *perch.Usage
 }
 
 func green(file string) attempt {
@@ -117,8 +118,12 @@ func (r *planRunner) implement(request perch.StageRequest) (perch.Turn, error) {
 	if r.beforeAttempt != nil {
 		r.beforeAttempt(request, len(r.implements))
 	}
+	usage := perch.Usage{Input: 100, Output: 50}
+	if a.usage != nil {
+		usage = *a.usage
+	}
 	return perch.Turn{Text: a.reply, SessionID: fmt.Sprintf("implement-%d", len(r.implements)), Done: a.err == nil,
-		Usage: perch.Usage{Input: 100, Output: 50}, Transcript: []byte(`{"type":"result"}`)}, a.err
+		Usage: usage, Transcript: []byte(`{"type":"result"}`)}, a.err
 }
 
 func oneTicket(rating string) (map[string]string, []string) {

@@ -96,6 +96,12 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			err = errors.Join(err, fmt.Errorf("remove private Claude session files: %w", cleanup))
 		}
 	}()
+	cap, err := spendingCap(config, run.worktree)
+	if err != nil {
+		return err
+	}
+	options.Runner = &budgetRunner{inner: options.Runner, config: config, cap: cap, state: &state,
+		options: options, stateFile: stateFile, redact: redact}
 	done, err := completedCheckpoints(ctx, run.worktree)
 	if err != nil {
 		return err
@@ -138,7 +144,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := implementStage(ctx, config, request, options, runDir, &state, redact); err != nil {
 		return err
 	}
-	return options.Terminal.Show("Later Stages are not implemented yet.\n")
+	return options.Terminal.Show(runReport(state) + "Later Stages are not implemented yet.\n")
 }
 
 func args0(args []string) string {

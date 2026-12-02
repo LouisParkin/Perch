@@ -1,0 +1,201 @@
+package perch
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+const defaultCap = 10.0
+
+// Anthropic prices cache writes (5-minute) at 1.25× and cache reads at 0.1×
+// the input price.
+const (
+	cacheWriteFactor = 1.25
+	cacheReadFactor  = 0.1
+)
+
+var errSpendingCap = errors.New("spending cap reached")
+
+type budgetPause struct {
+	Spent float64 `json:"spent"`
+	Cap   float64 `json:"cap"`
+}
+
+type ledgerEntry struct {
+	Stage   string        `json:"stage"`
+	Slot    string        `json:"slot"`
+	Calls   int           `json:"calls"`
+	Usage   Usage         `json:"usage"`
+	Cost    float64       `json:"cost"`
+	Elapsed time.Duration `json:"elapsed"`
+}
+
+// spendingCap is the Project's committed cap when it sets one, else the
+// machine's, else the default.
+func spendingCap(config machineConfig, worktree string) (float64, error) {
+	cap := defaultCap
+	if config.Budget.Cap != nil {
+		cap = *config.Budget.Cap
+	}
+	var project struct {
+		Budget struct {
+			Cap *float64 `toml:"cap"`
+		} `toml:"budget"`
+	}
+	data, err := os.ReadFile(filepath.Join(worktree, ".perch.toml"))
+	if err == nil {
+		if err := toml.NewDecoder(bytes.NewReader(data)).Decode(&project); err != nil {
+			return 0, fmt.Errorf("parse the committed .perch.toml: %w", err)
+		}
+		if project.Budget.Cap != nil {
+			cap = *project.Budget.Cap
+		}
+	} else if !os.IsNotExist(err) {
+		return 0, err
+	}
+	if cap <= 0 {
+		return 0, fmt.Errorf("the spending cap must be positive")
+	}
+	return cap, nil
+}
+
+// budgetRunner is the one path every Cloud run takes: it checks the cap
+// before the run, passes the remainder as Claude's backstop, and charges the
+// usage to the Run's ledger.
+type budgetRunner struct {
+	inner     StageRunner
+	config    machineConfig
+	cap       float64
+	state     *runState
+	options   Options
+	stateFile string
+	redact    func(string) string
+}
+
+func (b *budgetRunner) Start(ctx context.Context, request StageRequest) (Turn, error) {
+	return b.run(ctx, request, func(r StageRequest) (Turn, error) { return b.inner.Start(ctx, r) })
+}
+
+func (b *budgetRunner) Continue(ctx context.Context, request StageRequest, session, answer string) (Turn, error) {
+	return b.run(ctx, request, func(r StageRequest) (Turn, error) { return b.inner.Continue(ctx, r, session, answer) })
+}
+
+func (b *budgetRunner) limit() float64 {
+	if b.state.Cap > 0 {
+		return b.state.Cap
+	}
+	return b.cap
+}
+
+func (b *budgetRunner) run(ctx context.Context, request StageRequest, call func(StageRequest) (Turn, error)) (Turn, error) {
+	if err := b.check(ctx); err != nil {
+		return Turn{}, err
+	}
+	request.MaxBudgetUSD = b.limit() - b.state.Cost
+	start := b.options.Clock.Now()
+	turn, err := call(request)
+	b.charge(request.Stage, request.Slot, turn.Usage, b.options.Clock.Now().Sub(start))
+	if saveErr := saveState(b.stateFile, *b.state, b.redact); saveErr != nil {
+		return turn, errors.Join(err, saveErr)
+	}
+	return turn, err
+}
+
+func (b *budgetRunner) check(ctx context.Context) error {
+	for b.state.Cost >= b.limit() {
+		b.state.BudgetPause = &budgetPause{Spent: b.state.Cost, Cap: b.limit()}
+		if err := saveState(b.stateFile, *b.state, b.redact); err != nil {
+			return err
+		}
+		if err := b.options.Terminal.Show(fmt.Sprintf("Spending cap of $%.2f reached: $%.2f spent.\n"+
+			"Answer raise <USD> to set a higher cap for this Run, or stop to pause it.\n", b.limit(), b.state.Cost)); err != nil {
+			return err
+		}
+		answer, err := b.options.Terminal.Answer(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: the Run is paused (%v); perch resume asks again", errSpendingCap, err)
+		}
+		answer = strings.TrimSpace(answer)
+		if answer == "stop" {
+			return fmt.Errorf("%w: the Run is paused; perch resume asks again", errSpendingCap)
+		}
+		if amount, ok := strings.CutPrefix(answer, "raise "); ok {
+			if cap, err := strconv.ParseFloat(strings.TrimPrefix(strings.TrimSpace(amount), "$"), 64); err == nil && cap > b.state.Cost {
+				b.state.Cap, b.state.BudgetPause = cap, nil
+				if err := saveState(b.stateFile, *b.state, b.redact); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if err := b.options.Terminal.Show(fmt.Sprintf("Not understood: %q. A raised cap must exceed $%.2f.\n", answer, b.state.Cost)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *budgetRunner) charge(stage, slot string, usage Usage, elapsed time.Duration) {
+	price := b.config.Slots[slot]
+	cost := (float64(usage.Input)*price.InputPrice +
+		float64(usage.CacheCreation)*price.InputPrice*cacheWriteFactor +
+		float64(usage.CacheRead)*price.InputPrice*cacheReadFactor +
+		float64(usage.Output)*price.OutputPrice) / 1e6
+	b.state.Cost += cost
+	for i := range b.state.Ledger {
+		if e := &b.state.Ledger[i]; e.Stage == stage && e.Slot == slot {
+			e.Calls++
+			e.Usage.add(usage)
+			e.Cost += cost
+			e.Elapsed += elapsed
+			return
+		}
+	}
+	b.state.Ledger = append(b.state.Ledger, ledgerEntry{Stage: stage, Slot: slot, Calls: 1, Usage: usage, Cost: cost, Elapsed: elapsed})
+}
+
+// runReport is the end-of-Run summary of the ledger. Input tokens include
+// cache writes and reads; the cache share is reads over all input.
+func runReport(state runState) string {
+	var b strings.Builder
+	b.WriteString("Run report:\n")
+	escalations := 0
+	for _, f := range state.Escalations {
+		if f.Next != "" {
+			escalations++
+		}
+	}
+	for _, e := range state.Ledger {
+		input := e.Usage.Input + e.Usage.CacheCreation + e.Usage.CacheRead
+		var share int64
+		if input > 0 {
+			share = e.Usage.CacheRead * 100 / input
+		}
+		n := 0
+		if e.Stage == "implement" {
+			n = escalations
+		}
+		fmt.Fprintf(&b, "%s  %s  %d %s  %d in  %d out  cache %d%%  %d %s  $%.2f  %s\n",
+			e.Stage, e.Slot, e.Calls, plural(e.Calls, "call", "calls"), input, e.Usage.Output, share,
+			n, plural(n, "Escalation", "Escalations"), e.Cost, e.Elapsed)
+	}
+	fmt.Fprintf(&b, "Cloud cost: $%.2f\n", state.Cost)
+	b.WriteString("Avoided spend: $0.00\n")
+	return b.String()
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}

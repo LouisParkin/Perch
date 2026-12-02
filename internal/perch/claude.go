@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -189,6 +190,9 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 	if session != "" {
 		args = append(args, "--resume", session)
 	}
+	if request.MaxBudgetUSD > 0 {
+		args = append(args, "--max-budget-usd", strconv.FormatFloat(request.MaxBudgetUSD, 'f', 4, 64))
+	}
 	args = append(args, "--", prompt)
 	executable := r.Executable
 	if executable == "" {
@@ -261,6 +265,10 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 			turn.Text, turn.SessionID, turn.Usage = event.Result, event.SessionID, *event.Usage
 			turn.Done = event.Subtype == "success" && !event.IsError
 			resultSeen = true
+			if event.Subtype == "error_max_budget_usd" {
+				err = fmt.Errorf("Claude stopped at --max-budget-usd: %w", errSpendingCap)
+				break
+			}
 			if !turn.Done {
 				err = fmt.Errorf("Claude turn failed (%s): %s", event.Subtype, event.Result)
 				break
