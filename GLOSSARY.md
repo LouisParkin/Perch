@@ -47,6 +47,10 @@ _Avoid_: try, retry
 Moving a call or **Ticket** from a **Local model** to a **Cloud slot**, or to a higher **Cloud slot**, after its output fails a check. An **Attempt** stopped by the spending cap is not a failure and does not escalate. Choosing a **Cloud slot** up front because no **Local model** is available is routing, not Escalation.
 _Avoid_: fallback, retry, upgrade
 
+**Refusal**:
+A model's claim, during an **Attempt**, that the **Ticket** is beyond its routing level. **Perch** never acts on a Refusal alone: it only lets an **Attempt** that has already failed its check escalate without a second **Attempt** at the same level.
+_Avoid_: decline, self-escalation, ESCALATE
+
 ## Models
 
 **Local model**:
