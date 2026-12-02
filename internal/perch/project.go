@@ -145,15 +145,12 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 		files[".gitignore"] = gitignore + ".perch/\n"
 	}
 
-	managed := []string{".gitignore", ".perch.toml", instructions}
-	for _, doc := range agentDocs {
-		managed = append(managed, doc.path)
-	}
+	managed := managedFiles(instructions)
 	// The commit takes whole files, so the developer is told when it would
 	// include their own uncommitted edits.
 	dirty := map[string]bool{}
-	for _, path := range managed {
-		if dirty[path], err = uncommitted(ctx, top, path); err != nil {
+	for _, file := range managed {
+		if dirty[file.path], err = uncommitted(ctx, top, file.path); err != nil {
 			return "", err
 		}
 	}
@@ -175,15 +172,23 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 	}
 
 	var pending []setupFile
-	for _, path := range managed {
-		_, written := files[path]
-		if !written && committedSetup(ctx, top, path) {
-			continue
+	for _, file := range managed {
+		if _, written := files[file.path]; !written {
+			// An earlier perch init may have left its setup uncommitted, but
+			// other uncommitted edits to the file are the developer's own.
+			current, err := readProjectFile(top, file.path)
+			if err != nil {
+				return "", err
+			}
+			committed, _ := gitCommand(ctx, top, "show", "HEAD:"+file.path)
+			if !file.holdsSetup(current) || file.holdsSetup(committed) {
+				continue
+			}
 		}
-		if changed, err := uncommitted(ctx, top, path); err != nil {
+		if changed, err := uncommitted(ctx, top, file.path); err != nil {
 			return "", err
 		} else if changed {
-			pending = append(pending, setupFile{path: path, developerEdits: dirty[path] && written})
+			pending = append(pending, setupFile{path: file.path, developerEdits: dirty[file.path]})
 		}
 	}
 	if len(pending) == 0 {
@@ -257,39 +262,41 @@ func answerLine(ctx context.Context, terminal Terminal) (string, error) {
 	return terminal.Answer(ctx)
 }
 
-// committedSetup reports whether HEAD already holds path's part of the
-// Project setup, so later uncommitted edits by the developer are not offered
-// for a setup commit.
-func committedSetup(ctx context.Context, top, path string) bool {
-	content, err := gitCommand(ctx, top, "show", "HEAD:"+path)
-	if err != nil {
-		return false
-	}
-	switch path {
-	case ".gitignore":
-		for _, line := range strings.Split(content, "\n") {
-			switch strings.TrimSpace(line) {
-			case ".perch/", ".perch", "/.perch/", "/.perch":
-				return true
-			}
-		}
-		return false
-	case ".perch.toml":
-		config, err := parseProjectConfig(content)
-		return err == nil && !config.Commands.missing()
-	}
-	for _, doc := range agentDocs {
-		if path == doc.path {
-			return true
-		}
-	}
-	// Every agent doc exists by now. gitCommand trims surrounding whitespace,
-	// which the block never changes.
+type managedFile struct {
+	path string
+	// holdsSetup reports whether content, "" for a missing file, holds the
+	// file's part of the Project setup.
+	holdsSetup func(content string) bool
+}
+
+func managedFiles(instructions string) []managedFile {
 	kept := map[string]bool{}
 	for _, doc := range agentDocs {
 		kept[doc.path] = true
 	}
-	return strings.TrimSpace(withAgentSkills(content, kept)) == content
+	files := []managedFile{
+		{".gitignore", func(content string) bool {
+			for _, line := range strings.Split(content, "\n") {
+				switch strings.TrimSpace(line) {
+				case ".perch/", ".perch", "/.perch/", "/.perch":
+					return true
+				}
+			}
+			return false
+		}},
+		{".perch.toml", func(content string) bool {
+			config, err := parseProjectConfig(content)
+			return err == nil && !config.Commands.missing()
+		}},
+		// Every agent doc exists once perch init has written them.
+		{instructions, func(content string) bool {
+			return strings.TrimSpace(withAgentSkills(content, kept)) == strings.TrimSpace(content)
+		}},
+	}
+	for _, doc := range agentDocs {
+		files = append(files, managedFile{doc.path, func(content string) bool { return content != "" }})
+	}
+	return files
 }
 
 // parseProjectConfig is stricter than preflight because perch init may

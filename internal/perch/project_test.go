@@ -562,6 +562,43 @@ func TestInitAddsTheIgnoreRuleOnlyWhenGitDoesNotAlreadyIgnoreRunState(t *testing
 	}
 }
 
+func TestInitLeavesUnrelatedGitignoreEditsOutOfTheSetupCommit(t *testing.T) {
+	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n", ".gitignore": "bin/\n"})
+	write(t, filepath.Join(m.directory, ".git/info/exclude"), ".perch/\n")
+	write(t, filepath.Join(m.directory, ".gitignore"), "bin/\ntmp/\n")
+	m.terminal.answers = []string{"", "", "", "yes"}
+
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	if committed := git(t, m.directory, "show", "--name-only", "--format=", "HEAD"); strings.Contains(committed, ".gitignore") {
+		t.Fatalf("committed the developer's unrelated .gitignore edit as Project setup:\n%s", committed)
+	}
+	if got := git(t, m.directory, "status", "--porcelain"); got != "M .gitignore" {
+		t.Fatalf("want the .gitignore edit left for the developer, got:\n%s", got)
+	}
+}
+
+func TestInitRerunSaysWhenLeftoverSetupHoldsTheDevelopersEdits(t *testing.T) {
+	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n"})
+	m.terminal.answers = []string{"", "", "", "no"}
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+	write(t, filepath.Join(m.directory, "AGENTS.md"), "# Project\n\nDraft rules.\n\n"+agentSkillsBlock)
+	m.terminal.output.Reset()
+	m.terminal.answers = []string{"no"}
+
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	if !strings.Contains(m.terminal.output.String(), "AGENTS.md (including your uncommitted changes to it)") {
+		t.Fatalf("did not warn that AGENTS.md holds the developer's edits:\n%s", m.terminal.output.String())
+	}
+}
+
 func TestInitRefusesToWriteThroughSymlinkedDirectories(t *testing.T) {
 	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n"})
 	outside := t.TempDir()
