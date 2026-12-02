@@ -38,6 +38,9 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		return err
 	}
 	redact = config.redactor()
+	if err := config.requireSlots(); err != nil {
+		return err
+	}
 	project, err := gitCommand(ctx, options.Directory, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return err

@@ -43,8 +43,10 @@ region = "eu-west-1"
 
 Set `slots.frontier.model` to the exact model ID or inference-profile ARN available
 to that profile. grill and spec run on `frontier`; plan splits the Spec on `workhorse`
-and rates each Ticket on `fast` (or on the Local model; see below). A slot without its own `[slots.<name>] model` uses the
-`frontier` model. Ambient AWS credentials, endpoint overrides, and parent Claude settings
+and rates each Ticket on `fast` (or on the Local model; see below), with the Spec in view so its
+risks count. With an API key, `workhorse` defaults to `claude-sonnet-5-5` and `fast` to
+`claude-haiku-5-5`; Bedrock must set `[slots.workhorse]` and `[slots.fast]` models too, because
+Bedrock IDs depend on the region's inference profiles. Ambient AWS credentials, endpoint overrides, and parent Claude settings
 are deliberately not inherited.
 With a named profile, `region` may be omitted to use its configured region.
 With only `region`, Perch explicitly selects the AWS `default` profile, never the
@@ -182,11 +184,16 @@ failure, an exceeded deadline (30 minutes) or a final reply line
 `PERCH-REFUSAL: <reason>` fails the Attempt, and the next Attempt starts again from the
 Ticket's base Checkpoint. Each level gets two Attempts; a Refusal below `frontier`
 escalates at once. When `frontier` fails twice the Run stops, with the worktree back
-at the Ticket's base Checkpoint. An Attempt that changes nothing while the tests pass
-pauses the Run and asks whether to `mark done` (an empty Checkpoint), `retry` or
-`escalate`. The model may run only the Project's own test, build
-and lint commands; Perch commits, and pushes, `gh` and network tools are denied. The
+at the Ticket's base Checkpoint, and the error shows the Escalation history. Besides
+reading `git diff` and `git status`, the model may run only the Project's exact test,
+build and lint commands, with trailing arguments; `git commit`, `git push`, `git reset`,
+`gh`, `curl` and `wget` are denied as direct commands. That is not a sandbox: the
+Project's tests run code the model wrote. Perch runs the tests itself, within a
+10-minute deadline and without the developer's environment (only `PATH`, `HOME`,
+`LANG`, `TERM`, `TMPDIR`, `USER` and Go's settings), and makes the Checkpoint. The
 report lists each Ticket's outcome and the Escalation history.
+An Attempt that changes nothing while the tests pass pauses the Run and asks whether to
+`mark done` (an empty Checkpoint), `another attempt` or `escalate`.
 
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured

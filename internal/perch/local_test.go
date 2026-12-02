@@ -433,6 +433,11 @@ func TestFeatureRatesTicketsWithLocalShortCallsOnTheLightTier(t *testing.T) {
 	if len(rated) != 2 || !strings.Contains(rated[0].Prompt, "Per-client limiter") || !strings.Contains(rated[1].Prompt, "Apply the limiter") {
 		t.Fatalf("want one Local rating call per Ticket, got %+v", rated)
 	}
+	for i, call := range rated {
+		if !strings.Contains(call.Prompt, "The approved Spec, for the risks it flags:") {
+			t.Fatalf("Local rating call %d can't see the Spec", i)
+		}
+	}
 	issues := "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/"
 	if got := git(t, run.project, "show", issues+"01-limiter.md"); !strings.Contains(got, "**Rating:** easy — one module") {
 		t.Fatalf("Local rating not checkpointed:\n%s", got)

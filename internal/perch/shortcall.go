@@ -60,6 +60,7 @@ type shortCalls struct {
 	routes  []string
 	calls   map[string]int
 	usage   map[string]*Usage
+	elapsed map[string]time.Duration
 }
 
 type shortCall struct {
@@ -76,7 +77,7 @@ type shortCall struct {
 
 func newShortCalls(config machineConfig, options Options, base StageRequest, runDir string, state *runState, redact func(string) string) *shortCalls {
 	return &shortCalls{config: config, options: options, base: base, claude: filepath.Dir(base.ConfigDirectory),
-		runDir: runDir, state: state, redact: redact, calls: map[string]int{}, usage: map[string]*Usage{}}
+		runDir: runDir, state: state, redact: redact, calls: map[string]int{}, usage: map[string]*Usage{}, elapsed: map[string]time.Duration{}}
 }
 
 func (s *shortCalls) tier() string {
@@ -93,13 +94,14 @@ func (s *shortCalls) fits(prompt string) bool {
 	return estimateTokens(prompt) <= s.config.Local.TimeBudget.Seconds()*s.state.Local.Prefill
 }
 
-func (s *shortCalls) tally(route string, usage Usage) {
+func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
 	if s.usage[route] == nil {
 		s.usage[route] = &Usage{}
 		s.routes = append(s.routes, route)
 	}
 	s.calls[route]++
 	s.usage[route].add(usage)
+	s.elapsed[route] += elapsed
 }
 
 // call returns the reply to one short prompt.
@@ -129,8 +131,9 @@ func (s *shortCalls) call(ctx context.Context, c shortCall) (string, error) {
 	request.Stage, request.Slot, request.Cloud = c.stage, slot, s.config.slot(slot)
 	request.ConfigDirectory = filepath.Join(s.claude, name)
 	request.Prompt = c.prompt
+	start := s.options.Clock.Now()
 	turn, err := s.options.Runner.Start(ctx, request)
-	s.tally(slot, turn.Usage)
+	s.tally(slot, turn.Usage, s.options.Clock.Now().Sub(start))
 	if recordErr := recordTurn(s.runDir, name, turn, s.state, s.redact); recordErr != nil {
 		return "", recordErr
 	}
@@ -147,11 +150,12 @@ func (s *shortCalls) local(ctx context.Context, c shortCall) (string, error, err
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	start := s.options.Clock.Now()
 	reply, failure := message(callCtx, s.config.Local, snapshot.Model, c.prompt, c.maxTokens)
-	expired := errors.Is(callCtx.Err(), context.DeadlineExceeded) || s.options.Clock.Now().Sub(start) > deadline
+	elapsed := s.options.Clock.Now().Sub(start)
+	expired := errors.Is(callCtx.Err(), context.DeadlineExceeded) || elapsed > deadline
 	cancel()
 	unavailable := errors.Is(failure, errLocalUnavailable)
 	if !unavailable {
-		s.tally(routeLocal+" "+snapshot.Model, reply.Usage)
+		s.tally(routeLocal+" "+snapshot.Model, reply.Usage, elapsed)
 		s.state.LocalCalls++
 		s.state.LocalUsage.add(reply.Usage)
 	}
@@ -178,7 +182,7 @@ func (s *shortCalls) report(stage string) string {
 	for _, local := range []bool{true, false} {
 		for _, r := range s.routes {
 			if strings.HasPrefix(r, routeLocal+" ") == local {
-				b.WriteString(stageReport(stage, r, s.calls[r], *s.usage[r], 0))
+				b.WriteString(stageReport(stage, r, s.calls[r], *s.usage[r], s.elapsed[r]))
 			}
 		}
 	}

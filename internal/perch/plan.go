@@ -183,11 +183,16 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 		// The model may have asked or refused instead of writing Tickets.
 		return errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
 	}
+	spec, err := readSpec(request.Directory)
+	if err != nil {
+		return err
+	}
 	short := newShortCalls(config, options, request, runDir, state, redact)
 	for i := range tickets {
 		reply, err := short.call(ctx, shortCall{
 			stage: "rate", name: "rate-" + tickets[i].number, ticket: tickets[i].number,
-			prompt:    ratingRubric + "\n\nTicket " + tickets[i].file + ":\n" + tickets[i].content,
+			prompt: ratingRubric + "\n\nThe approved Spec, for the risks it flags:\n" + spec +
+				"\n\nTicket " + tickets[i].file + ":\n" + tickets[i].content,
 			maxTokens: ratingMaxTokens, check: func(reply string) bool { _, _, ok := readRating(reply); return ok },
 		})
 		if err != nil {
@@ -264,15 +269,33 @@ func checkpointPlan(ctx context.Context, request StageRequest, options Options, 
 			return fmt.Errorf("plan: Tickets changed after they were shown; refusing to checkpoint unreviewed content")
 		}
 	}
-	issues := filepath.ToSlash(issuesPath(request.Directory)) + "/"
+	// Only the Tickets the developer saw may enter the Checkpoint; anything
+	// else in the folder was neither shown nor rated.
+	entries, err := os.ReadDir(filepath.Join(request.Directory, issuesPath(request.Directory)))
+	if err != nil {
+		return err
+	}
+	ticketFiles := map[string]bool{}
+	for _, t := range current {
+		ticketFiles[filepath.ToSlash(t.file)] = true
+	}
+	for _, entry := range entries {
+		if !ticketFiles[filepath.ToSlash(filepath.Join(issuesPath(request.Directory), entry.Name()))] {
+			return fmt.Errorf("plan: %s is not a Ticket (want NN-<slug>.md); remove it before approving", entry.Name())
+		}
+	}
 	if err := refuseUnreviewedChanges(ctx, request.Directory, "plan", func(file string) bool {
-		return strings.HasPrefix(file, issues)
+		return ticketFiles[file]
 	}); err != nil {
 		return err
 	}
 	// Projects often ignore .scratch; the approved Tickets must still be part
 	// of the Checkpoint, without force-adding other ignored files.
-	if _, err := gitCommand(ctx, request.Directory, "add", "--force", "--", issuesPath(request.Directory)); err != nil {
+	add := []string{"add", "--force", "--"}
+	for _, t := range current {
+		add = append(add, t.file)
+	}
+	if _, err := gitCommand(ctx, request.Directory, add...); err != nil {
 		return err
 	}
 	if err := checkpoint(ctx, request.Directory, "plan"); err != nil {
