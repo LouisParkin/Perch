@@ -41,8 +41,10 @@ region = "eu-west-1"
 
 Set `slots.frontier.model` to the exact model ID or inference-profile ARN available
 to that profile. grill and spec run on `frontier`; plan splits the Spec on `workhorse`
-and rates each Ticket on `fast`. A slot without its own `[slots.<name>] model` uses the
-`frontier` model. Ambient AWS credentials, endpoint overrides, and parent Claude settings
+and rates each Ticket on `fast`, with the Spec in view so its risks count. With an API
+key, `workhorse` defaults to `claude-sonnet-5-5` and `fast` to `claude-haiku-5-5`;
+Bedrock must set `[slots.workhorse]` and `[slots.fast]` models too, because Bedrock IDs
+depend on the region's inference profiles. Ambient AWS credentials, endpoint overrides, and parent Claude settings
 are deliberately not inherited.
 With a named profile, `region` may be omitted to use its configured region.
 With only `region`, Perch explicitly selects the AWS `default` profile, never the

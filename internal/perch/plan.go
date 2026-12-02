@@ -173,12 +173,18 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 		// The model may have asked or refused instead of writing Tickets.
 		return errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
 	}
+	spec, err := readSpec(request.Directory)
+	if err != nil {
+		return err
+	}
 	var rateUsage Usage
+	rateStart := options.Clock.Now()
 	for i := range tickets {
 		rate := request
 		rate.Stage, rate.Slot, rate.Cloud = "rate", "fast", config.slot("fast")
 		rate.ConfigDirectory = filepath.Join(claude, "rate-"+tickets[i].number)
-		rate.Prompt = ratingRubric + "\n\nTicket " + tickets[i].file + ":\n" + tickets[i].content
+		rate.Prompt = ratingRubric + "\n\nThe approved Spec, for the risks it flags:\n" + spec +
+			"\n\nTicket " + tickets[i].file + ":\n" + tickets[i].content
 		reply, err := options.Runner.Start(ctx, rate)
 		rateUsage.add(reply.Usage)
 		if recordErr := recordTurn(runDir, "rate-"+tickets[i].number, reply, state, redact); recordErr != nil {
@@ -192,6 +198,7 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 			return err
 		}
 	}
+	rateElapsed := options.Clock.Now().Sub(rateStart)
 	stateFile := filepath.Join(runDir, "state.json")
 	for {
 		shown := planTable(tickets)
@@ -213,7 +220,7 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 		answer = strings.TrimSpace(answer)
 		switch {
 		case answer == "/approve":
-			return checkpointPlan(ctx, request, options, tickets, planUsage, rateUsage, start)
+			return checkpointPlan(ctx, request, options, tickets, planUsage, rateUsage, start, rateElapsed)
 		case answer == "/quit":
 			return fmt.Errorf("plan stopped without approval; work is kept at %s", request.Directory)
 		}
@@ -237,7 +244,7 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 	}
 }
 
-func checkpointPlan(ctx context.Context, request StageRequest, options Options, shown []planTicket, planUsage, rateUsage Usage, start time.Time) error {
+func checkpointPlan(ctx context.Context, request StageRequest, options Options, shown []planTicket, planUsage, rateUsage Usage, start time.Time, rateElapsed time.Duration) error {
 	current, err := readTickets(request.Directory)
 	if err != nil {
 		return err
@@ -258,15 +265,33 @@ func checkpointPlan(ctx context.Context, request StageRequest, options Options, 
 			return fmt.Errorf("plan: Tickets changed after they were shown; refusing to checkpoint unreviewed content")
 		}
 	}
-	issues := filepath.ToSlash(issuesPath(request.Directory)) + "/"
+	// Only the Tickets the developer saw may enter the Checkpoint; anything
+	// else in the folder was neither shown nor rated.
+	entries, err := os.ReadDir(filepath.Join(request.Directory, issuesPath(request.Directory)))
+	if err != nil {
+		return err
+	}
+	ticketFiles := map[string]bool{}
+	for _, t := range current {
+		ticketFiles[filepath.ToSlash(t.file)] = true
+	}
+	for _, entry := range entries {
+		if !ticketFiles[filepath.ToSlash(filepath.Join(issuesPath(request.Directory), entry.Name()))] {
+			return fmt.Errorf("plan: %s is not a Ticket (want NN-<slug>.md); remove it before approving", entry.Name())
+		}
+	}
 	if err := refuseUnreviewedChanges(ctx, request.Directory, "plan", func(file string) bool {
-		return strings.HasPrefix(file, issues)
+		return ticketFiles[file]
 	}); err != nil {
 		return err
 	}
 	// Projects often ignore .scratch; the approved Tickets must still be part
 	// of the Checkpoint, without force-adding other ignored files.
-	if _, err := gitCommand(ctx, request.Directory, "add", "--force", "--", issuesPath(request.Directory)); err != nil {
+	add := []string{"add", "--force", "--"}
+	for _, t := range current {
+		add = append(add, t.file)
+	}
+	if _, err := gitCommand(ctx, request.Directory, add...); err != nil {
 		return err
 	}
 	if err := checkpoint(ctx, request.Directory, "plan"); err != nil {
@@ -274,7 +299,7 @@ func checkpointPlan(ctx context.Context, request StageRequest, options Options, 
 	}
 	elapsed := options.Clock.Now().Sub(start)
 	return options.Terminal.Show(stageReport("plan", "workhorse", 1, planUsage, elapsed) +
-		stageReport("rate", "fast", len(current), rateUsage, 0) +
+		stageReport("rate", "fast", len(current), rateUsage, rateElapsed) +
 		fmt.Sprintf("Checkpoint: perch/%s (plan).\n", filepath.Base(request.Directory)))
 }
 
