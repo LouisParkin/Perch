@@ -113,7 +113,7 @@ var stageRunners = map[string]stageRunner{
 // diff, and write only its own findings file.
 func findingsAndReadOnlyGit(request StageRequest) string {
 	dir := filepath.ToSlash(request.Directory)
-	findings := "/" + dir + "/.scratch/" + filepath.Base(request.Directory) + "/" + request.Stage + ".md"
+	findings := "/" + dir + "/" + filepath.ToSlash(findingsPath(request.Directory, request.Stage))
 	return "Skill,Read(/" + dir + "/**),Edit(" + findings + "),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
 }
 
