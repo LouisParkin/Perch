@@ -5,8 +5,9 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials) and
-> `perch feature` runs **grill, spec, plan and implement**. Project setup,
-> Local models, later Stages, resume and spending caps are not implemented yet.
+> `perch feature` runs **grill, spec, plan and implement**, and `perch resume` continues an
+> interrupted Run. Project setup, Local models, later Stages and spending caps are not
+> implemented yet.
 
 ## Run the walking skeleton
 
@@ -118,8 +119,7 @@ HTML comment. The section needs visible text or code before the next heading of
 the same or higher level; markup alone, such as comments, empty HTML, link
 reference definitions or thematic breaks, doesn't count. Changes to the file while approval
 is pending, or any other changed or new file in the Run worktree, also prevent
-checkpointing unseen content. Earlier Checkpoints are retained;
-resume is not implemented yet.
+checkpointing unseen content. Earlier Checkpoints are retained.
 
 The plan Stage then runs `to-tickets` on the approved Spec, with no separate approval
 loop, writing one Ticket per file to `.scratch/<slug>/issues/NN-<slug>.md` in
@@ -153,8 +153,22 @@ records; it does not filter model input.
 Run metadata and redacted transcripts are private files under `.perch/runs/<slug>/`.
 Claude's own unredacted session files are private, temporary, and removed when
 Perch exits normally, including handled errors and Ctrl-C; an uncatchable crash can
-leave them in that Run's `claude/` directory. Existing branches/Runs are refused,
-not overwritten. Resume support comes in a later Ticket.
+leave them in that Run's `claude/` directory, and the next `perch` on that Run removes them.
+
+### Resume
+
+`perch resume [<run>]`, or `perch feature` with the same description, continues an
+interrupted Run from the latest Checkpoint on `perch/<slug>`. A grill or spec that was
+interrupted reruns with the answers so far; implement skips checkpointed Tickets and
+continues at the saved Attempt, so strikes are not forgotten, and a pending pause is
+asked again. Losing `state.json` loses report detail, never progress.
+
+- A description that only matches after credentials are redacted, or a different
+  description with the same slug, asks whether to resume that Run or start a `-2` Run.
+- A `perch/<slug>` branch that Perch didn't start is refused, never adopted.
+- A second `perch` on the same Run is refused while the first holds its lock.
+- Uncommitted changes, or commits after the last Checkpoint, are kept (committed with a
+  `Perch-Kept` trailer) or discarded only when the developer says so.
 
 Grill and spec have only file and Skill tools: shell execution, sub-agents, MCP and web tools
 are disabled. Claude's file-confinement settings restrict access to the worktree

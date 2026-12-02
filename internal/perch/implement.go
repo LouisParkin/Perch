@@ -177,67 +177,94 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	calls := map[string]int{}
 	var outcomes []string
 	attempts := 0
+	done, err := completedCheckpoints(ctx, worktree)
+	if err != nil {
+		return err
+	}
 	for _, ticket := range tickets {
+		if done["implement/"+ticket.number] {
+			continue
+		}
 		base, err := gitCommand(ctx, worktree, "rev-parse", "HEAD")
 		if err != nil {
 			return err
 		}
 		slot, atSlot, total := startSlot(ticket.rating), 0, 0
+		for _, f := range state.Escalations {
+			if f.Ticket == ticket.number {
+				total++
+			}
+		}
+		// A resumed Run continues at the saved position, so the strikes taken
+		// before the interruption still count.
+		if p := state.Position; p != nil && p.Ticket == ticket.number {
+			slot, atSlot = p.Slot, p.Attempt-1
+		}
 		for {
-			atSlot++
-			total++
-			attempts++
-			state.Position = &attemptPosition{Ticket: ticket.number, Slot: slot, Attempt: atSlot}
-			if err := saveState(stateFile, *state, redact); err != nil {
-				return err
-			}
-			if err := resetToCheckpoint(ctx, worktree, base); err != nil {
-				return err
-			}
-			attempt := request
-			attempt.Stage, attempt.Slot, attempt.Cloud = "implement", slot, config.slot(slot)
-			attempt.ConfigDirectory = filepath.Join(claude, fmt.Sprintf("implement-%s-%d", ticket.number, total))
-			attempt.AllowedCommands = allowed
-			attempt.Prompt = implementPrompt(worktree, ticket, test, slot)
-			attemptCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
-			turn, runErr := options.Runner.Start(attemptCtx, attempt)
-			expired := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
-			cancel()
-			if usage[slot] == nil {
-				usage[slot] = &Usage{}
-			}
-			usage[slot].add(turn.Usage)
-			calls[slot]++
-			if err := recordTurn(runDir, fmt.Sprintf("implement-%s-%03d", ticket.number, total), turn, state, redact); err != nil {
-				return err
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			reason, refused := "", false
-			switch {
-			case expired:
-				reason = fmt.Sprintf("deadline of %s exceeded", attemptDeadline)
-			case runErr != nil:
-				reason = "the Stage runner failed: " + redact(runErr.Error())
-			case !turn.Done:
-				reason = "incomplete turn"
-			}
-			if reason == "" {
-				if why, ok := refusal(turn.Text); ok {
-					reason, refused = "Refusal: "+redact(why), true
-				} else if err := runProjectTests(ctx, worktree, test); err != nil {
-					reason = "tests failed when Perch ran them"
+			reason, refused, unchanged := "", false, false
+			pause := state.Pause
+			if pause != nil && pause.Ticket == ticket.number {
+				slot, atSlot, unchanged = pause.Slot, pause.Attempt, true
+			} else {
+				pause = nil
+				atSlot++
+				total++
+				attempts++
+				state.Position = &attemptPosition{Ticket: ticket.number, Slot: slot, Attempt: atSlot}
+				if err := saveState(stateFile, *state, redact); err != nil {
+					return err
+				}
+				if err := resetToCheckpoint(ctx, worktree, base); err != nil {
+					return err
+				}
+				attempt := request
+				attempt.Stage, attempt.Slot, attempt.Cloud = "implement", slot, config.slot(slot)
+				attempt.ConfigDirectory = filepath.Join(claude, fmt.Sprintf("implement-%s-%d", ticket.number, total))
+				attempt.AllowedCommands = allowed
+				attempt.Prompt = implementPrompt(worktree, ticket, test, slot)
+				attemptCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
+				turn, runErr := options.Runner.Start(attemptCtx, attempt)
+				expired := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
+				cancel()
+				if usage[slot] == nil {
+					usage[slot] = &Usage{}
+				}
+				usage[slot].add(turn.Usage)
+				calls[slot]++
+				if err := recordTurn(runDir, fmt.Sprintf("implement-%s-%03d", ticket.number, total), turn, state, redact); err != nil {
+					return err
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				switch {
+				case expired:
+					reason = fmt.Sprintf("deadline of %s exceeded", attemptDeadline)
+				case runErr != nil:
+					reason = "the Stage runner failed: " + redact(runErr.Error())
+				case !turn.Done:
+					reason = "incomplete turn"
+				}
+				if reason == "" {
+					if why, ok := refusal(turn.Text); ok {
+						reason, refused = "Refusal: "+redact(why), true
+					} else if err := runProjectTests(ctx, worktree, test); err != nil {
+						reason = "tests failed when Perch ran them"
+					}
+				}
+				if reason == "" {
+					if unchanged, err = unchangedSince(ctx, worktree, base); err != nil {
+						return err
+					}
 				}
 			}
 			passed := "passed"
 			if reason == "" {
-				unchanged, err := unchangedSince(ctx, worktree, base)
-				if err != nil {
-					return err
-				}
 				if unchanged {
-					choice, err := askUnchanged(ctx, options, stateFile, state, redact, unchangedPause{Ticket: ticket.number, Slot: slot, Attempt: atSlot})
+					if pause == nil {
+						pause = &unchangedPause{Ticket: ticket.number, Slot: slot, Attempt: atSlot}
+					}
+					choice, err := askUnchanged(ctx, options, stateFile, state, redact, *pause)
 					if err != nil {
 						return err
 					}
