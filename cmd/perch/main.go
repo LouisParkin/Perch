@@ -14,8 +14,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err := perch.Execute(ctx, os.Args[1:], perch.Options{
-		Runner: &perch.ClaudeRunner{}, Terminal: perch.NewConsole(os.Stdin, os.Stdout, os.Getenv("EDITOR")),
-		Clock: perch.WallClock{},
+		Runner: &perch.ClaudeRunner{}, Machine: &perch.OfficialInstaller{},
+		Terminal: perch.NewConsole(os.Stdin, os.Stdout, os.Getenv("EDITOR")),
+		Clock:    perch.WallClock{},
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "perch:", err)

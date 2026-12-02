@@ -17,8 +17,18 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			err = fmt.Errorf("%s", redact(err.Error()))
 		}
 	}()
+	if len(args) == 1 && args[0] == "init" {
+		config, configErr := loadConfig(options.ConfigFile)
+		if configErr == nil {
+			redact = redactor(config.Cloud.APIKeyEnv)
+		}
+		return initMachine(ctx, options, config, configErr, redact)
+	}
+	if len(args) == 1 && args[0] == bedrockCheckCommand {
+		return checkBedrockHere(ctx)
+	}
 	if len(args) != 2 || args[0] != "feature" || strings.TrimSpace(args[1]) == "" {
-		return fmt.Errorf("usage: perch feature \"<description>\"")
+		return fmt.Errorf("usage: perch init | perch feature \"<description>\"")
 	}
 	if options.Runner == nil || options.Terminal == nil || options.Clock == nil {
 		return fmt.Errorf("Stage runner, Terminal and Clock are required")

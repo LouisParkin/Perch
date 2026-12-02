@@ -259,13 +259,20 @@ func validateInit(data []byte, requiredSkills []string) error {
 	return nil
 }
 
-func cloudEnvironment(request StageRequest) ([]string, error) {
+// scratchEnvironment is the only inherited part of a child's environment;
+// everything else a child needs is added explicitly.
+func scratchEnvironment() []string {
 	var env []string
 	for _, key := range []string{"PATH", "HOME", "LANG", "TERM"} {
 		if value, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+value)
 		}
 	}
+	return env
+}
+
+func cloudEnvironment(request StageRequest) ([]string, error) {
+	env := scratchEnvironment()
 	env = append(env, "CLAUDE_CONFIG_DIR="+request.ConfigDirectory,
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
 	switch request.Cloud.Auth {
