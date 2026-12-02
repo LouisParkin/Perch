@@ -109,12 +109,34 @@ func loadConfig(path string) (machineConfig, error) {
 
 // slot is the Cloud slot's configuration; a slot without its own model uses
 // the frontier model.
+// apiKeySlotDefaults are the Spec's slot defaults. Bedrock model IDs depend
+// on the region's inference profiles, so Bedrock must configure every slot.
+var apiKeySlotDefaults = map[string]string{"workhorse": "claude-sonnet-5-5", "fast": "claude-haiku-5-5"}
+
 func (c machineConfig) slot(name string) CloudSlotConfig {
 	slot := c.frontier()
 	if model := c.Slots[name].Model; model != "" {
 		slot.Model = model
+	} else if model := apiKeySlotDefaults[name]; model != "" {
+		slot.Model = model
 	}
 	return slot
+}
+
+func (c machineConfig) requireSlots() error {
+	if c.Cloud.Auth != "bedrock" {
+		return nil
+	}
+	var missing []string
+	for _, name := range []string{"workhorse", "fast"} {
+		if c.Slots[name].Model == "" {
+			missing = append(missing, "slots."+name+".model")
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("Bedrock needs %s in the machine config; model IDs depend on your region's inference profiles", strings.Join(missing, " and "))
+	}
+	return nil
 }
 
 func (c machineConfig) frontier() CloudSlotConfig {

@@ -71,10 +71,9 @@ func worktreeReadOnly(request StageRequest) string {
 func worktreeFilesSkillsAndCommands(request StageRequest) string {
 	rules := []string{worktreeFilesAndSkills(request), "Bash(git diff:*)", "Bash(git status:*)"}
 	for _, command := range request.AllowedCommands {
-		rules = append(rules, "Bash("+command+")")
-		if fields := strings.Fields(command); len(fields) > 0 {
-			rules = append(rules, "Bash("+strings.Join(fields[:min(2, len(fields))], " ")+":*)")
-		}
+		// The exact command, optionally with trailing arguments; never a
+		// shorter prefix, which for launchers like "bundle exec" runs anything.
+		rules = append(rules, "Bash("+command+")", "Bash("+command+":*)")
 	}
 	return strings.Join(rules, ",")
 }
@@ -85,7 +84,7 @@ const (
 	deniedAgents   = "Task,Agent,WebFetch,WebSearch,Workflow,EnterWorktree,ExitWorktree,mcp__*"
 	deniedDesign   = "Bash," + deniedAgents
 	// Perch runs the tests and makes the Checkpoint; the model never commits,
-	// pushes or reaches the network.
+	// pushes, or runs gh, curl or wget directly.
 	deniedImplement = deniedAgents + ",Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(gh:*),Bash(curl:*),Bash(wget:*)"
 )
 
