@@ -68,9 +68,7 @@ func preflight(ctx context.Context, project, base string) (err error) {
 			return fmt.Errorf("the %s must ignore .perch/ before starting a Run: %w", checkout.name, err)
 		}
 	}
-	var config struct {
-		Commands commands `toml:"commands"`
-	}
+	var config projectConfig
 	data, err := os.ReadFile(filepath.Join(dir, ".perch.toml"))
 	if err == nil {
 		if err := toml.Unmarshal(data, &config); err != nil {

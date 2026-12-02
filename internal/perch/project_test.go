@@ -285,17 +285,23 @@ func TestInitPrintsTheCommitCommandsWhenTheDeveloperDeclines(t *testing.T) {
 	if got := git(t, m.directory, "rev-parse", "HEAD"); got != before {
 		t.Fatal("committed although the developer declined")
 	}
+	if got := git(t, m.directory, "diff", "--cached", "--name-only"); got != "" {
+		t.Fatalf("staged files although the developer declined:\n%s", got)
+	}
 	paths := ".gitignore .perch.toml CLAUDE.md docs/agents/domain.md docs/agents/issue-tracker.md docs/agents/triage-labels.md"
-	for _, want := range []string{
-		"git add -- " + paths + "\n",
-		`git commit -m "Perch: Project setup" -- ` + paths + "\n",
-	} {
+	add := "git -C " + m.directory + " add -- " + paths
+	commit := "git -C " + m.directory + " commit -m 'Perch: Project setup' -- " + paths
+	for _, want := range []string{add + "\n", commit + "\n"} {
 		if !strings.Contains(m.terminal.output.String(), want) {
 			t.Fatalf("missing %q in output:\n%s", want, m.terminal.output.String())
 		}
 	}
-	if got := git(t, m.directory, "diff", "--cached", "--name-only"); got != "" {
-		t.Fatalf("staged files although the developer declined:\n%s", got)
+
+	if out, err := exec.Command("sh", "-c", add+" && "+commit).CombinedOutput(); err != nil {
+		t.Fatalf("the printed commands failed: %v\n%s", err, out)
+	}
+	if got := git(t, m.directory, "status", "--porcelain", "--untracked-files=all"); got != "" {
+		t.Fatalf("the printed commands left setup files uncommitted:\n%s", got)
 	}
 }
 
@@ -452,5 +458,63 @@ func TestInitRejectsUnknownProjectSettings(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "Project: parse .perch.toml") {
 		t.Fatalf("want the unknown setting rejected, got %v", err)
+	}
+}
+
+func TestInitAddsTheIgnoreRuleOnlyWhenGitDoesNotAlreadyIgnoreRunState(t *testing.T) {
+	for _, tt := range []struct{ name, before, after string }{
+		{"no trailing newline", "node_modules", "node_modules\n.perch/\n"},
+		{"already ignored", "/.perch/\nbin/\n", "/.perch/\nbin/\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n", ".gitignore": tt.before})
+			m.terminal.answers = []string{"", "", "", "yes"}
+
+			if err := m.init(); err != nil {
+				t.Fatalf("%v\n%s", err, m.terminal.output.String())
+			}
+
+			if got := git(t, m.directory, "show", "HEAD:.gitignore"); got+"\n" != tt.after {
+				t.Fatalf("want .gitignore %q, got %q", tt.after, got+"\n")
+			}
+		})
+	}
+}
+
+func TestInitRefusesToWriteThroughSymlinkedDirectories(t *testing.T) {
+	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n"})
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(m.directory, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	m.terminal.answers = []string{"", "", ""}
+
+	err := m.init()
+
+	if err == nil || !strings.Contains(err.Error(), "does not write through links") {
+		t.Fatalf("want the symlinked docs directory refused, got %v", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("wrote outside the Project: %v", entries)
+	}
+	if got := git(t, m.directory, "status", "--porcelain", "--untracked-files=all"); got != "?? docs" {
+		t.Fatalf("wrote Project files before refusing:\n%s", got)
+	}
+}
+
+func TestInitSaysWhenTheSetupCommitIncludesTheDevelopersEdits(t *testing.T) {
+	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n", "CLAUDE.md": "# Project\n"})
+	write(t, filepath.Join(m.directory, "CLAUDE.md"), "# Project\n\nDraft rules.\n")
+	m.terminal.answers = []string{"", "", "", "no"}
+
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	if !strings.Contains(m.terminal.output.String(), "CLAUDE.md (including your uncommitted changes to it)") {
+		t.Fatalf("did not warn that CLAUDE.md holds the developer's edits:\n%s", m.terminal.output.String())
+	}
+	if strings.Contains(m.terminal.output.String(), ".perch.toml (including") {
+		t.Fatalf("flagged a file the developer had not edited:\n%s", m.terminal.output.String())
 	}
 }

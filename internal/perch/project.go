@@ -13,7 +13,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-const setupTemplates = "skills/engineering/setup-matt-pocock-skills"
+const setupSkillDirectory = "skills/engineering/setup-matt-pocock-skills"
 
 const agentSkillsBlock = "## Agent skills\n\n" +
 	"### Issue tracker\n\nIssues live as local markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.\n\n" +
@@ -42,11 +42,11 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 		}
 		return "", err
 	}
-	// Everything is read and confirmed before anything is written, so a
-	// failure leaves the Project untouched.
+	// Templates, answers and write targets are all checked before the first
+	// write, so those failures leave the Project untouched.
 	files := map[string]string{}
 	for _, doc := range agentDocs {
-		template, err := os.ReadFile(filepath.Join(skills, setupTemplates, doc.template))
+		template, err := os.ReadFile(filepath.Join(skills, setupSkillDirectory, doc.template))
 		if err != nil {
 			return "", fmt.Errorf("read the agent docs template %s from the Skills in %s (rerun perch init once the Skills step succeeds): %w",
 				doc.template, skills, err)
@@ -87,18 +87,6 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 		}
 		files[".perch.toml"] = string(data)
 	}
-
-	managed := []string{".gitignore", ".perch.toml", instructions}
-	for _, doc := range agentDocs {
-		managed = append(managed, doc.path)
-	}
-	written := map[string]bool{}
-	for path, content := range files {
-		if err := writeProjectFile(top, path, content); err != nil {
-			return "", err
-		}
-		written[path] = true
-	}
 	if _, err := gitCommand(ctx, top, "check-ignore", "--quiet", ".perch/"); err != nil {
 		gitignore, err := readProjectFile(top, ".gitignore")
 		if err != nil {
@@ -107,33 +95,67 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 		if gitignore != "" && !strings.HasSuffix(gitignore, "\n") {
 			gitignore += "\n"
 		}
-		if err := writeProjectFile(top, ".gitignore", gitignore+".perch/\n"); err != nil {
-			return "", err
-		}
-		written[".gitignore"] = true
-		if _, err := gitCommand(ctx, top, "check-ignore", "--quiet", ".perch/"); err != nil {
-			return "", fmt.Errorf("added .perch/ to .gitignore, but another ignore rule still includes it; remove that rule and rerun perch init")
-		}
+		files[".gitignore"] = gitignore + ".perch/\n"
 	}
 
-	var paths []string
+	managed := []string{".gitignore", ".perch.toml", instructions}
+	for _, doc := range agentDocs {
+		managed = append(managed, doc.path)
+	}
+	// The commit takes whole files, so the developer is told when it would
+	// include their own uncommitted edits.
+	dirty := map[string]bool{}
 	for _, path := range managed {
-		if !written[path] && committedSetup(ctx, top, path) {
-			continue
-		}
-		status, err := gitCommand(ctx, top, "status", "--porcelain", "--untracked-files=all", "--", path)
-		if err != nil {
+		if dirty[path], err = uncommitted(ctx, top, path); err != nil {
 			return "", err
 		}
-		if status != "" {
-			paths = append(paths, path)
+	}
+	for path := range files {
+		if err := checkWritable(top, path); err != nil {
+			return "", err
 		}
 	}
-	if len(paths) == 0 {
+	for path, content := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(top, path)), 0755); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(top, path), []byte(content), 0644); err != nil {
+			return "", err
+		}
+	}
+	if _, err := gitCommand(ctx, top, "check-ignore", "--quiet", ".perch/"); err != nil {
+		return "", fmt.Errorf("added .perch/ to .gitignore, but another ignore rule still includes it; remove that rule and rerun perch init")
+	}
+
+	var pending []setupFile
+	for _, path := range managed {
+		_, written := files[path]
+		if !written && committedSetup(ctx, top, path) {
+			continue
+		}
+		if changed, err := uncommitted(ctx, top, path); err != nil {
+			return "", err
+		} else if changed {
+			pending = append(pending, setupFile{path: path, developerEdits: dirty[path] && written})
+		}
+	}
+	if len(pending) == 0 {
 		return "already set up.", nil
 	}
-	slices.Sort(paths)
-	return commitSetup(ctx, options.Terminal, top, paths)
+	slices.SortFunc(pending, func(a, b setupFile) int { return strings.Compare(a.path, b.path) })
+	return commitSetup(ctx, options.Terminal, top, pending)
+}
+
+type setupFile struct {
+	path string
+	// developerEdits marks a file that had uncommitted changes before Perch
+	// edited it.
+	developerEdits bool
+}
+
+func uncommitted(ctx context.Context, top, path string) (bool, error) {
+	status, err := gitCommand(ctx, top, "status", "--porcelain", "--untracked-files=all", "--", path)
+	return status != "", err
 }
 
 // confirmCommands asks the developer to confirm or correct each command,
@@ -213,10 +235,12 @@ func committedSetup(ctx context.Context, top, path string) bool {
 			return true
 		}
 	}
-	// gitCommand trims the trailing newline that withAgentSkills keeps.
-	return withAgentSkills(content+"\n") == content+"\n"
+	// gitCommand trims surrounding whitespace, which the block never changes.
+	return strings.TrimSpace(withAgentSkills(content)) == content
 }
 
+// parseProjectConfig is stricter than preflight because perch init may
+// rewrite the file, which would silently drop settings it does not know.
 func parseProjectConfig(data string) (projectConfig, error) {
 	var config projectConfig
 	if err := toml.NewDecoder(strings.NewReader(data)).DisallowUnknownFields().Decode(&config); err != nil {
@@ -235,30 +259,39 @@ func readProjectFile(top, path string) (string, error) {
 	return string(data), err
 }
 
-// writeProjectFile refuses to write through a symlink, which could point
-// outside the Project.
-func writeProjectFile(top, path, content string) error {
-	target := filepath.Join(top, path)
-	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+// checkWritable refuses a path that is, or is beneath, a symlink, which
+// could point outside the Project.
+func checkWritable(top, path string) error {
+	if err := refuseSymlinkedParents(top, path); err != nil {
+		return fmt.Errorf("%s %w; Perch does not write through links", path, err)
+	}
+	if info, err := os.Lstat(filepath.Join(top, path)); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s is a symlink; Perch does not write through links", path)
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-		return err
-	}
-	return os.WriteFile(target, []byte(content), 0644)
+	return nil
 }
 
-// commitSetup asks once to commit exactly paths, so changes the developer
-// has staged stay out of the commit, and otherwise shows how to commit them.
-func commitSetup(ctx context.Context, terminal Terminal, top string, paths []string) (string, error) {
+// commitSetup asks once to commit exactly files, so changes the developer
+// has staged elsewhere stay out of the commit, and otherwise shows how to
+// commit them.
+func commitSetup(ctx context.Context, terminal Terminal, top string, files []setupFile) (string, error) {
 	branch, err := gitCommand(ctx, top, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
 		branch = "a detached HEAD"
 	}
+	var paths []string
+	list := "Project setup changed:\n"
+	for _, file := range files {
+		paths = append(paths, file.path)
+		list += "  " + file.path
+		if file.developerEdits {
+			list += " (including your uncommitted changes to it)"
+		}
+		list += "\n"
+	}
 	add := append([]string{"add", "--"}, paths...)
 	commit := append([]string{"commit", "-m", "Perch: Project setup", "--"}, paths...)
-	if err := terminal.Show(fmt.Sprintf("Project setup changed:\n  %s\nCommit these Project setup files on %s? [yes/no]\n",
-		strings.Join(paths, "\n  "), branch)); err != nil {
+	if err := terminal.Show(fmt.Sprintf("%sCommit these Project setup files on %s? [yes/no]\n", list, branch)); err != nil {
 		return "", err
 	}
 	answer, err := terminal.Answer(ctx)
@@ -266,8 +299,8 @@ func commitSetup(ctx context.Context, terminal Terminal, top string, paths []str
 		return "", err
 	}
 	if !strings.EqualFold(strings.TrimSpace(answer), "yes") {
-		if err := terminal.Show(fmt.Sprintf("Not committed. perch feature needs these files committed; in %s run:\n  git %s\n  git commit -m \"Perch: Project setup\" -- %s\n",
-			top, strings.Join(add, " "), strings.Join(paths, " "))); err != nil {
+		if err := terminal.Show(fmt.Sprintf("Not committed. perch feature needs these files committed; run:\n  %s\n  %s\n",
+			shellCommand(top, add), shellCommand(top, commit))); err != nil {
 			return "", err
 		}
 		return "set up, not committed.", nil
@@ -279,6 +312,22 @@ func commitSetup(ctx context.Context, terminal Terminal, top string, paths []str
 		return "", err
 	}
 	return fmt.Sprintf("set up and committed on %s.", branch), nil
+}
+
+// shellCommand renders git -C top args for the developer to paste.
+func shellCommand(top string, args []string) string {
+	words := []string{"git", "-C", shellQuote(top)}
+	for _, arg := range args {
+		words = append(words, shellQuote(arg))
+	}
+	return strings.Join(words, " ")
+}
+
+func shellQuote(word string) string {
+	if word != "" && strings.Trim(word, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-") == "" {
+		return word
+	}
+	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
 // instructionsFile picks the agent instructions file to edit, relative to
