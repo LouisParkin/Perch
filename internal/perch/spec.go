@@ -13,7 +13,14 @@ import (
 	mdtext "github.com/yuin/goldmark/text"
 )
 
-var htmlComment = regexp.MustCompile(`(?s)<!--(?:>|->|.*?-->|.*)`)
+// maxSpecBytes bounds the model-written Spec, because Markdown parsing can be
+// superlinear on adversarial input.
+const maxSpecBytes = 256 << 10
+
+// htmlMarkup matches what an HTML block renders without text: comments,
+// including the empty <!--> and <!---> forms and an unclosed comment running
+// to the end, and tags, CDATA sections and processing instructions.
+var htmlMarkup = regexp.MustCompile(`(?s)<!--(?:>|->|.*?-->|.*)|<[^>]*>`)
 
 func readSpec(worktree string) (string, error) {
 	path := specPath(worktree)
@@ -31,10 +38,16 @@ func readSpec(worktree string) (string, error) {
 		if (i < len(parts)-1 && !info.IsDir()) || (i == len(parts)-1 && !info.Mode().IsRegular()) {
 			return "", fmt.Errorf("spec: %s must be a regular file beneath real directories", path)
 		}
+		if i == len(parts)-1 && info.Size() > maxSpecBytes {
+			return "", fmt.Errorf("spec: %s is larger than %d KiB", path, maxSpecBytes>>10)
+		}
 	}
 	data, err := os.ReadFile(full)
 	if err != nil {
 		return "", fmt.Errorf("spec: read Spec %s: %w", path, err)
+	}
+	if len(data) > maxSpecBytes {
+		return "", fmt.Errorf("spec: %s is larger than %d KiB", path, maxSpecBytes>>10)
 	}
 	if !hasTestSeams(string(data)) {
 		return "", fmt.Errorf("spec: %s must have a nonempty test-seams section under a Markdown heading named 'Test seams'", path)
@@ -69,8 +82,7 @@ func refuseUnreviewedChanges(ctx context.Context, worktree, spec string) error {
 
 // hasTestSeams reports whether text, read as CommonMark, has a top-level
 // heading named "Test seams" followed by visible content before the next
-// heading of the same or a higher level. HTML comments, thematic breaks and
-// empty blocks are not content.
+// heading of the same or a higher level.
 func hasTestSeams(text string) bool {
 	source := []byte(text)
 	document := goldmark.DefaultParser().Parse(mdtext.NewReader(source))
@@ -80,37 +92,53 @@ func hasTestSeams(text string) bool {
 			if heading.Level <= sectionLevel {
 				sectionLevel = 0
 			}
-			title := strings.ReplaceAll(blockText(heading, source), "-", " ")
+			title := strings.Join(strings.Fields(strings.ReplaceAll(visibleText(heading, source), "-", " ")), " ")
 			if sectionLevel == 0 && strings.EqualFold(title, "test seams") {
 				sectionLevel = heading.Level
 			}
 			continue
 		}
-		if sectionLevel > 0 && node.Kind() != ast.KindThematicBreak && blockText(node, source) != "" {
+		if sectionLevel > 0 && strings.TrimSpace(visibleText(node, source)) != "" {
 			return true
 		}
 	}
 	return false
 }
 
-// blockText returns the source text of a block and its nested blocks with HTML
-// comments removed and surrounding whitespace trimmed.
-func blockText(node ast.Node, source []byte) string {
+// visibleText returns the text a block renders: inline text and code, but not
+// markup, raw HTML or link reference definitions.
+func visibleText(node ast.Node, source []byte) string {
 	var text strings.Builder
-	if node.Type() == ast.TypeBlock && node.Kind() != ast.KindThematicBreak {
-		lines := node.Lines()
+	switch n := node.(type) {
+	case *ast.FencedCodeBlock, *ast.CodeBlock:
+		lines := n.Lines()
 		for i := 0; i < lines.Len(); i++ {
 			segment := lines.At(i)
 			text.Write(segment.Value(source))
 		}
-		if block, ok := node.(*ast.HTMLBlock); ok && block.HasClosure() {
-			text.Write(block.ClosureLine.Value(source))
+	case *ast.HTMLBlock:
+		var raw strings.Builder
+		lines := n.Lines()
+		for i := 0; i < lines.Len(); i++ {
+			segment := lines.At(i)
+			raw.Write(segment.Value(source))
 		}
+		if n.HasClosure() {
+			raw.Write(n.ClosureLine.Value(source))
+		}
+		text.WriteString(htmlMarkup.ReplaceAllString(raw.String(), ""))
+	case *ast.Text:
+		text.Write(n.Segment.Value(source))
+		if n.SoftLineBreak() || n.HardLineBreak() {
+			text.WriteByte(' ')
+		}
+	case *ast.String:
+		text.Write(n.Value)
+	case *ast.AutoLink:
+		text.Write(n.Label(source))
 	}
 	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-		if child.Type() == ast.TypeBlock {
-			text.WriteString(" " + blockText(child, source))
-		}
+		text.WriteString(visibleText(child, source))
 	}
-	return strings.TrimSpace(htmlComment.ReplaceAllString(text.String(), ""))
+	return text.String()
 }

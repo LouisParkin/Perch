@@ -172,6 +172,10 @@ func TestFeatureSpecAcceptsTestSeamsContent(t *testing.T) {
 		{"indented comment before text", "# Feature\n\n## Test seams\n  <!-- x -->\nThe HTTP handler returns 429.\n"},
 		{"empty comment before text", "# Feature\n\n<!-->\n## Test seams\nThe HTTP handler returns 429.\n"},
 		{"CRLF setext heading", "# Feature\r\n\r\nTest seams\r\n----------\r\nThe HTTP boundary returns 429.\r\n"},
+		{"comment-only code block", "# Feature\n\n## Test seams\n```html\n<!-- x -->\n```\n"},
+		{"multi-line setext heading", "# Feature\n\nTest\nseams\n---\nThe HTTP boundary returns 429.\n"},
+		{"heading with markup", "# Feature\n\n## **Test** `seams`\nThe HTTP boundary returns 429.\n"},
+		{"heading with extra spaces", "# Feature\n\n## Test  seams\nThe HTTP boundary returns 429.\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project, config := newProject(t, "true")
@@ -186,8 +190,7 @@ func TestFeatureSpecAcceptsTestSeamsContent(t *testing.T) {
 				t.Fatalf("Spec has test-seams content: %v", err)
 			}
 			if !strings.Contains(git(t, project, "log", "-1", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: spec") ||
-				git(t, project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/spec.md") !=
-					strings.TrimSpace(strings.ReplaceAll(test.spec, "\r\n", "\n")) {
+				git(t, project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/spec.md") != strings.TrimSpace(test.spec) {
 				t.Fatal("approved Spec was not checkpointed")
 			}
 		})
@@ -231,6 +234,9 @@ func TestFeatureSpecRejectsInvalidArtifacts(t *testing.T) {
 		{"indented code above a break", "# Feature\n\n    Test seams\n---\nNot a section.\n", "test-seams section"},
 		{"setext heading with an inline comment", "# Feature\n\n## Test seams\nOut of\nscope <!-- x -->\n---\nNothing else.\n", "test-seams section"},
 		{"CRLF setext heading only", "# Feature\r\n\r\n## Test seams\r\nOut of scope\r\n---\r\nNothing else.\r\n", "test-seams section"},
+		{"link reference definition only", "# Feature\n\n## Test seams\n[a]: http://example.invalid\n", "test-seams section"},
+		{"empty HTML only", "# Feature\n\n## Test seams\n<div></div>\n\n<span></span>\n\n<?x?>\n\n<![CDATA[]]>\n", "test-seams section"},
+		{"oversized", "# Feature\n\n## Test seams\nThe HTTP handler returns 429.\n" + strings.Repeat("[a](", 80<<10), "larger than"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")

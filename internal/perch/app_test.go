@@ -575,6 +575,9 @@ func newProject(t *testing.T, testCommand string) (string, string) {
 	git(t, project, "init", "-q")
 	git(t, project, "config", "user.name", "Perch Test")
 	git(t, project, "config", "user.email", "perch@example.invalid")
+	// Keep test repositories independent of the developer's global Git config.
+	git(t, project, "config", "core.autocrlf", "false")
+	git(t, project, "config", "commit.gpgsign", "false")
 	write(t, filepath.Join(project, ".gitignore"), ".perch/\n")
 	write(t, filepath.Join(project, ".perch.toml"), fmt.Sprintf("[commands]\ntest = %q\n", testCommand))
 	write(t, filepath.Join(project, "README.md"), "A sample Project.\n")

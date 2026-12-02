@@ -90,11 +90,12 @@ Project ignores `.scratch/`; other ignored files are not force-added.
 
 A missing Spec, a symlinked path, or a missing/empty `## Test seams` section fails
 the Stage without a Spec Checkpoint; if no Spec was written, Perch shows the
-model's reply instead. The Spec is read as CommonMark: the heading must be a
-top-level Markdown heading (any level or capitalization), not prose, a fenced
-example or an HTML comment. The section needs visible content before the next
-heading of the same or higher level, which may be a fenced block; comments and
-thematic breaks don't count. Changes to the file while approval
+model's reply instead. The Spec is read as CommonMark and may be at most
+256 KiB. The heading must be a top-level Markdown heading (any level or
+capitalization) whose text is "Test seams", not prose, a fenced example or an
+HTML comment. The section needs visible text or code before the next heading of
+the same or higher level; markup alone, such as comments, empty HTML, link
+reference definitions or thematic breaks, doesn't count. Changes to the file while approval
 is pending, or any other changed or new file in the Run worktree, also prevent
 checkpointing unseen content. Earlier Checkpoints are retained;
 resume is not implemented yet.
