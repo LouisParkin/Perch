@@ -1,0 +1,216 @@
+package perch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const routeLocal = "local"
+
+const (
+	// charsPerToken undercounts the ~4 characters per token of English so
+	// code and markup are not underestimated.
+	charsPerToken = 3
+	fitMargin     = 1.25
+)
+
+// route is the Router (#8): the Local model or the Cloud slot for a call.
+// fits says whether a short prompt fits the time budget.
+func route(stage, tier, difficulty string, fits bool) string {
+	switch stage {
+	case "rate":
+		if tier != tierCloudOnly && fits {
+			return routeLocal
+		}
+		return "fast"
+	case "implement":
+		if difficulty == "hard" {
+			return "frontier"
+		}
+		return "workhorse"
+	}
+	panic("route: unknown Stage " + stage)
+}
+
+// localSnapshot is the Tier a Run took when it started.
+type localSnapshot struct {
+	localMeasurement
+	// Unavailable is why the endpoint stopped answering during the Run.
+	Unavailable string `json:"unavailable,omitempty"`
+}
+
+func estimateTokens(prompt string) float64 {
+	return float64((len(prompt)+charsPerToken-1)/charsPerToken) * fitMargin
+}
+
+// shortCalls sends Perch-built prompts to the Local model or a Cloud slot as
+// the Router decides, keeping the per-route usage for the Stage report.
+type shortCalls struct {
+	config  machineConfig
+	options Options
+	base    StageRequest
+	claude  string
+	runDir  string
+	state   *runState
+	redact  func(string) string
+	routes  []string
+	calls   map[string]int
+	usage   map[string]*Usage
+	elapsed map[string]time.Duration
+}
+
+type shortCall struct {
+	stage  string
+	name   string
+	ticket string
+	prompt string
+	// maxTokens bounds the Local reply, and with the decode speed its deadline.
+	maxTokens int
+	// check validates the reply; a Local reply that fails it retries on the
+	// Stage's cloud-only slot.
+	check func(string) bool
+}
+
+func newShortCalls(config machineConfig, options Options, base StageRequest, runDir string, state *runState, redact func(string) string) *shortCalls {
+	return &shortCalls{config: config, options: options, base: base, claude: filepath.Dir(base.ConfigDirectory),
+		runDir: runDir, state: state, redact: redact, calls: map[string]int{}, usage: map[string]*Usage{}, elapsed: map[string]time.Duration{}}
+}
+
+func (s *shortCalls) tier() string {
+	if s.state.Local == nil || s.state.Local.Unavailable != "" {
+		return tierCloudOnly
+	}
+	return s.state.Tier
+}
+
+func (s *shortCalls) fits(prompt string) bool {
+	if s.state.Local == nil {
+		return false
+	}
+	return estimateTokens(prompt) <= s.config.Local.TimeBudget.Seconds()*s.state.Local.Prefill
+}
+
+func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
+	if s.usage[route] == nil {
+		s.usage[route] = &Usage{}
+		s.routes = append(s.routes, route)
+	}
+	s.calls[route]++
+	s.usage[route].add(usage)
+	s.elapsed[route] += elapsed
+}
+
+// call returns the reply to one short prompt.
+func (s *shortCalls) call(ctx context.Context, c shortCall) (string, error) {
+	slot := route(c.stage, s.tier(), "", s.fits(c.prompt))
+	name := c.name
+	if slot == routeLocal {
+		reply, failure, err := s.local(ctx, c)
+		if err != nil {
+			return "", err
+		}
+		if failure == nil && c.check(reply) {
+			return reply, nil
+		}
+		slot = route(c.stage, tierCloudOnly, "", false)
+		name += "-" + slot
+		if !errors.Is(failure, errLocalUnavailable) {
+			reason := "failed check: " + s.redact(firstLine(reply))
+			if failure != nil {
+				reason = s.redact(failure.Error())
+			}
+			s.state.Escalations = append(s.state.Escalations, failedAttempt{Stage: c.stage, Ticket: c.ticket,
+				Slot: routeLocal, Attempt: 1, Reason: reason, Next: slot})
+		}
+	}
+	request := s.base
+	request.Stage, request.Slot, request.Cloud = c.stage, slot, s.config.slot(slot)
+	request.ConfigDirectory = filepath.Join(s.claude, name)
+	request.Prompt = c.prompt
+	start := s.options.Clock.Now()
+	turn, err := s.options.Runner.Start(ctx, request)
+	s.tally(slot, turn.Usage, s.options.Clock.Now().Sub(start))
+	if recordErr := recordTurn(s.runDir, name, turn, s.state, s.redact); recordErr != nil {
+		return "", recordErr
+	}
+	return turn.Text, err
+}
+
+// local makes the Local call and returns its reply or why it failed; err is
+// fatal to the Run. An endpoint that stops answering moves the rest of the
+// Run to the cloud-only column, which is routing, not Escalation.
+func (s *shortCalls) local(ctx context.Context, c shortCall) (string, error, error) {
+	snapshot := s.state.Local
+	deadline := s.config.Local.TimeBudget.Duration +
+		time.Duration(float64(c.maxTokens)/snapshot.Decode*float64(time.Second))
+	callCtx, cancel := context.WithTimeout(ctx, deadline)
+	start := s.options.Clock.Now()
+	reply, failure := message(callCtx, s.config.Local, snapshot.Model, c.prompt, c.maxTokens)
+	elapsed := s.options.Clock.Now().Sub(start)
+	expired := errors.Is(callCtx.Err(), context.DeadlineExceeded) || elapsed > deadline
+	cancel()
+	unavailable := errors.Is(failure, errLocalUnavailable)
+	if !unavailable {
+		s.tally(routeLocal+" "+snapshot.Model, reply.Usage, elapsed)
+		s.state.LocalCalls++
+		s.state.LocalUsage.add(reply.Usage)
+	}
+	if err := recordTurn(s.runDir, c.name, Turn{Transcript: reply.Transcript, Usage: reply.Usage}, s.state, s.redact); err != nil {
+		return "", nil, err
+	}
+	if ctx.Err() != nil {
+		return "", nil, ctx.Err()
+	}
+	switch {
+	case expired:
+		return "", fmt.Errorf("deadline of %s exceeded", deadline.Round(time.Second)), nil
+	case unavailable:
+		snapshot.Unavailable = s.redact(failure.Error())
+		return "", failure, s.options.Terminal.Show(fmt.Sprintf(
+			"Local endpoint became unavailable (%s); the rest of the Run uses the cloud-only Tier.\n", snapshot.Unavailable))
+	}
+	return reply.Text, failure, nil
+}
+
+// report is one Stage report line per route, Local first.
+func (s *shortCalls) report(stage string) string {
+	var b strings.Builder
+	for _, local := range []bool{true, false} {
+		for _, r := range s.routes {
+			if strings.HasPrefix(r, routeLocal+" ") == local {
+				b.WriteString(stageReport(stage, r, s.calls[r], *s.usage[r], s.elapsed[r]))
+			}
+		}
+	}
+	for _, f := range s.state.Escalations {
+		if f.Stage == stage {
+			fmt.Fprintf(&b, "Escalation: %s Ticket %s on the Local model: %s; retried on %s\n", stage, f.Ticket, f.Reason, f.Next)
+		}
+	}
+	return b.String()
+}
+
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	return line
+}
+
+// localSummary is the Run's Local share, with the Cloud spend it avoided
+// estimated at workhorse rates.
+func localSummary(config machineConfig, state runState) string {
+	if config.Local == nil {
+		return ""
+	}
+	prices := config.Slots["workhorse"]
+	summary := fmt.Sprintf("Local endpoint: %d calls, %d input tokens, %d output tokens; ",
+		state.LocalCalls, state.LocalUsage.Input, state.LocalUsage.Output)
+	if prices.InputPrice == 0 && prices.OutputPrice == 0 {
+		return summary + "avoided spend unknown (set slots.workhorse input_price and output_price).\n"
+	}
+	avoided := (float64(state.LocalUsage.Input)*prices.InputPrice + float64(state.LocalUsage.Output)*prices.OutputPrice) / 1e6
+	return summary + fmt.Sprintf("avoided spend about $%.4f (Local tokens at workhorse rates).\n", avoided)
+}

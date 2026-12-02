@@ -3,10 +3,12 @@ package perch
 import (
 	"bytes"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -39,6 +41,35 @@ type machineConfig struct {
 	Skills struct {
 		Directory string `toml:"directory"`
 	} `toml:"skills"`
+	// Local is nil when no Local endpoint is configured: the cloud-only Tier.
+	Local *localConfig `toml:"local"`
+}
+
+type localConfig struct {
+	Mode       string         `toml:"mode"`
+	URL        string         `toml:"url"`
+	APIKeyEnv  string         `toml:"api_key_env"`
+	TimeBudget duration       `toml:"time_budget"`
+	Thresholds tierThresholds `toml:"thresholds"`
+}
+
+// tierThresholds are the Spec's Tier conditions; zero means the default.
+type tierThresholds struct {
+	LightDecode float64 `toml:"light_min_decode"`
+	FullPrefill float64 `toml:"full_min_prefill"`
+	FullDecode  float64 `toml:"full_min_decode"`
+	FullContext int     `toml:"full_min_context"`
+}
+
+type duration struct{ time.Duration }
+
+func (d *duration) UnmarshalText(text []byte) error {
+	value, err := time.ParseDuration(string(text))
+	if err != nil {
+		return err
+	}
+	d.Duration = value
+	return nil
 }
 
 func loadConfig(path string) (machineConfig, error) {
@@ -72,6 +103,12 @@ func loadConfig(path string) (machineConfig, error) {
 		if !valid || model != settings.Model {
 			return config, fmt.Errorf("slots.%s.model must be an exact model ID or inference-profile ARN, not an alias", slot)
 		}
+		if settings.InputPrice < 0 || settings.OutputPrice < 0 {
+			return config, fmt.Errorf("slots.%s prices must not be negative", slot)
+		}
+	}
+	if err := config.Local.validate(); err != nil {
+		return config, err
 	}
 	switch config.Cloud.Auth {
 	case "api-key":
@@ -144,4 +181,58 @@ func (c machineConfig) frontier() CloudSlotConfig {
 		Auth: c.Cloud.Auth, Model: c.Slots["frontier"].Model,
 		APIKeyEnv: c.Cloud.APIKeyEnv, Profile: c.Cloud.Profile, Region: c.Cloud.Region,
 	}
+}
+
+func (l *localConfig) validate() error {
+	if l == nil {
+		return nil
+	}
+	switch l.Mode {
+	case "external":
+	case "", "managed":
+		return fmt.Errorf("local.mode = \"managed\" is not available yet; set local.mode = \"external\" and local.url")
+	default:
+		return fmt.Errorf("local.mode must be external")
+	}
+	endpoint, err := url.Parse(l.URL)
+	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" ||
+		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return fmt.Errorf("local.url must be an http or https URL without credentials, such as http://gpu-box:8000")
+	}
+	l.URL = strings.TrimSuffix(l.URL, "/")
+	if l.APIKeyEnv != "" && !environmentName.MatchString(l.APIKeyEnv) {
+		return fmt.Errorf("local.api_key_env must be an environment variable name")
+	}
+	if l.TimeBudget.Duration < 0 {
+		return fmt.Errorf("local.time_budget must not be negative")
+	}
+	if l.TimeBudget.Duration == 0 {
+		l.TimeBudget.Duration = 60 * time.Second
+	}
+	t := &l.Thresholds
+	if t.LightDecode < 0 || t.FullPrefill < 0 || t.FullDecode < 0 || t.FullContext < 0 {
+		return fmt.Errorf("local.thresholds must not be negative")
+	}
+	if t.LightDecode == 0 {
+		t.LightDecode = 5
+	}
+	if t.FullPrefill == 0 {
+		t.FullPrefill = 1000
+	}
+	if t.FullDecode == 0 {
+		t.FullDecode = 30
+	}
+	if t.FullContext == 0 {
+		t.FullContext = 64 << 10
+	}
+	return nil
+}
+
+// redactor scrubs the configured credentials and key-like strings.
+func (c machineConfig) redactor() func(string) string {
+	names := []string{c.Cloud.APIKeyEnv}
+	if c.Local != nil && c.Local.APIKeyEnv != "" {
+		names = append(names, c.Local.APIKeyEnv)
+	}
+	return redactor(names...)
 }

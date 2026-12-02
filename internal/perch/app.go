@@ -17,19 +17,19 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			err = fmt.Errorf("%s", redact(err.Error()))
 		}
 	}()
-	if len(args) == 1 && args[0] == "init" {
+	if len(args) >= 1 && args[0] == "init" && (len(args) == 1 || (len(args) == 2 && args[1] == "--remeasure")) {
 		config, configErr := loadConfig(options.ConfigFile)
 		if configErr == nil {
-			redact = redactor(config.Cloud.APIKeyEnv)
+			redact = config.redactor()
 		}
-		return initMachine(ctx, options, config, configErr, redact)
+		return initMachine(ctx, options, config, configErr, len(args) == 2, redact)
 	}
 	if len(args) == 1 && args[0] == bedrockCheckCommand {
 		return checkBedrockHere(ctx)
 	}
 	feature := len(args) == 2 && args[0] == "feature" && strings.TrimSpace(args[1]) != ""
 	if !feature && !(args0(args) == "resume" && len(args) <= 2) {
-		return fmt.Errorf("usage: perch init | perch feature \"<description>\" | perch resume [<run>]")
+		return fmt.Errorf("usage: perch init [--remeasure] | perch feature \"<description>\" | perch resume [<run>]")
 	}
 	if options.Runner == nil || options.Terminal == nil || options.Forge == nil || options.Clock == nil {
 		return fmt.Errorf("Stage runner, Terminal, Forge and Clock are required")
@@ -38,7 +38,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
-	redact = redactor(config.Cloud.APIKeyEnv)
+	redact = config.redactor()
 	if err := config.requireSlots(); err != nil {
 		return err
 	}
@@ -80,6 +80,14 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 		defer unlock()
+	}
+	// A resumed Run keeps its Tier snapshot; one that lost state.json takes a new one.
+	if state.Tier == "" {
+		snapshot, err := snapshotTier(ctx, config, options, redact)
+		if err != nil {
+			return err
+		}
+		state.Tier, state.Local = snapshot.Tier, snapshot.Local
 	}
 	if err := saveState(stateFile, state, redact); err != nil {
 		return err
@@ -158,7 +166,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	return options.Terminal.Show(runReport(state))
+	return options.Terminal.Show(localSummary(config, state) + runReport(config, state))
 }
 
 func args0(args []string) string {
@@ -337,4 +345,22 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 		}
 		turn, turnErr = options.Runner.Continue(ctx, request, turn.SessionID, answer)
 	}
+}
+
+// snapshotTier starts a Run's state with the Local endpoint's Tier, measured
+// now if the endpoint changed since perch init.
+func snapshotTier(ctx context.Context, config machineConfig, options Options, redact func(string) string) (runState, error) {
+	state := runState{Tier: tierCloudOnly}
+	if config.Local == nil {
+		return state, nil
+	}
+	measured, _, unavailable, err := acquireLocal(ctx, config.Local, options.Clock, false)
+	if err != nil {
+		return state, err
+	}
+	if unavailable != nil {
+		return state, options.Terminal.Show(redact(fmt.Sprintf("Local endpoint: %s is unavailable (%v); this Run uses the cloud-only Tier.\n", config.Local.URL, unavailable)))
+	}
+	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
+	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
 }

@@ -165,7 +165,7 @@ func (b *budgetRunner) charge(stage, slot string, usage Usage, elapsed time.Dura
 
 // runReport is the end-of-Run summary of the ledger. Input tokens include
 // cache writes and reads; the cache share is reads over all input.
-func runReport(state runState) string {
+func runReport(config machineConfig, state runState) string {
 	var b strings.Builder
 	b.WriteString("Run report:\n")
 	escalations := 0
@@ -189,7 +189,9 @@ func runReport(state runState) string {
 			n, plural(n, "Escalation", "Escalations"), e.Cost, e.Elapsed)
 	}
 	fmt.Fprintf(&b, "Cloud cost: $%.2f\n", state.Cost)
-	b.WriteString("Avoided spend: $0.00\n")
+	prices := config.Slots["workhorse"]
+	avoided := (float64(state.LocalUsage.Input)*prices.InputPrice + float64(state.LocalUsage.Output)*prices.OutputPrice) / 1e6
+	fmt.Fprintf(&b, "Avoided spend: $%.2f (Local tokens at workhorse rates)\n", avoided)
 	return b.String()
 }
 

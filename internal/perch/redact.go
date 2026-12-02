@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -17,12 +18,12 @@ var sensitiveField = regexp.MustCompile(`(?i)^` + credentialNames + `$`)
 
 type redaction struct{ secrets []string }
 
-func redactor(credentialEnv string) func(string) string {
+func redactor(credentialEnvs ...string) func(string) string {
 	var secrets []string
 	for _, entry := range os.Environ() {
 		key, value, _ := strings.Cut(entry, "=")
 		upper := strings.ToUpper(key)
-		if value != "" && (key == credentialEnv || strings.Contains(upper, "TOKEN") ||
+		if value != "" && (slices.Contains(credentialEnvs, key) || strings.Contains(upper, "TOKEN") ||
 			strings.Contains(upper, "SECRET") || strings.Contains(upper, "PASSWORD") ||
 			strings.HasSuffix(upper, "_KEY")) {
 			secrets = append(secrets, value)

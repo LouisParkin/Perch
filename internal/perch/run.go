@@ -28,6 +28,11 @@ type runState struct {
 	Cap         float64       `json:"cap,omitempty"`
 	BudgetPause *budgetPause  `json:"budget_pause,omitempty"`
 	Ledger      []ledgerEntry `json:"ledger,omitempty"`
+	// Tier is the snapshot the Run took when it started.
+	Tier       string         `json:"tier"`
+	Local      *localSnapshot `json:"local,omitempty"`
+	LocalCalls int            `json:"local_calls"`
+	LocalUsage Usage          `json:"local_usage"`
 }
 
 type exchange struct {
