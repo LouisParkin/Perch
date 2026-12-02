@@ -66,8 +66,6 @@ func readWorktreeFile(worktree, path, stage, label string, limit int) ([]byte, e
 	return data, nil
 }
 
-// refuseUnreviewedChanges fails if the worktree holds any change besides the
-// approved Spec, since approving the Spec must not commit unseen files.
 // refuseUnreviewedChanges fails if the worktree has changed or new files
 // other than those the developer reviewed for this Stage.
 func refuseUnreviewedChanges(ctx context.Context, worktree, stage string, reviewed func(file string) bool) error {

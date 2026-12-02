@@ -374,7 +374,7 @@ func TestClaudeRunnerLetsImplementRunOnlyTheProjectsCommands(t *testing.T) {
 	runner, req := newClaudeProcess(t)
 	req.Stage = "implement"
 	req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-sonnet-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
-	req.AllowedCommands = []string{"go test ./...", "go vet ./..."}
+	req.AllowedCommands = []string{"go test ./...", "go vet ./...", "bundle exec rspec"}
 
 	if _, err := runner.Start(context.Background(), req); err != nil {
 		t.Fatal(err)
@@ -386,9 +386,16 @@ func TestClaudeRunnerLetsImplementRunOnlyTheProjectsCommands(t *testing.T) {
 		t.Fatalf("implement not steered to tdd with Bash: %q", args)
 	}
 	allowed, denied := argument(args, "--allowedTools"), argument(args, "--disallowedTools")
-	for _, want := range []string{"Bash(go test ./...)", "Bash(go test:*)", "Bash(go vet:*)"} {
-		if !strings.Contains(allowed, want) {
+	rules := strings.Split(allowed, ",")
+	for _, want := range []string{"Bash(go test ./...)", "Bash(go test ./...:*)", "Bash(go vet ./...:*)", "Bash(bundle exec rspec:*)"} {
+		if !slices.Contains(rules, want) {
 			t.Errorf("--allowedTools lacks %q: %s", want, allowed)
+		}
+	}
+	// A launcher prefix such as "bundle exec" would let the model run anything.
+	for _, wider := range []string{"Bash(go test:*)", "Bash(bundle exec:*)"} {
+		if slices.Contains(rules, wider) {
+			t.Errorf("--allowedTools allows more than the configured command: %q", wider)
 		}
 	}
 	for _, want := range []string{"Bash(git push:*)", "Bash(git commit:*)", "Bash(gh:*)", "Bash(curl:*)", "WebFetch"} {
