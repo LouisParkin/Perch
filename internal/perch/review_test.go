@@ -306,3 +306,16 @@ func TestFeatureFixWithNothingToChangeStillCommitsAFixCheckpoint(t *testing.T) {
 		t.Fatal("want an empty fix Checkpoint")
 	}
 }
+
+func TestFeatureFixNamesItselfWhenTheProjectCommandsCannotBeRead(t *testing.T) {
+	run := runFeatureThroughFix(t, func(r *planRunner) {
+		r.attempts = []attempt{{files: map[string]string{"limiter.go": "implemented\n", ".perch.toml": "[commands\n"}, reply: "Done."}}
+	})
+
+	if run.err == nil || !strings.HasPrefix(run.err.Error(), "fix: parse the committed .perch.toml") {
+		t.Fatalf("want a fix error about .perch.toml, got %v", run.err)
+	}
+	if len(run.runner.fixes) != 0 || checkpointCommit(t, run.project, "Perch: fix") != "" {
+		t.Fatal("fix ran without readable Project commands")
+	}
+}

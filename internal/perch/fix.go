@@ -12,7 +12,7 @@ import (
 // at the review Checkpoint.
 func fixStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
 	worktree := request.Directory
-	test, allowed, err := projectCommands(worktree)
+	test, allowed, err := projectCommands(worktree, "fix")
 	if err != nil {
 		return err
 	}

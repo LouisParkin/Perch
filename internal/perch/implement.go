@@ -87,8 +87,9 @@ func dependencyOrder(tickets []planTicket) ([]planTicket, error) {
 	return order, nil
 }
 
-// projectCommands reads the committed Project commands from the worktree.
-func projectCommands(worktree string) (test string, allowed []string, err error) {
+// projectCommands reads the committed Project commands from the worktree for
+// the named Stage.
+func projectCommands(worktree, stage string) (test string, allowed []string, err error) {
 	var config struct {
 		Commands struct {
 			Test  string `toml:"test"`
@@ -98,10 +99,10 @@ func projectCommands(worktree string) (test string, allowed []string, err error)
 	}
 	data, err := os.ReadFile(filepath.Join(worktree, ".perch.toml"))
 	if err != nil {
-		return "", nil, fmt.Errorf("implement: read the committed .perch.toml: %w", err)
+		return "", nil, fmt.Errorf("%s: read the committed .perch.toml: %w", stage, err)
 	}
 	if err := toml.NewDecoder(bytes.NewReader(data)).Decode(&config); err != nil {
-		return "", nil, fmt.Errorf("implement: parse the committed .perch.toml: %w", err)
+		return "", nil, fmt.Errorf("%s: parse the committed .perch.toml: %w", stage, err)
 	}
 	for _, command := range []string{config.Commands.Test, config.Commands.Build, config.Commands.Lint} {
 		if strings.TrimSpace(command) != "" {
@@ -157,7 +158,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	if err != nil {
 		return err
 	}
-	test, allowed, err := projectCommands(worktree)
+	test, allowed, err := projectCommands(worktree, "implement")
 	if err != nil {
 		return err
 	}
