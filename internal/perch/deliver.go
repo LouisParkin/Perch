@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -109,6 +110,13 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 	onlyPR := func(file string) bool { return file == reviewed }
 	if err := refuseUnreviewedChanges(ctx, worktree, "deliver", onlyPR); err != nil {
 		return fmt.Errorf("%w (the PR-text call may write only pr.md)", err)
+	}
+	// pr.md is committed and pushed, so it must hold what the developer sees.
+	if redacted := redact(text); redacted != text {
+		if err := os.WriteFile(filepath.Join(worktree, prPath(worktree)), []byte(redacted), 0o644); err != nil {
+			return fmt.Errorf("deliver: redact pr.md: %w", err)
+		}
+		text = redacted
 	}
 	stat, err := gitCommand(ctx, worktree, "diff", "--stat", base+"..HEAD")
 	if err != nil {

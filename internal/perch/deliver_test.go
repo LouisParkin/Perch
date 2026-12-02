@@ -249,6 +249,25 @@ func TestFeatureDeliverRetriedAfterTheCheckpointPushFailsKeepsOneCheckpoint(t *t
 	}
 }
 
+func TestFeatureDeliverCommitsTheRedactedDescription(t *testing.T) {
+	pr := ".scratch/add-rate-limiting/pr.md"
+	secret := "sk-ant-private-example"
+	run := runFeatureToDeliver(t, func(r *planRunner, _ *recordingForge, _ *scriptedTerminal) {
+		r.deliverRun = &attempt{files: map[string]string{pr: "# Rate-limit Visits\n\n## Summary\n\nTested with " + secret + ".\n"}, reply: "Done."}
+	}, "/approve")
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	committed := git(t, run.project, "show", checkpointCommit(t, run.project, "Perch: deliver")+":"+pr)
+	if strings.Contains(committed, secret) || !strings.Contains(committed, "[REDACTED]") {
+		t.Fatalf("pr.md was committed unredacted:\n%s", committed)
+	}
+	if strings.Contains(run.terminal.output.String(), secret) || strings.Contains(run.forge.calls[0].Body, secret) {
+		t.Fatal("the credential reached the developer or the Forge")
+	}
+}
+
 func TestFeatureDeliverRefusesAnUnusableDescription(t *testing.T) {
 	pr := ".scratch/add-rate-limiting/pr.md"
 	for _, tt := range []struct {
