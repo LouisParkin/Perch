@@ -706,6 +706,9 @@ type machineFixture struct {
 	sts             *stsServer
 	clock           perch.Clock
 	colibri         perch.Colibri
+	release         *releaseServer
+	models          *modelServer
+	osRelease       string
 }
 
 // newMachine isolates HOME and PATH so the developer's own Claude Code,
@@ -728,6 +731,10 @@ func newMachine(t *testing.T) *machineFixture {
 	m.skills = newSkillsServer(t)
 	m.anthropic = newAnthropicServer(t)
 	m.sts = newSTSServer(t)
+	m.release = newReleaseServer(t)
+	m.models = newModelServer(t)
+	m.osRelease = filepath.Join(home, "os-release")
+	write(t, m.osRelease, "NAME=\"openSUSE Tumbleweed\"\nID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n")
 	write(t, m.config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_INIT_KEY\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n")
 	t.Setenv("PERCH_INIT_KEY", "sk-ant-init-private-value")
 	return m
@@ -759,6 +766,7 @@ func (m *machineFixture) init(flags ...string) error {
 	return perch.Execute(context.Background(), append([]string{"init"}, flags...), perch.Options{
 		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: clock, Colibri: m.colibri,
 		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url, DownloadTimeout: m.downloadTimeout,
+		ColibriRelease: &m.release.pin, LocalModels: m.models.models, ModelURL: m.models.url, OSRelease: m.osRelease,
 	})
 }
 
@@ -767,6 +775,13 @@ type recordingMachine struct {
 	installs    []string
 	fail        error
 	installInto string
+	packages    [][]string
+	packageFail error
+}
+
+func (r *recordingMachine) InstallPackages(_ context.Context, command []string) error {
+	r.packages = append(r.packages, command)
+	return r.packageFail
 }
 
 func (r *recordingMachine) InstallClaudeCode(_ context.Context, version string) error {

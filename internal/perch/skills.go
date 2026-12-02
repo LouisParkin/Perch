@@ -82,7 +82,7 @@ func ensureSkills(ctx context.Context, pin SkillsArchive, timeout time.Duration)
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return "", false, err
 	}
-	unlock, err := lockSkills(ctx, filepath.Dir(parent), timeout)
+	unlock, err := lockInstall(ctx, filepath.Join(filepath.Dir(parent), ".skills.lock"), "the Skills", timeout)
 	if err != nil {
 		return "", false, err
 	}
@@ -110,7 +110,7 @@ func ensureSkills(ctx context.Context, pin SkillsArchive, timeout time.Duration)
 	archive := filepath.Join(staging, "archive.tar.gz")
 	downloadCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	digest, err := download(downloadCtx, pin.URL, archive)
+	digest, err := download(downloadCtx, pin.URL, archive, maxSkillsArchiveBytes)
 	if errors.Is(downloadCtx.Err(), context.DeadlineExceeded) {
 		return "", false, fmt.Errorf("download Skills: no complete response within %s", timeout)
 	}
@@ -125,7 +125,7 @@ func ensureSkills(ctx context.Context, pin SkillsArchive, timeout time.Duration)
 		return "", false, fmt.Errorf("Skills archive SHA256 %s does not match the pinned %s; the download was changed or tampered with", digest, pin.SHA256)
 	}
 	tree := filepath.Join(staging, "tree")
-	if err := extractSkills(archive, tree); err != nil {
+	if err := extractTree(archive, tree, "Skills", true, maxSkillsTreeBytes); err != nil {
 		return "", false, err
 	}
 	if info, err := os.Lstat(filepath.Join(tree, "LICENSE")); err != nil || !info.Mode().IsRegular() {
@@ -147,12 +147,12 @@ func ensureSkills(ctx context.Context, pin SkillsArchive, timeout time.Duration)
 	return dir, true, nil
 }
 
-// lockSkills takes the cross-process lock that serialises Skills
-// installation, from cleaning up staging until publication. It polls so that
-// cancelling ctx still stops a waiting init, and gives up after timeout.
-func lockSkills(ctx context.Context, data string, timeout time.Duration) (func(), error) {
+// lockInstall takes the cross-process lock that serialises installing what,
+// from cleaning up staging until publication. It polls so that cancelling ctx
+// still stops a waiting init, and gives up after timeout.
+func lockInstall(ctx context.Context, lock, what string, timeout time.Duration) (func(), error) {
 	deadline := time.Now().Add(timeout)
-	file, err := os.OpenFile(filepath.Join(data, ".skills.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -163,16 +163,16 @@ func lockSkills(ctx context.Context, data string, timeout time.Duration) (func()
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			file.Close()
-			return nil, fmt.Errorf("lock Skills installation: %w", err)
+			return nil, fmt.Errorf("lock the installation of %s: %w", what, err)
 		}
 		if time.Now().After(deadline) {
 			file.Close()
-			return nil, fmt.Errorf("another perch init has been installing the Skills for over %s; rerun perch init once it has finished", timeout)
+			return nil, fmt.Errorf("another perch init has been installing %s for over %s; rerun perch init once it has finished", what, timeout)
 		}
 		select {
 		case <-ctx.Done():
 			file.Close()
-			return nil, fmt.Errorf("waiting for another perch init to finish installing the Skills: %w", ctx.Err())
+			return nil, fmt.Errorf("waiting for another perch init to finish installing %s: %w", what, ctx.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -191,7 +191,7 @@ func skillsVerified(dir string, pin SkillsArchive) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func download(ctx context.Context, url, file string) (string, error) {
+func download(ctx context.Context, url, file string, limit int64) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
@@ -209,15 +209,15 @@ func download(ctx context.Context, url, file string) (string, error) {
 		return "", err
 	}
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(resp.Body, maxSkillsArchiveBytes+1))
+	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(resp.Body, limit+1))
 	if closeErr := out.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return "", err
 	}
-	if n > maxSkillsArchiveBytes {
-		return "", fmt.Errorf("archive is larger than %d bytes", maxSkillsArchiveBytes)
+	if n > limit {
+		return "", fmt.Errorf("archive is larger than %d bytes", limit)
 	}
 	if resp.ContentLength >= 0 && n != resp.ContentLength {
 		return "", fmt.Errorf("archive ended after %d of %d bytes", n, resp.ContentLength)
@@ -225,7 +225,7 @@ func download(ctx context.Context, url, file string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func openArchive(archive string) (*tar.Reader, func() error, error) {
+func openArchive(archive, what string) (*tar.Reader, func() error, error) {
 	file, err := os.Open(archive)
 	if err != nil {
 		return nil, nil, err
@@ -233,7 +233,7 @@ func openArchive(archive string) (*tar.Reader, func() error, error) {
 	gz, err := gzip.NewReader(file)
 	if err != nil {
 		file.Close()
-		return nil, nil, fmt.Errorf("Skills archive is not gzip: %w", err)
+		return nil, nil, fmt.Errorf("%s archive is not gzip: %w", what, err)
 	}
 	return tar.NewReader(gz), file.Close, nil
 }
@@ -241,7 +241,7 @@ func openArchive(archive string) (*tar.Reader, func() error, error) {
 // checkSkillsRevision reads only the pax global header, where git archive
 // records the commit id.
 func checkSkillsRevision(archive, commit string) error {
-	reader, closeArchive, err := openArchive(archive)
+	reader, closeArchive, err := openArchive(archive, "Skills")
 	if err != nil {
 		return err
 	}
@@ -256,11 +256,12 @@ func checkSkillsRevision(archive, commit string) error {
 	return nil
 }
 
-// extractSkills unpacks a git-archive tarball into tree. Every entry must stay
-// inside tree: symlink targets are relative with no ".." component, and no
-// entry is created beneath a symlink, so link chains cannot climb out.
-func extractSkills(archive, tree string) error {
-	reader, closeArchive, err := openArchive(archive)
+// extractTree unpacks a tarball into tree, without its top-level directory
+// when stripRoot is set (git archive's layout). Every entry must stay inside
+// tree: symlink targets are relative with no ".." component, and no entry is
+// created beneath a symlink, so link chains cannot climb out.
+func extractTree(archive, tree, what string, stripRoot bool, limit int64) error {
+	reader, closeArchive, err := openArchive(archive, what)
 	if err != nil {
 		return err
 	}
@@ -276,27 +277,34 @@ func extractSkills(archive, tree string) error {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("read Skills archive: %w", err)
+			return fmt.Errorf("read %s archive: %w", what, err)
 		}
 		if header.Typeflag == tar.TypeXGlobalHeader {
 			continue
 		}
-		top, rel, _ := strings.Cut(header.Name, "/")
-		if root == "" {
-			root = top
+		rel := strings.TrimSuffix(strings.TrimPrefix(header.Name, "./"), "/")
+		if stripRoot {
+			var top string
+			top, rel, _ = strings.Cut(header.Name, "/")
+			if root == "" {
+				root = top
+			}
+			rel = strings.TrimSuffix(rel, "/")
+			if top != root {
+				return fmt.Errorf("%s archive entry %q is outside its top-level directory", what, header.Name)
+			}
 		}
-		rel = strings.TrimSuffix(rel, "/")
-		if top != root || strings.HasPrefix(header.Name, "/") {
-			return fmt.Errorf("Skills archive entry %q is outside its top-level directory", header.Name)
+		if strings.HasPrefix(header.Name, "/") {
+			return fmt.Errorf("%s archive entry %q is outside its top-level directory", what, header.Name)
 		}
 		if rel == "" {
 			continue
 		}
 		if clean := path.Clean(rel); clean != rel || clean == ".." || strings.HasPrefix(clean, "../") {
-			return fmt.Errorf("Skills archive entry %q has an unsafe path", header.Name)
+			return fmt.Errorf("%s archive entry %q has an unsafe path", what, header.Name)
 		}
 		if err := refuseSymlinkedParents(tree, rel); err != nil {
-			return fmt.Errorf("Skills archive entry %q: %w", header.Name, err)
+			return fmt.Errorf("%s archive entry %q: %w", what, header.Name, err)
 		}
 		target := filepath.Join(tree, filepath.FromSlash(rel))
 		switch header.Typeflag {
@@ -306,15 +314,15 @@ func extractSkills(archive, tree string) error {
 			}
 		case tar.TypeReg:
 			total += header.Size
-			if total > maxSkillsTreeBytes {
-				return fmt.Errorf("Skills archive expands beyond %d bytes", maxSkillsTreeBytes)
+			if total > limit {
+				return fmt.Errorf("%s archive expands beyond %d bytes", what, limit)
 			}
 			if err := writeArchiveFile(reader, target, header); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
 			if path.IsAbs(header.Linkname) || slices.Contains(strings.Split(header.Linkname, "/"), "..") {
-				return fmt.Errorf("Skills archive link %q must point down into the Skills, not to %q", header.Name, header.Linkname)
+				return fmt.Errorf("%s archive link %q must point down into the archive, not to %q", what, header.Name, header.Linkname)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 				return err
@@ -323,7 +331,7 @@ func extractSkills(archive, tree string) error {
 				return err
 			}
 		default:
-			return fmt.Errorf("Skills archive entry %q has unsupported type %q", header.Name, header.Typeflag)
+			return fmt.Errorf("%s archive entry %q has unsupported type %q", what, header.Name, header.Typeflag)
 		}
 	}
 }

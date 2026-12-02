@@ -21,10 +21,11 @@ func initMachine(ctx context.Context, options Options, config machineConfig, con
 	if options.Machine == nil || options.Terminal == nil {
 		return fmt.Errorf("Machine and Terminal are required")
 	}
-	steps := []struct {
+	type step struct {
 		name string
 		run  func(context.Context, Options) (string, error)
-	}{
+	}
+	steps := []step{
 		{"Claude Code", ensureClaudeCode},
 		{"Skills", installSkills},
 		{"Cloud credentials", func(ctx context.Context, options Options) (string, error) {
@@ -37,13 +38,30 @@ func initMachine(ctx context.Context, options Options, config machineConfig, con
 			}
 			return status + ".", nil
 		}},
-		{"Local endpoint", func(ctx context.Context, options Options) (string, error) {
-			if configErr != nil {
-				return "", configErr
-			}
-			return localStatus(ctx, config, options, remeasure)
-		}},
 	}
+	managed := configErr == nil && config.Local != nil && config.Local.Mode == "managed"
+	install := &managedInstall{}
+	if managed {
+		steps = append(steps,
+			step{"colibri", install.installEngine},
+			step{"Local model", func(ctx context.Context, options Options) (string, error) {
+				return install.installModel(ctx, options, config.Local)
+			}})
+	}
+	steps = append(steps, step{"Local endpoint", func(ctx context.Context, options Options) (string, error) {
+		if configErr != nil {
+			return "", configErr
+		}
+		if managed {
+			if !install.ready() {
+				return "managed colibri is not installed; Tier cloud-only.", nil
+			}
+			if err := install.setupColibri(ctx, options); err != nil {
+				return "", err
+			}
+		}
+		return localStatus(ctx, config, options, remeasure)
+	}})
 	var failures []error
 	for _, step := range steps {
 		status, err := step.run(ctx, options)

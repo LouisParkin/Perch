@@ -46,7 +46,10 @@ type machineConfig struct {
 }
 
 type localConfig struct {
-	Mode       string         `toml:"mode"`
+	Mode string `toml:"mode"`
+	// Model is the allowlisted model perch init installs for the managed
+	// colibri; empty means the default.
+	Model      string         `toml:"model"`
 	URL        string         `toml:"url"`
 	APIKeyEnv  string         `toml:"api_key_env"`
 	TimeBudget duration       `toml:"time_budget"`
@@ -201,6 +204,9 @@ func (l *localConfig) validate() error {
 		l.URL = strings.TrimSuffix(l.URL, "/")
 		if l.APIKeyEnv != "" && !environmentName.MatchString(l.APIKeyEnv) {
 			return fmt.Errorf("local.api_key_env must be an environment variable name")
+		}
+		if l.Model != "" {
+			return fmt.Errorf("local.model is for the managed colibri; an external endpoint serves its own model")
 		}
 	case "", "managed":
 		// colibri reports its URL, and Perch gives it its own API token.
