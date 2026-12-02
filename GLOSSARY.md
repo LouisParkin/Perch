@@ -48,8 +48,8 @@ Moving a call or **Ticket** from a **Local model** to a **Cloud slot**, or to a 
 _Avoid_: fallback, retry, upgrade
 
 **Refusal**:
-A model's claim, during an **Attempt**, that the **Ticket** is beyond its routing level. **Perch** never acts on a Refusal alone: it only lets an **Attempt** that has already failed its check escalate without a second **Attempt** at the same level.
-_Avoid_: decline, self-escalation, ESCALATE
+A model's statement, ending an **Attempt**, that the **Ticket** is beyond the **Local model** or **Cloud slot** it was routed to.
+_Avoid_: decline, self-escalation
 
 ## Models
 
