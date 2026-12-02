@@ -5,7 +5,7 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials) and
-> `perch feature` runs **grill and spec**, ending with developer approval. Project setup,
+> `perch feature` runs **grill, spec and plan**, ending with developer approval. Project setup,
 > Local models, later Stages, resume and spending caps are not implemented yet.
 
 ## Run the walking skeleton
@@ -40,8 +40,9 @@ region = "eu-west-1"
 ```
 
 Set `slots.frontier.model` to the exact model ID or inference-profile ARN available
-to that profile. `workhorse` and `fast` slots may also be configured but are not used
-by grill or spec. Ambient AWS credentials, endpoint overrides, and parent Claude settings
+to that profile. grill and spec run on `frontier`; plan splits the Spec on `workhorse`
+and rates each Ticket on `fast`. A slot without its own `[slots.<name>] model` uses the
+`frontier` model. Ambient AWS credentials, endpoint overrides, and parent Claude settings
 are deliberately not inherited.
 With a named profile, `region` may be omitted to use its configured region.
 With only `region`, Perch explicitly selects the AWS `default` profile, never the
@@ -119,6 +120,15 @@ reference definitions or thematic breaks, doesn't count. Changes to the file whi
 is pending, or any other changed or new file in the Run worktree, also prevent
 checkpointing unseen content. Earlier Checkpoints are retained;
 resume is not implemented yet.
+
+The plan Stage then runs `to-tickets` on the approved Spec, with no separate approval
+loop, writing one Ticket per file to `.scratch/<slug>/issues/NN-<slug>.md` in
+dependency order. Perch rates each Ticket `easy`, `medium` or `hard` with a one-line
+reason and writes it into the Ticket as `**Rating:**`; a rating it can't read counts as
+`medium`. Perch lists the Tickets with their ratings and blockers. Override a rating
+with `NN easy|medium|hard`, then `/approve` to commit `Perch-Checkpoint: plan`. No
+Tickets, an unrated Ticket, or changes outside the Tickets fail the Stage without a
+plan Checkpoint.
 
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured

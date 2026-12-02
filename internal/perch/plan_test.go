@@ -1,0 +1,227 @@
+package perch_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/LouisParkin/Perch/internal/perch"
+)
+
+func TestFeaturePlanRatesTicketsAndCheckpointsAfterApproval(t *testing.T) {
+	project, config := newPlanProject(t)
+	runner := newPlanRunner(t, map[string]string{
+		"01-limiter.md":      ticket("01", "Per-client limiter", "None (can start immediately)"),
+		"02-wire-handler.md": ticket("02", "Apply the limiter to GET /{code}", "01"),
+	}, "easy: one module, no new dependency", "hard: touches concurrency")
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.plans) != 1 || runner.plans[0].Slot != "workhorse" || runner.plans[0].Cloud.Model != "claude-sonnet-5-5" {
+		t.Fatalf("want one to-tickets call on workhorse, got %+v", runner.plans)
+	}
+	for _, want := range []string{"mattpocock-skills:to-tickets", ".scratch/add-rate-limiting/spec.md", ".scratch/add-rate-limiting/issues"} {
+		if !strings.Contains(runner.plans[0].Prompt, want) {
+			t.Errorf("plan prompt lacks %q", want)
+		}
+	}
+	if len(runner.rates) != 2 {
+		t.Fatalf("want one rating call per Ticket, got %d", len(runner.rates))
+	}
+	for i, title := range []string{"Per-client limiter", "Apply the limiter to GET /{code}"} {
+		rate := runner.rates[i]
+		if rate.Slot != "fast" || rate.Cloud.Model != "claude-haiku-5-5" || !strings.Contains(rate.Prompt, title) {
+			t.Fatalf("rating call %d not on fast for %q: %+v", i, title, rate)
+		}
+	}
+	branch := "perch/add-rate-limiting"
+	issues := ".scratch/add-rate-limiting/issues/"
+	if got := git(t, project, "show", branch+":"+issues+"01-limiter.md"); !strings.Contains(got, "**Rating:** easy — one module, no new dependency") {
+		t.Fatalf("Ticket 01 not checkpointed with its rating:\n%s", got)
+	}
+	if got := git(t, project, "show", branch+":"+issues+"02-wire-handler.md"); !strings.Contains(got, "**Rating:** hard — touches concurrency") {
+		t.Fatalf("Ticket 02 not checkpointed with its rating:\n%s", got)
+	}
+	if got := git(t, project, "log", "-1", "--format=%B", branch); !strings.Contains(got, "Perch-Checkpoint: plan") {
+		t.Fatalf("latest commit is not the plan Checkpoint:\n%s", got)
+	}
+	output := terminal.output.String()
+	for _, want := range []string{"01 Per-client limiter: easy", "02 Apply the limiter to GET /{code} (blocked by 01): hard"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("plan shown to the developer lacks %q:\n%s", want, output)
+		}
+	}
+}
+
+func newPlanProject(t *testing.T) (string, string) {
+	t.Helper()
+	project, config := newProject(t, "true")
+	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n"+
+		"[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\n"+
+		"[slots.fast]\nmodel = \"claude-haiku-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+	return project, config
+}
+
+func ticket(number, title, blockedBy string) string {
+	return fmt.Sprintf("# %s: %s\n\n**What to build:** %s.\n\n**Blocked by:** %s\n\n**Status:** ready-for-agent\n\n- [ ] It works\n",
+		number, title, title, blockedBy)
+}
+
+// planRunner replays grill and spec from their fixtures, writes the given
+// Ticket files when plan runs, and answers rating calls in order.
+type planRunner struct {
+	t       *testing.T
+	spec    *specFixtureRunner
+	tickets map[string]string
+	ratings []string
+	reply   string
+	plans   []perch.StageRequest
+	rates   []perch.StageRequest
+	after   func(perch.StageRequest)
+}
+
+func newPlanRunner(t *testing.T, tickets map[string]string, ratings ...string) *planRunner {
+	return &planRunner{t: t, spec: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
+		tickets: tickets, ratings: ratings, reply: "Wrote the Tickets."}
+}
+
+func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
+	switch request.Stage {
+	case "plan":
+		r.plans = append(r.plans, request)
+		dir := filepath.Join(request.Directory, ".scratch", filepath.Base(request.Directory), "issues")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			r.t.Fatal(err)
+		}
+		for name, content := range r.tickets {
+			write(r.t, filepath.Join(dir, name), content)
+		}
+		if r.after != nil {
+			r.after(request)
+		}
+		return perch.Turn{Text: r.reply, SessionID: "plan-fixture-session", Done: true,
+			Usage: perch.Usage{Input: 40, Output: 20}, Transcript: []byte(`{"type":"result"}`)}, nil
+	case "rate":
+		r.rates = append(r.rates, request)
+		if len(r.rates) > len(r.ratings) {
+			r.t.Fatalf("unexpected rating call %d", len(r.rates))
+		}
+		return perch.Turn{Text: r.ratings[len(r.rates)-1], SessionID: fmt.Sprintf("rate-%d", len(r.rates)), Done: true,
+			Usage: perch.Usage{Input: 8, Output: 4}, Transcript: []byte(`{"type":"result"}`)}, nil
+	}
+	return r.spec.Start(ctx, request)
+}
+
+func (r *planRunner) Continue(ctx context.Context, request perch.StageRequest, session, answer string) (perch.Turn, error) {
+	if request.Stage == "plan" || request.Stage == "rate" {
+		return perch.Turn{}, fmt.Errorf("%s must not be continued", request.Stage)
+	}
+	return r.spec.Continue(ctx, request, session, answer)
+}
+
+// fixturePlanTurn answers the plan and rate Stages for tests about earlier
+// Stages: one Ticket, rated easy.
+func fixturePlanTurn(t *testing.T, request perch.StageRequest) (perch.Turn, bool) {
+	t.Helper()
+	switch request.Stage {
+	case "plan":
+		dir := filepath.Join(request.Directory, ".scratch", filepath.Base(request.Directory), "issues")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, "01-fixture.md"), ticket("01", "Fixture Ticket", "None (can start immediately)"))
+		return perch.Turn{Text: "Wrote the Tickets.", SessionID: "plan-fixture-session", Done: true, Transcript: []byte(`{"type":"result"}`)}, true
+	case "rate":
+		return perch.Turn{Text: "easy: fixture", SessionID: "rate-fixture-session", Done: true, Transcript: []byte(`{"type":"result"}`)}, true
+	}
+	return perch.Turn{}, false
+}
+
+func TestFeaturePlanTreatsAnUnreadableRatingAsMediumAndTakesOverrides(t *testing.T) {
+	project, config := newPlanProject(t)
+	runner := newPlanRunner(t, map[string]string{
+		"01-limiter.md":      ticket("01", "Per-client limiter", "None (can start immediately)"),
+		"02-wire-handler.md": ticket("02", "Apply the limiter", "01"),
+	}, "It depends on how you look at it.", "easy: small")
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "what?", "02 hard", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/"
+	if got := git(t, project, "show", issues+"01-limiter.md"); !strings.Contains(got, "**Rating:** medium — unparseable rating, treated as medium") {
+		t.Fatalf("unreadable rating not treated as medium:\n%s", got)
+	}
+	if got := git(t, project, "show", issues+"02-wire-handler.md"); !strings.Contains(got, "**Rating:** hard — developer override") ||
+		strings.Contains(got, "easy") {
+		t.Fatalf("override is not the committed rating:\n%s", got)
+	}
+	if !strings.Contains(terminal.output.String(), `Not understood: "what?"`) {
+		t.Fatal("an unrecognised answer was not reported")
+	}
+}
+
+func TestFeaturePlanFailsWithoutAPlanCheckpoint(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		tickets map[string]string
+		ratings []string
+		after   func(perch.StageRequest)
+		want    string
+	}{
+		{name: "no Tickets", tickets: map[string]string{}, want: "wrote no Tickets"},
+		{name: "rating call fails", tickets: map[string]string{"01-a.md": ticket("01", "A", "None")}, want: "rate Ticket 01"},
+		{name: "change outside the Tickets", tickets: map[string]string{"01-a.md": ticket("01", "A", "None")}, ratings: []string{"easy: a"},
+			after: func(request perch.StageRequest) {
+				write(t, filepath.Join(request.Directory, "README.md"), "edited by to-tickets\n")
+			},
+			want: "did not review: README.md"},
+		{name: "Ticket without its heading", tickets: map[string]string{"01-a.md": "no heading\n"}, want: `heading "# 01: <title>"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			project, config := newPlanProject(t)
+			runner := newPlanRunner(t, tt.tickets, tt.ratings...)
+			runner.reply = "Which issue tracker should I use?"
+			runner.after = tt.after
+			terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+
+			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+				Directory: project, ConfigFile: config, Runner: &failingRates{planRunner: runner}, Terminal: terminal, Clock: fixedClock{},
+			})
+
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("want an error containing %q, got %v", tt.want, err)
+			}
+			if strings.Contains(git(t, project, "log", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: plan") {
+				t.Fatal("a failed plan was checkpointed")
+			}
+			if tt.name == "no Tickets" && !strings.Contains(terminal.output.String(), "Which issue tracker should I use?") {
+				t.Fatal("the model's reply was not shown when it wrote no Tickets")
+			}
+		})
+	}
+}
+
+// failingRates fails a rating call when no rating was scripted for it.
+type failingRates struct{ *planRunner }
+
+func (r *failingRates) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
+	if request.Stage == "rate" && len(r.rates) >= len(r.ratings) {
+		r.rates = append(r.rates, request)
+		return perch.Turn{Transcript: []byte(`{"type":"result"}`)}, fmt.Errorf("Bedrock throttled the request")
+	}
+	return r.planRunner.Start(ctx, request)
+}

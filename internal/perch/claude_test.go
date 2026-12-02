@@ -329,3 +329,42 @@ func argument(args []string, name string) string {
 	}
 	return args[index+1]
 }
+
+func TestClaudeRunnerConfiguresThePlanAndRateStages(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	cloud := perch.CloudSlotConfig{Auth: "api-key", Model: "claude-sonnet-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+
+	runner, req := newClaudeProcess(t)
+	req.Stage, req.Cloud = "plan", cloud
+	if _, err := runner.Start(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	args := processRecord(t, req.Directory).Args
+	if !strings.Contains(argument(args, "--append-system-prompt"), "mattpocock-skills:to-tickets") ||
+		argument(args, "--tools") != "Read,Glob,Grep,Edit,Write,Skill" {
+		t.Fatalf("plan not steered to to-tickets with the design tools: %q", args)
+	}
+
+	runner, req = newClaudeProcess(t)
+	req.Stage, req.Cloud = "rate", cloud
+	lines := strings.Split(strings.TrimSpace(read(t, filepath.Join(req.Directory, "response.jsonl"))), "\n")
+	var init map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &init); err != nil {
+		t.Fatal(err)
+	}
+	init["tools"] = []string{}
+	first, err := json.Marshal(init)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines[0] = string(first)
+	write(t, filepath.Join(req.Directory, "response.jsonl"), strings.Join(lines, "\n")+"\n")
+	if _, err := runner.Start(context.Background(), req); err != nil {
+		t.Fatalf("a rating call without tools was rejected: %v", err)
+	}
+	args = processRecord(t, req.Directory).Args
+	if !slices.Contains(args, "--tools") || argument(args, "--tools") != "" ||
+		!strings.Contains(argument(args, "--append-system-prompt"), "exactly one line") {
+		t.Fatalf("rate not run without tools and one-line steering: %q", args)
+	}
+}

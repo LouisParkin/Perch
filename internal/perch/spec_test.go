@@ -18,7 +18,7 @@ func TestFeatureSpecShowsArtifactAndCheckpointsApproval(t *testing.T) {
 	project, config := newProject(t, "true")
 	before := git(t, project, "rev-parse", "HEAD")
 	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}}
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
 	})
@@ -42,7 +42,7 @@ func TestFeatureSpecShowsArtifactAndCheckpointsApproval(t *testing.T) {
 	if !strings.Contains(spec, "## Test seams") || !strings.Contains(terminal.output.String(), spec) {
 		t.Fatal("developer was not shown the committed Spec")
 	}
-	history := git(t, project, "log", "-3", "--format=%B", "perch/add-rate-limiting")
+	history := git(t, project, "log", "--format=%B", "perch/add-rate-limiting")
 	for _, stage := range []string{"start", "grill", "spec"} {
 		if !strings.Contains(history, "Perch-Checkpoint: "+stage) {
 			t.Fatalf("missing %s Checkpoint: %s", stage, history)
@@ -70,7 +70,7 @@ func TestFeatureSpecRevisesUntilApproved(t *testing.T) {
 			t.Fatal("Spec was checkpointed before approval")
 		}
 	}}
-	terminal := &scriptedTerminal{answers: []string{"/approve", changes[0], changes[1], "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"/approve", changes[0], changes[1], "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
 	})
@@ -96,7 +96,7 @@ func TestFeatureSpecRevisesUntilApproved(t *testing.T) {
 	if err := json.Unmarshal([]byte(read(t, filepath.Join(run, "state.json"))), &state); err != nil {
 		t.Fatal(err)
 	}
-	if len(state.Dialogue) != 4 || state.Dialogue[0].Stage != "grill" ||
+	if len(state.Dialogue) != 5 || state.Dialogue[0].Stage != "grill" || state.Dialogue[4].Stage != "plan" ||
 		state.Dialogue[1].Stage != "spec" || state.Dialogue[1].Answer != changes[0] ||
 		state.Dialogue[2].Answer != changes[1] || state.Dialogue[3].Answer != "/approve" ||
 		!strings.Contains(state.Dialogue[3].Question, "Assert that Retry-After states") {
@@ -132,7 +132,7 @@ func TestFeatureSpecRefusesApprovalWithUnreviewedChanges(t *testing.T) {
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
 			})
 			if err == nil || !strings.Contains(err.Error(), tt.file) {
 				t.Fatalf("want refusal naming unreviewed %s, got %v", tt.file, err)
@@ -156,7 +156,7 @@ func TestFeatureSpecRefusesApprovalThatHidesARenamedSource(t *testing.T) {
 	}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
 	})
 	if err == nil || !strings.Contains(err.Error(), "docs/draft.md") {
 		t.Fatalf("want refusal naming the renamed source, got %v", err)
@@ -184,12 +184,12 @@ func TestFeatureSpecAcceptsTestSeamsContent(t *testing.T) {
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
 			})
 			if err != nil {
 				t.Fatalf("Spec has test-seams content: %v", err)
 			}
-			if !strings.Contains(git(t, project, "log", "-1", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: spec") ||
+			if !strings.Contains(git(t, project, "log", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: spec") ||
 				git(t, project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/spec.md") != strings.TrimSpace(test.spec) {
 				t.Fatal("approved Spec was not checkpointed")
 			}
@@ -252,7 +252,7 @@ func TestFeatureSpecRejectsInvalidArtifacts(t *testing.T) {
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
 			})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("want invalid Spec error containing %q, got %v", tt.want, err)
@@ -269,7 +269,7 @@ func TestFeatureSpecCommitsAnIgnoredScratchArtifact(t *testing.T) {
 	git(t, project, "commit", "-qm", "Ignore scratch files")
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
-		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +295,7 @@ func TestFeatureSpecRejectsSymlinkedArtifacts(t *testing.T) {
 			}}
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
 			})
 			if err == nil || !strings.Contains(err.Error(), "symlink") {
 				t.Fatalf("want confined Spec read, got %v", err)

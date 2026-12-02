@@ -132,6 +132,9 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
 		return err
 	}
+	if err := planStage(ctx, config, request, options, runDir, &state, redact); err != nil {
+		return err
+	}
 	return options.Terminal.Show("Later Stages are not implemented yet.\n")
 }
 
@@ -199,7 +202,8 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 				if spec != question {
 					return fmt.Errorf("spec: Spec changed after it was shown; refusing to checkpoint unreviewed content")
 				}
-				if err := refuseUnreviewedChanges(ctx, request.Directory, specPath(request.Directory)); err != nil {
+				reviewed := filepath.ToSlash(specPath(request.Directory))
+				if err := refuseUnreviewedChanges(ctx, request.Directory, "spec", func(file string) bool { return file == reviewed }); err != nil {
 					return err
 				}
 				// Projects often ignore .scratch; an approved Spec must still be

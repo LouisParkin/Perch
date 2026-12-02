@@ -101,6 +101,16 @@ func loadConfig(path string) (machineConfig, error) {
 	return config, nil
 }
 
+// slot is the Cloud slot's configuration; a slot without its own model uses
+// the frontier model.
+func (c machineConfig) slot(name string) CloudSlotConfig {
+	slot := c.frontier()
+	if model := c.Slots[name].Model; model != "" {
+		slot.Model = model
+	}
+	return slot
+}
+
 func (c machineConfig) frontier() CloudSlotConfig {
 	return CloudSlotConfig{
 		Auth: c.Cloud.Auth, Model: c.Slots["frontier"].Model,

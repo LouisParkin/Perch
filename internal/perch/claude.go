@@ -62,10 +62,35 @@ func worktreeFilesAndSkills(worktree string) string {
 
 const designTools = "Read,Glob,Grep,Edit,Write,Skill"
 
+func worktreeReadOnly(worktree string) string {
+	return "Read(/" + filepath.ToSlash(worktree) + "/**)"
+}
+
 var stageRunners = map[string]stageRunner{
 	"grill": {grillSteering, []string{"grill-with-docs", "grilling", "domain-modeling"}, designTools, worktreeFilesAndSkills},
 	"spec":  {specSteering, []string{"to-spec"}, designTools, worktreeFilesAndSkills},
+	"plan":  {planSteering, []string{"to-tickets"}, designTools, worktreeFilesAndSkills},
+	"rate":  {rateSteering, nil, "", worktreeReadOnly},
 }
+
+const planSteering = `Run only mattpocock-skills:to-tickets.
+Read the Project's AGENTS.md or CLAUDE.md first, if present, and respect its
+GLOSSARY.md and ADRs. Do not spawn sub-agents or start other Stages.
+Use Read, Glob and Grep instead of Bash. The developer has already approved
+the Spec named in the prompt, and that approval covers the breakdown: do not
+ask for approval or iterate on the breakdown with the developer.
+Write one Ticket file per Ticket in the issues directory named in the prompt,
+as NN-<slug>.md numbered from 01 in dependency order, blockers first, not to
+the issue tracker, even if Project instructions normally publish there.
+Each file starts with "# NN: <title>" and has "**What to build:**",
+"**Blocked by:**" (the blocking Ticket numbers, or "None (can start
+immediately)"), "**Status:** ready-for-agent" and acceptance criteria.
+Do not rate the Tickets: Perch rates them.
+Do not implement code, commit, push, or access the network.`
+
+const rateSteering = `Rate the single Ticket in the prompt for routing, using the
+rubric given there. Reply with exactly one line, "easy: <reason>",
+"medium: <reason>" or "hard: <reason>", and nothing else. Use no tools.`
 
 type ClaudeRunner struct {
 	Executable string

@@ -21,7 +21,7 @@ func TestFeatureGrillCheckpointsConfirmedDesignWithoutChangingCheckout(t *testin
 	write(t, filepath.Join(project, "personal.txt"), "uncommitted work\n")
 	before := git(t, project, "rev-parse", "HEAD")
 	runner := &replayRunner{t: t}
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: runner}, Terminal: terminal,
 		Clock: fixedClock{},
@@ -42,7 +42,7 @@ func TestFeatureGrillCheckpointsConfirmedDesignWithoutChangingCheckout(t *testin
 	if got := read(t, filepath.Join(worktree, "GLOSSARY.md")); !strings.Contains(got, "Rate limit") {
 		t.Fatalf("missing design changes: %q", got)
 	}
-	history := git(t, project, "log", "-3", "--format=%B", "perch/add-rate-limiting")
+	history := git(t, project, "log", "--format=%B", "perch/add-rate-limiting")
 	for _, trailer := range []string{"Perch-Checkpoint: start", "Perch-Checkpoint: grill"} {
 		if !strings.Contains(history, trailer) {
 			t.Fatalf("missing %s in %s", trailer, history)
@@ -71,7 +71,7 @@ func TestFeatureGrillCheckpointsConfirmedDesignWithoutChangingCheckout(t *testin
 	if err := json.Unmarshal([]byte(read(t, filepath.Join(project, ".perch/runs/add-rate-limiting/state.json"))), &state); err != nil {
 		t.Fatal(err)
 	}
-	if len(state.Dialogue) != 3 || state.Dialogue[0].Question != "Should the rate limit be global or per client?" ||
+	if len(state.Dialogue) != 4 || state.Dialogue[0].Question != "Should the rate limit be global or per client?" ||
 		state.Dialogue[0].Answer != "Use a per-client limit." || state.Dialogue[1].Answer != "/approve" {
 		t.Fatalf("incomplete Q&A log: %+v", state)
 	}
@@ -194,7 +194,7 @@ func TestFeatureRedactsDescriptionBeforeNamingRun(t *testing.T) {
 			secret := tt.secret
 			project, config := newProject(t, "true")
 			t.Setenv("PERCH_TEST_API_KEY", "configured-private-value")
-			terminal := &scriptedTerminal{answers: []string{"/approve", "/approve"}}
+			terminal := &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}
 			err := perch.Execute(context.Background(), []string{"feature", "rotate " + secret}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
 				Terminal: terminal, Clock: fixedClock{},
@@ -254,7 +254,7 @@ func TestFeatureAcceptsEditorAnswersThroughTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output strings.Builder
-	terminal := perch.NewConsole(strings.NewReader("/edit\n/approve\n/approve\n"), &output, editor)
+	terminal := perch.NewConsole(strings.NewReader("/edit\n/approve\n/approve\n/approve\n"), &output, editor)
 	err := perch.Execute(context.Background(), []string{"feature", "editor answers"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
 		Terminal: terminal, Clock: fixedClock{},
@@ -262,7 +262,7 @@ func TestFeatureAcceptsEditorAnswersThroughTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(git(t, project, "log", "-2", "--format=%B", "perch/editor-answers"), "Perch-Checkpoint: grill") {
+	if !strings.Contains(git(t, project, "log", "--format=%B", "perch/editor-answers"), "Perch-Checkpoint: grill") {
 		t.Fatal("editor answer did not reach confirmed grill")
 	}
 }
@@ -377,7 +377,7 @@ func TestFeatureBedrockAcceptsProfileOrRegion(t *testing.T) {
 			runner := &replayRunner{t: t}
 			err := perch.Execute(context.Background(), []string{"feature", "bedrock credentials"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: runner},
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -499,6 +499,9 @@ type replayRunner struct {
 }
 
 func (r *replayRunner) Start(_ context.Context, req perch.StageRequest) (perch.Turn, error) {
+	if turn, ok := fixturePlanTurn(r.t, req); ok {
+		return turn, nil
+	}
 	return r.replay(req, 1)
 }
 
