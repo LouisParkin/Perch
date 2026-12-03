@@ -145,12 +145,17 @@ func (c *colibri) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			output = len(text)/4 + 1
 		}
+		stop := "end_turn"
+		if output >= body.MaxTokens {
+			stop, output = "max_tokens", body.MaxTokens
+			text = text[:min(len(text), 4*body.MaxTokens)]
+		}
 		seconds := float64(input)/c.prefill + float64(output)/c.decode
 		c.clock.Advance(time.Duration(seconds*float64(time.Second)) + extra)
 		json.NewEncoder(w).Encode(map[string]any{
 			"id": "msg_fixture", "type": "message", "role": "assistant", "model": c.model,
 			"content":     []any{map[string]any{"type": "text", "text": text}},
-			"stop_reason": "end_turn", "usage": map[string]any{"input_tokens": input, "output_tokens": output},
+			"stop_reason": stop, "usage": map[string]any{"input_tokens": input, "output_tokens": output},
 		})
 	default:
 		http.NotFound(w, r)
@@ -556,6 +561,8 @@ func TestFeatureRetriesAFailedLocalRatingOnceOnFast(t *testing.T) {
 			"hard: concurrency", "**Rating:** hard — concurrency", "deadline of 1m16s exceeded", true},
 		{"unparseable on fast too", func(string) (string, time.Duration, int) { return "No idea.", 0, 0 },
 			"Still no idea.", "**Rating:** medium — unparseable rating, treated as medium", "failed check: No idea.", true},
+		{"cut off at max_tokens", func(string) (string, time.Duration, int) { return "easy: " + strings.Repeat("one module ", 100), 0, 0 },
+			"easy: small", "**Rating:** easy — small", "reply cut off at the 128-token limit", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tickets, _ := oneTicket("")

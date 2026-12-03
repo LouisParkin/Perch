@@ -237,6 +237,8 @@ func TestFeatureRetriesAFailedLocalStandardsReviewOnceOnFast(t *testing.T) {
 	}{
 		{"malformed", reply("I can't review this without the Spec.", 0), "failed check: I can't review this without the Spec."},
 		{"refusal under the heading", reply("## Standards\n\nPERCH-REFUSAL: too large.", 0), "failed check: ## Standards"},
+		{"cut off at max_tokens", reply("## Standards\n\n"+strings.Repeat("1. `fixture.go`: possible Mysterious Name.\n", 120), 0),
+			"reply cut off at the 1024-token limit"},
 		// 60 s budget plus 1,024 tokens at 8 tok/s.
 		{"deadline exceeded", reply("## Standards\n\nNo findings.", 5*time.Minute), "deadline of 3m8s exceeded"},
 	} {
@@ -292,6 +294,8 @@ func TestFeatureRetriesFailedLocalPRTextOnceOnFast(t *testing.T) {
 	}{
 		{"no title", reply("Here is the description:\n\n## Summary\n\nAdds a limiter.", 0), "failed check: Here is the description:"},
 		{"title only", reply("# Limit Visits", 0), "failed check: # Limit Visits"},
+		{"cut off at max_tokens", reply(localPR+"\n\n"+strings.Repeat("The limiter keeps one bucket per client. ", 120), 0),
+			"reply cut off at the 1024-token limit"},
 		{"deadline exceeded", reply(localPR, 5*time.Minute), "deadline of 3m8s exceeded"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

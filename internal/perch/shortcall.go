@@ -207,6 +207,9 @@ func (s *shortCalls) local(ctx context.Context, c shortCall) (string, error, err
 		return "", failure, s.options.Terminal.Show(fmt.Sprintf(
 			"Local endpoint became unavailable (%s); the rest of the Run uses the cloud-only Tier.\n", snapshot.Unavailable))
 	}
+	if failure == nil && reply.Truncated {
+		failure = fmt.Errorf("reply cut off at the %d-token limit", c.maxTokens)
+	}
 	return reply.Text, failure, nil
 }
 
