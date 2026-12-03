@@ -411,9 +411,9 @@ func runLocalFeature(t *testing.T, extra string, tickets map[string]string, clou
 func runFeature(t *testing.T, project, config string, endpoint *colibri, clock *steppedClock, tickets map[string]string, cloudRatings []string) localRun {
 	t.Helper()
 	runner := newPlanRunner(t, tickets, cloudRatings...)
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock,
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
 	})
 	return localRun{project: project, runner: runner, terminal: terminal, endpoint: endpoint, clock: clock, err: err}
 }
@@ -638,10 +638,10 @@ func TestFeatureUsesTheCloudOnlyColumnWhenTheLocalEndpointIsUnavailable(t *testi
 		project, config, endpoint, clock := newLocalProject(t, "")
 		endpoint.health = http.StatusServiceUnavailable
 		runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
-		terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+		terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 		err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-			Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock,
+			Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
 		})
 
 		if err != nil {
@@ -665,10 +665,10 @@ func TestFeatureUsesTheCloudOnlyColumnWhenTheLocalEndpointIsUnavailable(t *testi
 		project, config, endpoint, clock := newLocalProject(t, "")
 		endpoint.decode = 3
 		runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
-		terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+		terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 		err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-			Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock,
+			Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
 		})
 
 		if err != nil {
@@ -724,7 +724,7 @@ func TestFeatureRejectsUnsupportedOrUnsafeLocalConfiguration(t *testing.T) {
 			runner := &replayRunner{t: t}
 			err := perch.Execute(context.Background(), []string{"feature", "config"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("want %q, got %v", tt.want, err)
@@ -746,10 +746,10 @@ func TestFeatureRedactsLocalTranscripts(t *testing.T) {
 		return "easy: echoes coli-private-value-5678 and token=reply-private-value", 0, 0
 	}
 	runner := newPlanRunner(t, tickets)
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock,
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
 	})
 
 	if err != nil {

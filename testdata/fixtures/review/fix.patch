@@ -1,0 +1,10 @@
+diff --git a/limiter_test.go b/limiter_test.go
+new file mode 100644
+--- /dev/null
++++ b/limiter_test.go
+@@ -0,0 +1,5 @@
++package limiter
++
++import "testing"
++
++func TestIdleEntriesExpire(t *testing.T) {}

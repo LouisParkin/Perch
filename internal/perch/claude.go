@@ -9,17 +9,52 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// testedClaudeVersions are the Claude Code releases Perch runs against
-// (ADR-0001's exception); installClaudeVersion is what perch init installs.
-var testedClaudeVersions = []string{"2.1.332", "2.1.333"}
+// verifiedClaudeVersions are the Claude Code releases whose process contract
+// Perch has checked. Later patch releases on the same major.minor line are
+// accepted in good faith (ADR-0001); validateInit's startup checks still fail
+// closed. installClaudeVersion is what perch init installs.
+var verifiedClaudeVersions = []string{"2.1.332", "2.1.333"}
 
 const installClaudeVersion = "2.1.333"
 
+// claudeVersionSupport reports whether version is accepted, and whether it is
+// one of the verified releases rather than a good-faith patch release.
+func claudeVersionSupport(version string) (supported, verified bool) {
+	if slices.Contains(verifiedClaudeVersions, version) {
+		return true, true
+	}
+	base, _ := parseClaudeVersion(verifiedClaudeVersions[0])
+	got, ok := parseClaudeVersion(version)
+	return ok && got[0] == base[0] && got[1] == base[1] && got[2] >= base[2], false
+}
+
+func parseClaudeVersion(version string) ([3]int, bool) {
+	var parsed [3]int
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return parsed, false
+	}
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 || strconv.Itoa(n) != part {
+			return parsed, false
+		}
+		parsed[i] = n
+	}
+	return parsed, true
+}
+
+func claudeVersionLine() string {
+	base, _ := parseClaudeVersion(verifiedClaudeVersions[0])
+	return fmt.Sprintf("%d.%d", base[0], base[1])
+}
+
 func supportedClaudeVersions() string {
-	return strings.Join(testedClaudeVersions, " and ")
+	return fmt.Sprintf("%s and later %s patch releases", verifiedClaudeVersions[0], claudeVersionLine())
 }
 
 const grillSteering = `Run only mattpocock-skills:grill-with-docs, using
@@ -56,9 +91,13 @@ type stageRunner struct {
 	denied         string
 }
 
-func worktreeFilesAndSkills(request StageRequest) string {
+func worktreeFiles(request StageRequest) string {
 	dir := filepath.ToSlash(request.Directory)
-	return "Skill,Read(/" + dir + "/**),Edit(/" + dir + "/**)"
+	return "Read(/" + dir + "/**),Edit(/" + dir + "/**)"
+}
+
+func worktreeFilesAndSkills(request StageRequest) string {
+	return "Skill," + worktreeFiles(request)
 }
 
 func worktreeReadOnly(request StageRequest) string {
@@ -68,7 +107,11 @@ func worktreeReadOnly(request StageRequest) string {
 // worktreeFilesSkillsAndCommands also lets the model run the Project's own
 // commands, which tdd needs to see red and green.
 func worktreeFilesSkillsAndCommands(request StageRequest) string {
-	rules := []string{worktreeFilesAndSkills(request), "Bash(git diff:*)", "Bash(git status:*)"}
+	return "Skill," + worktreeFilesAndCommands(request)
+}
+
+func worktreeFilesAndCommands(request StageRequest) string {
+	rules := []string{worktreeFiles(request), "Bash(git diff:*)", "Bash(git status:*)"}
 	for _, command := range request.AllowedCommands {
 		// The exact command, optionally with trailing arguments; never a
 		// shorter prefix, which for launchers like "bundle exec" runs anything.
@@ -80,6 +123,7 @@ func worktreeFilesSkillsAndCommands(request StageRequest) string {
 const (
 	designTools    = "Read,Glob,Grep,Edit,Write,Skill"
 	implementTools = "Read,Glob,Grep,Edit,Write,Skill,Bash"
+	fixTools       = "Read,Glob,Grep,Edit,Write,Bash"
 	deniedAgents   = "Task,Agent,WebFetch,WebSearch,Workflow,EnterWorktree,ExitWorktree,mcp__*"
 	deniedDesign   = "Bash," + deniedAgents
 	// Perch runs the tests and makes the Checkpoint; the model never commits,
@@ -93,7 +137,71 @@ var stageRunners = map[string]stageRunner{
 	"plan":      {planSteering, []string{"to-tickets"}, designTools, worktreeFilesAndSkills, deniedDesign},
 	"rate":      {rateSteering, nil, "", worktreeReadOnly, deniedDesign},
 	"implement": {implementSteering, []string{"tdd"}, implementTools, worktreeFilesSkillsAndCommands, deniedImplement},
+	// dontAsk denies every Bash command review is not explicitly allowed.
+	"review-standards": {reviewStandardsSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
+	"review-spec":      {reviewSpecSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
+	"fix":              {fixSteering, nil, fixTools, worktreeFilesAndCommands, deniedImplement},
+	"deliver":          {deliverSteering, []string{"pr"}, implementTools, prTextAndReadOnlyGit, deniedImplement},
 }
+
+// findingsAndReadOnlyGit lets a review run read the worktree, inspect the
+// diff, and write only its own findings file.
+func findingsAndReadOnlyGit(request StageRequest) string {
+	return scratchFileAndReadOnlyGit(request, findingsPath(request.Directory, request.Stage))
+}
+
+// prTextAndReadOnlyGit lets the PR-text call write only pr.md.
+func prTextAndReadOnlyGit(request StageRequest) string {
+	return scratchFileAndReadOnlyGit(request, prPath(request.Directory))
+}
+
+func scratchFileAndReadOnlyGit(request StageRequest, path string) string {
+	dir := filepath.ToSlash(request.Directory)
+	file := "/" + dir + "/" + filepath.ToSlash(path)
+	return "Skill,Read(/" + dir + "/**),Edit(" + file + "),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+}
+
+const deliverSteering = `Run only mattpocock-skills:pr, to describe the Run's branch for its
+draft pull request. Read the Project's AGENTS.md or CLAUDE.md first, if
+present, and use its GLOSSARY.md terms. Do not spawn sub-agents or start
+other Stages. Do not ask questions; Perch runs this call unattended.
+Inspect the changes since the fixed point in the prompt with git diff, git log
+and git show only. Write the description to the pr.md file named in the
+prompt: the first line is "# <title>", a short title, then a blank line, then
+the body in the Skill's template. Change no other file. Do not commit, push,
+run gh, or access the network: Perch shows the description to the developer
+and, on approval, pushes the branch and opens the draft pull request itself.`
+
+const reviewSteering = `Read the Project's AGENTS.md or CLAUDE.md first, if present.
+Do not spawn sub-agents: review this one axis yourself, in this context.
+The fixed point in the prompt is the plan Checkpoint: it resolves and the diff
+is what implement added. Inspect it with git diff, git log and git show only.
+Do not ask questions; Perch runs this Stage unattended.
+Write the findings to the findings file named in the prompt, and change no
+other file. Do not edit code, commit, push, or access the network: Perch
+commits the findings and a later Stage acts on them.`
+
+const reviewStandardsSteering = `Run only mattpocock-skills:code-review, and only its Standards axis:
+the Project's documented coding standards plus the Skill's smell baseline.
+Do not review conformance to the Spec; a separate run covers that axis.
+Put the findings under a "## Standards" heading; Perch checks for it.
+` + reviewSteering
+
+const reviewSpecSteering = `Run only mattpocock-skills:code-review, and only its Spec axis:
+does the diff faithfully implement the approved Spec at the path in the
+prompt? That file is the originating spec; do not consult the issue tracker.
+Do not review coding standards; a separate run covers that axis.
+Put the findings under a "## Spec" heading; Perch checks for it.
+` + reviewSteering
+
+const fixSteering = `Make one pass over the review findings named in the prompt.
+Read the Project's AGENTS.md or CLAUDE.md first, if present, and respect its
+GLOSSARY.md and ADRs. Do not spawn sub-agents, run Skills or start other Stages.
+Change code only for findings that warrant it; a judgement call you disagree
+with may stay as it is. Leave the findings files and the Spec unchanged.
+Keep the Project's tests passing. Run only the Project's own test, build and
+lint commands. Do not ask questions. Do not commit, push, or access the
+network: Perch runs the tests itself and makes the Checkpoint.`
 
 const implementSteering = `Run only mattpocock-skills:tdd, for the single Ticket named in the prompt.
 Read the Project's AGENTS.md or CLAUDE.md first, if present, and respect its
@@ -306,7 +414,7 @@ func validateInit(data []byte, requiredSkills []string) error {
 	if err := json.Unmarshal(data, &init); err != nil {
 		return fmt.Errorf("invalid Claude system/init: %w", err)
 	}
-	if !slices.Contains(testedClaudeVersions, init.Version) {
+	if supported, _ := claudeVersionSupport(init.Version); !supported {
 		return fmt.Errorf("unsupported Claude Code version %q; this Perch release supports %s", init.Version, supportedClaudeVersions())
 	}
 	if init.PermissionMode != "dontAsk" {

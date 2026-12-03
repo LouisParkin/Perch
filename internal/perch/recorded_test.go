@@ -33,6 +33,7 @@ func TestFeatureReplaysRecordedLiveGrillAndSpec(t *testing.T) {
 	}
 	git(t, project, "add", ".")
 	git(t, project, "commit", "-qm", "Seed recorded Project design")
+	git(t, project, "push", "-q", "origin", "HEAD")
 	var recording struct {
 		Description string
 		Answers     []string
@@ -42,9 +43,9 @@ func TestFeatureReplaysRecordedLiveGrillAndSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &recordedRunner{t: t, fixture: fixture}
-	terminal := &scriptedTerminal{answers: append(slices.Clone(recording.Answers), "/approve")}
+	terminal := &scriptedTerminal{answers: append(slices.Clone(recording.Answers), "/approve", "/approve")}
 	err := perch.Execute(context.Background(), []string{"feature", recording.Description}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err != nil {
 		t.Fatal(err)

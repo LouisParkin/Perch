@@ -156,9 +156,9 @@ func (m *managedMachine) feature(description string) (*planRunner, error) {
 	if m.runner != nil {
 		m.runner(plan)
 	}
-	m.terminal = &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	m.terminal = &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	return plan, perch.Execute(context.Background(), []string{"feature", description}, perch.Options{
-		Directory: m.project, ConfigFile: m.config, Runner: plan, Terminal: m.terminal, Clock: m.clock, Colibri: m.colibri,
+		Directory: m.project, ConfigFile: m.config, Runner: plan, Terminal: m.terminal, Clock: m.clock, Forge: &recordingForge{t: m.t}, Colibri: m.colibri,
 	})
 }
 
@@ -167,7 +167,7 @@ func (m *managedMachine) featureAnswering(description string, answers ...string)
 	m.terminal = &scriptedTerminal{answers: answers}
 	return perch.Execute(context.Background(), []string{"feature", description}, perch.Options{
 		Directory: m.project, ConfigFile: m.config, Runner: newPlanRunner(m.t, m.tickets), Terminal: m.terminal,
-		Clock: m.clock, Colibri: m.colibri,
+		Clock: m.clock, Forge: &recordingForge{t: m.t}, Colibri: m.colibri,
 	})
 }
 
@@ -284,7 +284,7 @@ func TestFeatureStopsTheManagedColibriItStartedWhenItExits(t *testing.T) {
 				m.terminal = &scriptedTerminal{beforeAnswer: cancel}
 				err = perch.Execute(ctx, []string{"feature", "Add rate limiting"}, perch.Options{
 					Directory: m.project, ConfigFile: m.config, Runner: newPlanRunner(t, m.tickets),
-					Terminal: m.terminal, Clock: m.clock, Colibri: m.colibri,
+					Terminal: m.terminal, Clock: m.clock, Forge: &recordingForge{t: t}, Colibri: m.colibri,
 				})
 			default:
 				err = m.featureAnswering("Add rate limiting", tt.answers...)
