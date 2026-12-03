@@ -30,8 +30,8 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if len(args) != 2 || args[0] != "feature" || strings.TrimSpace(args[1]) == "" {
 		return fmt.Errorf("usage: perch init | perch feature \"<description>\"")
 	}
-	if options.Runner == nil || options.Terminal == nil || options.Clock == nil {
-		return fmt.Errorf("Stage runner, Terminal and Clock are required")
+	if options.Runner == nil || options.Terminal == nil || options.Forge == nil || options.Clock == nil {
+		return fmt.Errorf("Stage runner, Terminal, Forge and Clock are required")
 	}
 	config, err := loadConfig(options.ConfigFile)
 	if err != nil {
@@ -48,6 +48,11 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	base, err := gitCommand(ctx, project, "rev-parse", "HEAD")
 	if err != nil {
 		return err
+	}
+	head, err := gitCommand(ctx, project, "symbolic-ref", "--quiet", "HEAD")
+	baseBranch, onBranch := strings.CutPrefix(head, "refs/heads/")
+	if err != nil || !onBranch {
+		return fmt.Errorf("start a Run on a branch: deliver opens the pull request into the branch the Run started from")
 	}
 	redactedDescription := redact(args[1])
 	slug := strings.Trim(slugSeparators.ReplaceAllString(strings.ToLower(redactedDescription), "-"), "-")
@@ -79,7 +84,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	if err := preflight(ctx, project, base); err != nil {
+	if err := preflight(ctx, project, base, baseBranch); err != nil {
 		return err
 	}
 	runDir := filepath.Join(project, ".perch", "runs", slug)
@@ -97,7 +102,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := checkpoint(ctx, worktree, "start", "Perch-Description: "+string(description)); err != nil {
+	if err := checkpoint(ctx, worktree, "start", "Perch-Description: "+string(description), "Perch-Base: "+baseBranch); err != nil {
 		return err
 	}
 	state := runState{}
@@ -147,7 +152,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := fixStage(ctx, config, request, options, runDir, &state, redact); err != nil {
 		return err
 	}
-	return options.Terminal.Show("Later Stages are not implemented yet.\n")
+	return deliverStage(ctx, config, request, options, runDir, &state, redact)
 }
 
 func specPath(worktree string) string {

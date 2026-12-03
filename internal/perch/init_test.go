@@ -932,8 +932,8 @@ func TestFeatureUsesTheSkillsInstalledByInitByDefault(t *testing.T) {
 	runner := &specFixtureRunner{t: t, grill: grill}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Clock: fixedClock{},
-		Terminal: &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}},
+		Directory: project, ConfigFile: config, Runner: runner, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+		Terminal: &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}},
 	})
 
 	if err != nil {

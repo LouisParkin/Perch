@@ -93,8 +93,15 @@ func TestInitSetsUpAFreshGoProjectThatPreflightAccepts(t *testing.T) {
 		t.Fatalf("want only the developer's staged change left, got:\n%s", got)
 	}
 
+	// deliver needs the base commit on origin; a bare repository stands in.
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	git(t, m.directory, "init", "-q", "--bare", remote)
+	git(t, m.directory, "remote", "add", "origin", remote)
+	git(t, m.directory, "push", "-q", "origin", "HEAD")
+	git(t, m.directory, "fetch", "-q", "origin")
+
 	err = perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: m.directory, ConfigFile: m.config, Runner: stopAfterPreflight{}, Clock: fixedClock{},
+		Directory: m.directory, ConfigFile: m.config, Runner: stopAfterPreflight{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 		Terminal: &scriptedTerminal{},
 	})
 
@@ -466,7 +473,7 @@ func TestInitAcceptsDetectedCommandsWithEnterInTheConsole(t *testing.T) {
 	var output strings.Builder
 
 	err := perch.Execute(context.Background(), []string{"init"}, perch.Options{
-		Directory: m.directory, ConfigFile: m.config, Machine: m.machine, Clock: fixedClock{},
+		Directory: m.directory, ConfigFile: m.config, Machine: m.machine, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 		Terminal:      perch.NewConsole(strings.NewReader("\n\n-\nyes\n"), &output, ""),
 		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url,
 	})

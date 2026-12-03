@@ -18,10 +18,10 @@ func TestFeaturePlanRatesTicketsAndCheckpointsAfterApproval(t *testing.T) {
 		"01-limiter.md":      ticket("01", "Per-client limiter", "None (can start immediately)"),
 		"02-wire-handler.md": ticket("02", "Apply the limiter to GET /{code}", "01"),
 	}, "easy: one module, no new dependency", "hard: touches concurrency")
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 
 	if err != nil {
@@ -109,6 +109,12 @@ type planRunner struct {
 	reviewBudgets []time.Duration
 	beforeReview  func(perch.StageRequest)
 	fixes         []perch.StageRequest
+
+	// deliverRun scripts the PR-text call; without it the deliver fixture
+	// answers.
+	deliverRun    *attempt
+	delivers      []perch.StageRequest
+	beforeDeliver func(perch.StageRequest)
 }
 
 func newPlanRunner(t *testing.T, tickets map[string]string, ratings ...string) *planRunner {
@@ -138,6 +144,8 @@ func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (per
 		return r.review(ctx, request)
 	case "fix":
 		return r.fix(request)
+	case "deliver":
+		return r.deliver(request)
 	case "rate":
 		r.rates = append(r.rates, request)
 		if len(r.rates) > len(r.ratings) {
@@ -158,7 +166,7 @@ func (r *planRunner) Continue(ctx context.Context, request perch.StageRequest, s
 
 // fixturePlanTurn answers the Stages after spec for tests about earlier
 // Stages: one Ticket, rated easy, implemented by a no-op Attempt, then the
-// review and fix fixtures.
+// review, fix and deliver fixtures.
 func fixturePlanTurn(t *testing.T, request perch.StageRequest) (perch.Turn, bool) {
 	t.Helper()
 	switch request.Stage {
@@ -176,6 +184,8 @@ func fixturePlanTurn(t *testing.T, request perch.StageRequest) (perch.Turn, bool
 		return perch.Turn{Text: "Done.", SessionID: "implement-fixture-session", Done: true, Transcript: []byte(`{"type":"result"}`)}, true
 	case "review-standards", "review-spec", "fix":
 		return replayReviewFixture(t, request), true
+	case "deliver":
+		return replayDeliverFixture(t, request), true
 	}
 	return perch.Turn{}, false
 }
@@ -186,10 +196,10 @@ func TestFeaturePlanTreatsAnUnreadableRatingAsMediumAndTakesOverrides(t *testing
 		"01-limiter.md":      ticket("01", "Per-client limiter", "None (can start immediately)"),
 		"02-wire-handler.md": ticket("02", "Apply the limiter", "01"),
 	}, "It depends on how you look at it.", "easy: small")
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "what?", "02 hard", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "what?", "02 hard", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 
 	if err != nil {
@@ -234,10 +244,10 @@ func TestFeaturePlanFailsWithoutAPlanCheckpoint(t *testing.T) {
 			runner := newPlanRunner(t, tt.tickets, tt.ratings...)
 			runner.reply = "Which issue tracker should I use?"
 			runner.after = tt.after
-			terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+			terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-				Directory: project, ConfigFile: config, Runner: &failingRates{planRunner: runner}, Terminal: terminal, Clock: fixedClock{},
+				Directory: project, ConfigFile: config, Runner: &failingRates{planRunner: runner}, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -267,10 +277,10 @@ func (r *failingRates) Start(ctx context.Context, request perch.StageRequest) (p
 func TestFeaturePlanUsesTheSpecSlotDefaultsWithAnAPIKey(t *testing.T) {
 	project, config := newProject(t, "true")
 	runner := newPlanRunner(t, map[string]string{"01-a.md": ticket("01", "A", "None")}, "easy: a")
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 
 	if err != nil {
@@ -287,7 +297,7 @@ func TestFeatureOnBedrockRequiresEverySlotModel(t *testing.T) {
 		"[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: newPlanRunner(t, nil), Terminal: &scriptedTerminal{}, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: newPlanRunner(t, nil), Terminal: &scriptedTerminal{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 
 	if err == nil || !strings.Contains(err.Error(), "slots.workhorse") || !strings.Contains(err.Error(), "slots.fast") {
