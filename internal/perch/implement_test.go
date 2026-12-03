@@ -257,6 +257,138 @@ func TestFeatureImplementCountsARunnerFailureAsAFailedAttempt(t *testing.T) {
 	}
 }
 
+func noOp() attempt { return attempt{reply: "Nothing to do: an earlier Ticket already did this."} }
+
+func runFeatureWithPauseAnswers(t *testing.T, testCommand string, tickets map[string]string, ratings, answers []string, attempts ...attempt) implementRun {
+	t.Helper()
+	project, config := newPlanProjectWithTests(t, testCommand)
+	runner := newPlanRunner(t, tickets, ratings...)
+	runner.attempts = attempts
+	terminal := &scriptedTerminal{answers: append([]string{"Use a per-client limit.", "/approve", "/approve", "/approve"}, answers...)}
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+	})
+	return implementRun{project: project, config: config, runner: runner, terminal: terminal, err: err}
+}
+
+func TestFeatureImplementPausesOnAnUnchangedAttemptAndMarksItDone(t *testing.T) {
+	run := runFeatureWithPauseAnswers(t, "test ! -e FAIL", twoTickets(), []string{"easy: small", "easy: wiring"},
+		[]string{"mark done"}, noOp(), green("handler.go"))
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	output := run.terminal.output.String()
+	for _, want := range []string{"Ticket 01", "changed nothing", "mark done", "another attempt", "escalate"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("the pause doesn't offer %q:\n%s", want, output)
+		}
+	}
+	branch := "perch/add-rate-limiting"
+	done := git(t, run.project, "log", "--format=%H", "--grep=^Perch-Checkpoint: implement/01$", branch)
+	if done == "" || strings.Contains(done, "\n") {
+		t.Fatalf("mark done did not write exactly one implement/01 Checkpoint: %q", done)
+	}
+	if got := git(t, run.project, "diff", "--name-only", done+"~1", done); got != "" {
+		t.Fatalf("mark done should be an empty commit, changed %q", got)
+	}
+	if !strings.Contains(git(t, run.project, "log", "--format=%B", branch), "Perch-Checkpoint: implement/02") {
+		t.Fatal("the Run did not continue with Ticket 02")
+	}
+	if !strings.Contains(output, "unchanged worktree with green tests; developer chose mark done") {
+		t.Fatalf("Escalation history lacks the developer's choice:\n%s", output)
+	}
+}
+
+func TestFeatureImplementRunsAnotherAttemptAfterAnUnchangedOneWithoutCountingIt(t *testing.T) {
+	tickets, ratings := oneTicket("easy: small")
+	run := runFeatureWithPauseAnswers(t, "test ! -e FAIL", tickets, ratings,
+		[]string{"another attempt", "another attempt"}, noOp(), noOp(), red(), green("limiter.go"))
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	if got := slots(run.runner.implements); got != "workhorse,workhorse,workhorse,workhorse" {
+		t.Fatalf("want two retries then a red and a green Attempt on workhorse, got %s", got)
+	}
+	if !strings.Contains(run.terminal.output.String(), "Ticket 01, workhorse Attempt 1: unchanged worktree with green tests; developer chose another attempt\n") {
+		t.Fatalf("Escalation history lacks the other attempt:\n%s", run.terminal.output.String())
+	}
+}
+
+func TestFeatureImplementEscalatesAnUnchangedAttemptWhenTheDeveloperAsks(t *testing.T) {
+	tickets, ratings := oneTicket("easy: small")
+	run := runFeatureWithPauseAnswers(t, "test ! -e FAIL", tickets, ratings,
+		[]string{"maybe", "escalate"}, noOp(), green("limiter.go"))
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	if got := slots(run.runner.implements); got != "workhorse,frontier" {
+		t.Fatalf("want an escalation to frontier, got %s", got)
+	}
+	output := run.terminal.output.String()
+	if !strings.Contains(output, `Not understood: "maybe"`) ||
+		!strings.Contains(output, "workhorse Attempt 1: unchanged worktree with green tests; developer chose escalate; escalated to frontier") {
+		t.Fatalf("report lacks the developer's escalation:\n%s", output)
+	}
+}
+
+func TestFeatureImplementFailsAnUnchangedAttemptWithRedTests(t *testing.T) {
+	tickets, ratings := oneTicket("easy: small")
+	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
+	runner := newPlanRunner(t, tickets, ratings...)
+	runner.attempts = []attempt{noOp(), green("limiter.go")}
+	// A git-ignored file turns the tests red while the worktree stays unchanged.
+	runner.beforeAttempt = func(request perch.StageRequest, n int) {
+		fail := filepath.Join(request.Directory, "FAIL")
+		if n == 1 {
+			write(t, filepath.Join(project, ".git/info/exclude"), "FAIL\n")
+			write(t, fail, "red\n")
+		} else if err := os.Remove(fail); err != nil {
+			t.Fatal(err)
+		}
+	}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := terminal.output.String()
+	if strings.Contains(output, "changed nothing") ||
+		!strings.Contains(output, "Ticket 01, workhorse Attempt 1: tests failed when Perch ran them") {
+		t.Fatalf("an unchanged red Attempt should be an ordinary failure:\n%s", output)
+	}
+}
+
+func TestFeatureImplementKeepsTheUnchangedPauseAcrossARestart(t *testing.T) {
+	tickets, ratings := oneTicket("easy: small")
+	run := runFeatureWithPauseAnswers(t, "test ! -e FAIL", tickets, ratings, nil, noOp())
+
+	if run.err == nil || !strings.Contains(run.err.Error(), "paused on Ticket 01") {
+		t.Fatalf("want the Run paused on Ticket 01, got %v", run.err)
+	}
+	var state struct {
+		Pause *struct {
+			Ticket, Slot string
+			Attempt      int
+		}
+	}
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(run.project, ".perch/runs/add-rate-limiting/state.json"))), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Pause == nil || state.Pause.Ticket != "01" || state.Pause.Slot != "workhorse" || state.Pause.Attempt != 1 {
+		t.Fatalf("the pause is not saved for resume: %+v", state.Pause)
+	}
+	if strings.Contains(git(t, run.project, "log", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: implement/01") {
+		t.Fatal("a paused Ticket was checkpointed")
+	}
+}
+
 func TestFeatureImplementFailsAnAttemptWhoseTestsHang(t *testing.T) {
 	tickets, ratings := oneTicket("easy: small")
 	project, config := newPlanProjectWithTests(t, "if [ -e SLOW ]; then sleep 30; fi; test ! -e FAIL")
