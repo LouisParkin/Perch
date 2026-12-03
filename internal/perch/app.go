@@ -154,15 +154,15 @@ func snapshotTier(ctx context.Context, config machineConfig, options Options, re
 	if config.Local == nil {
 		return state, nil
 	}
-	measured, _, unavailable, err := acquireLocal(ctx, config.Local, options.Clock, false)
+	acquired, err := acquireLocal(ctx, config.Local, options.Clock, false)
 	if err != nil {
 		return state, err
 	}
-	if unavailable != nil {
-		return state, options.Terminal.Show(redact(fmt.Sprintf("Local endpoint: %s is unavailable (%v); this Run uses the cloud-only Tier.\n", config.Local.URL, unavailable)))
+	if acquired.Unavailable != nil {
+		return state, options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus() + "; this Run uses the cloud-only Tier.\n"))
 	}
-	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
-	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
+	state.Tier, state.Local = acquired.Tier, &localSnapshot{localMeasurement: acquired.localMeasurement}
+	return state, options.Terminal.Show(redact("Local endpoint: " + acquired.String() + "\n"))
 }
 
 func specPath(worktree string) string {
