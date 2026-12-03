@@ -102,6 +102,14 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 		"[slots.workhorse]\nmodel = %q\ninput_price = 2.0\noutput_price = 10.0\n"+
 		"[slots.fast]\nmodel = %q\ninput_price = 0.1\noutput_price = 0.5\n[skills]\ndirectory = %q\n",
 		profile, spendingCap, model, workhorse, fast, skills))
+	// PERCH_LIVE_LOCAL=1 routes the light or full Tier's work to the managed
+	// colibri that perch init installed and measured on this machine.
+	local := os.Getenv("PERCH_LIVE_LOCAL") == "1"
+	var colibri perch.Colibri
+	if local {
+		write(t, config, read(t, config)+"[local]\n")
+		colibri = &perch.ColiCLI{}
+	}
 	answer := "Use the direct client IP, with no trust in forwarded headers. Use an in-memory fixed window of 60 requests per minute per client for the existing Visit route GET /{code} only. Keep POST /links, GET /links/{code} and /health unrestricted. Return a JSON 429 error with Retry-After on excess requests; a rejected request must not count as a Visit. Start each client's window at its first request. Expire idle entries and cap tracked clients at 10000; evict expired entries first, otherwise reject a new client with 429 rather than losing a live counter. No distributed storage, authentication or new dependencies. This is design only, not implementation. Record Rate limit in GLOSSARY.md and an ADR explaining per-client versus global limiting and the fixed-window tradeoff. These answers settle the scope; summarize our shared understanding after writing those design records."
 	editor := filepath.Join(t.TempDir(), "editor")
 	write(t, editor, "#!/bin/sh\nprintf '%s' '"+strings.ReplaceAll(answer, "'", "'\\''")+"' > \"$1\"\n")
@@ -120,7 +128,7 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 	err = perch.Execute(first, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
 		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &output, editor), Clock: perch.WallClock{},
-		Forge: forge,
+		Forge: forge, Colibri: colibri,
 	})
 	// Execute returns redacted errors as plain text, so compare the message.
 	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
@@ -133,7 +141,7 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 	err = perch.Execute(ctx, []string{"resume"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
 		Terminal: perch.NewConsole(strings.NewReader(approval), &output, editor), Clock: perch.WallClock{},
-		Forge: forge,
+		Forge: forge, Colibri: colibri,
 	})
 	t.Log(output.String())
 	if deliver {
@@ -149,6 +157,16 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 		}
 		if git(t, project, "ls-remote", "origin", "refs/heads/perch/*") != "" {
 			t.Fatal("live Run delivered without approval")
+		}
+	}
+	if local {
+		// Each Stage report names its route, so the split shows even when the
+		// Run stops at deliver before the final report.
+		if !regexp.MustCompile(`\w+: local \S+, [1-9]\d* calls?`).MatchString(output.String()) {
+			t.Fatal("live Run on the Local endpoint shows no Local/Cloud split")
+		}
+		if deliver && regexp.MustCompile(`Avoided spend: \$0\.0000`).MatchString(output.String()) {
+			t.Fatal("live Run on the Local endpoint reports no avoided spend")
 		}
 	}
 	for _, want := range []string{"Resuming Run perch/add-per-client-rate-limiting", "Run report:", "Cloud cost: $", "Avoided spend: $"} {

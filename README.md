@@ -499,7 +499,10 @@ By default nothing is pushed: `origin` is a local bare repository and the check 
 `/quit` at deliver. Opt in with `PERCH_LIVE_DELIVER=1` to push a throwaway
 `perch-live-<time>` base branch, holding the setup commit, to the demo repository over
 SSH, and the Run opens a real draft PR into that branch. `main` is never touched. Close
-the PR and delete both branches afterwards.
+the PR and delete both branches afterwards. With `PERCH_LIVE_LOCAL=1` the Run also uses
+the managed colibri that `perch init` installed and measured on this machine. It then
+checks that at least one Stage ran on the Local model, and, when delivering, that avoided
+spend is non-zero. colibri holds about 20 GB of RAM while it serves.
 
 ```sh
 PERCH_LIVE=1 \
