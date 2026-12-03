@@ -271,7 +271,10 @@ func TestFeatureRetriesAFailedLocalStandardsReviewOnceOnFast(t *testing.T) {
 				}
 			}
 			if !regexp.MustCompile(`(?m)^implement  .*  0 Escalations  `).MatchString(out) {
-				t.Errorf("a short-call retry was counted as an implement Escalation:\n%s", out)
+				t.Errorf("a short-call Escalation was counted as an implement Escalation:\n%s", out)
+			}
+			if !regexp.MustCompile(`(?m)^review-standards  fast  1 call  .*  1 Escalation  `).MatchString(out) {
+				t.Errorf("the run report's review-standards row lacks the Escalation:\n%s", out)
 			}
 			var state struct {
 				Escalations []struct{ Stage, Slot, Next string }
@@ -321,6 +324,9 @@ func TestFeatureRetriesFailedLocalPRTextOnceOnFast(t *testing.T) {
 				if !strings.Contains(out, want) {
 					t.Errorf("report lacks %q:\n%s", want, out)
 				}
+			}
+			if !regexp.MustCompile(`(?m)^deliver  fast  1 call  .*  1 Escalation  `).MatchString(out) {
+				t.Errorf("the run report's deliver row lacks the Escalation:\n%s", out)
 			}
 		})
 	}

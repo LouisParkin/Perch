@@ -168,11 +168,16 @@ func (b *budgetRunner) charge(stage, slot string, usage Usage, elapsed time.Dura
 func runReport(config machineConfig, state runState) string {
 	var b strings.Builder
 	b.WriteString("Run report:\n")
-	escalations := 0
+	// Each Escalation counts once, on the row of the Stage and slot it
+	// escalated to; implement Attempts carry no Stage.
+	escalations := map[[2]string]int{}
 	for _, f := range state.Escalations {
-		// Short-call retries carry their Stage; implement Attempts don't.
-		if f.Stage == "" && f.Next != "" {
-			escalations++
+		stage := f.Stage
+		if stage == "" {
+			stage = "implement"
+		}
+		if f.Next != "" {
+			escalations[[2]string{stage, f.Next}]++
 		}
 	}
 	for _, e := range state.Ledger {
@@ -181,10 +186,7 @@ func runReport(config machineConfig, state runState) string {
 		if input > 0 {
 			share = e.Usage.CacheRead * 100 / input
 		}
-		n := 0
-		if e.Stage == "implement" {
-			n = escalations
-		}
+		n := escalations[[2]string{e.Stage, e.Slot}]
 		fmt.Fprintf(&b, "%s  %s  %d %s  %d in  %d out  cache %d%%  %d %s  $%.2f  %s\n",
 			e.Stage, e.Slot, e.Calls, plural(e.Calls, "call", "calls"), input, e.Usage.Output, share,
 			n, plural(n, "Escalation", "Escalations"), e.Cost, e.Elapsed)

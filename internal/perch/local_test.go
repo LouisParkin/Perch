@@ -585,6 +585,9 @@ func TestFeatureRetriesAFailedLocalRatingOnceOnFast(t *testing.T) {
 			if !strings.Contains(out, want) || !strings.Contains(out, "rate: local qwen36-35b, 1 call,") || !strings.Contains(out, "rate: fast, 1 call,") {
 				t.Fatalf("report lacks %q or the per-route calls:\n%s", want, out)
 			}
+			if !regexp.MustCompile(`(?m)^rate  fast  1 call  .*  1 Escalation  `).MatchString(out) {
+				t.Errorf("the run report's rate row lacks the Escalation:\n%s", out)
+			}
 			runDir := filepath.Join(run.project, ".perch/runs/add-rate-limiting")
 			var state struct {
 				Escalations []struct{ Stage, Ticket, Slot, Next string }

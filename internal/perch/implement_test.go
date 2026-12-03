@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -196,6 +197,12 @@ func TestFeatureImplementEscalatesAfterTwoFailuresAndSavesThePositionFirst(t *te
 	if !strings.Contains(terminal.output.String(), "workhorse Attempt 2: tests failed when Perch ran them; escalated to frontier") ||
 		!strings.Contains(terminal.output.String(), "Ticket 01: frontier, passed on Attempt 3") {
 		t.Fatalf("report lacks the Escalation:\n%s", terminal.output.String())
+	}
+	// The run report counts each Escalation once, on the row of the slot it escalated to.
+	for _, row := range []string{`(?m)^implement  workhorse  2 calls  .*  0 Escalations  `, `(?m)^implement  frontier  1 call  .*  1 Escalation  `} {
+		if !regexp.MustCompile(row).MatchString(terminal.output.String()) {
+			t.Errorf("run report lacks %s:\n%s", row, terminal.output.String())
+		}
 	}
 }
 
