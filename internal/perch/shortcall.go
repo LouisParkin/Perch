@@ -70,7 +70,7 @@ type shortCall struct {
 	prompt string
 	// maxTokens bounds the Local reply, and with the decode speed its deadline.
 	maxTokens int
-	// check validates the reply; a Local reply that fails it retries on the
+	// check validates the reply; a Local reply that fails it escalates to the
 	// Stage's cloud-only slot.
 	check func(string) bool
 }
@@ -87,11 +87,18 @@ func (s *shortCalls) tier() string {
 	return s.state.Tier
 }
 
-func (s *shortCalls) fits(prompt string) bool {
-	if s.state.Local == nil {
+// fits says whether a short call fits the time budget and, when the endpoint
+// reports one, its context.
+func (s *shortCalls) fits(c shortCall) bool {
+	local := s.state.Local
+	if local == nil {
 		return false
 	}
-	return estimateTokens(prompt) <= s.config.Local.TimeBudget.Seconds()*s.state.Local.Prefill
+	tokens := estimateTokens(c.prompt)
+	if local.Context > 0 && tokens+float64(c.maxTokens) > float64(local.Context) {
+		return false
+	}
+	return tokens <= s.config.Local.TimeBudget.Seconds()*local.Prefill
 }
 
 func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
@@ -106,7 +113,7 @@ func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
 
 // call returns the reply to one short prompt.
 func (s *shortCalls) call(ctx context.Context, c shortCall) (string, error) {
-	slot := route(c.stage, s.tier(), "", s.fits(c.prompt))
+	slot := route(c.stage, s.tier(), "", s.fits(c))
 	name := c.name
 	if slot == routeLocal {
 		reply, failure, err := s.local(ctx, c)
@@ -188,7 +195,7 @@ func (s *shortCalls) report(stage string) string {
 	}
 	for _, f := range s.state.Escalations {
 		if f.Stage == stage {
-			fmt.Fprintf(&b, "Escalation: %s Ticket %s on the Local model: %s; retried on %s\n", stage, f.Ticket, f.Reason, f.Next)
+			fmt.Fprintf(&b, "Escalation: %s Ticket %s on the Local model: %s; escalated to %s\n", stage, f.Ticket, f.Reason, f.Next)
 		}
 	}
 	return b.String()

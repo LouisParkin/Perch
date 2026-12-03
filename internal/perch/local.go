@@ -218,8 +218,8 @@ type localReply struct {
 	Transcript []byte
 }
 
-// errLocalUnavailable marks a call the endpoint did not answer, as opposed
-// to one it answered badly.
+// errLocalUnavailable marks a call the endpoint did not answer or failed
+// with a 5xx, as opposed to one it answered badly or rejected.
 var errLocalUnavailable = errors.New("Local endpoint unavailable")
 
 func message(ctx context.Context, config *localConfig, model, prompt string, maxTokens int) (localReply, error) {
@@ -249,8 +249,13 @@ func message(ctx context.Context, config *localConfig, model, prompt string, max
 		}
 		return reply, fmt.Errorf("%w: %v", errLocalUnavailable, err)
 	}
-	if response.StatusCode != http.StatusOK {
+	switch {
+	case response.StatusCode >= 500:
 		return reply, fmt.Errorf("%w: /v1/messages answered %s", errLocalUnavailable, response.Status)
+	case response.StatusCode != http.StatusOK:
+		// A 4xx (such as a prompt over the context) rejects this call, not
+		// the endpoint.
+		return reply, fmt.Errorf("/v1/messages answered %s", response.Status)
 	}
 	var parsed struct {
 		Content []struct {
