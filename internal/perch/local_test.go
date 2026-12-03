@@ -782,3 +782,37 @@ func TestFeatureRedactsLocalTranscripts(t *testing.T) {
 func escalated(out string) bool {
 	return regexp.MustCompile(`Escalation history|escalated to|\b[1-9][0-9]* Escalations?\b`).MatchString(out)
 }
+
+func TestResumeChecksTheExternalEndpointAgainstTheRunsSnapshot(t *testing.T) {
+	project, config, endpoint, clock := newLocalProject(t, "")
+	endpoint.reply = rateByTitle
+	interrupted := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve"}}
+	if err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: newPlanRunner(t, twoTickets()), Terminal: interrupted, Clock: clock, Forge: &recordingForge{t: t},
+	}); err == nil {
+		t.Fatal("want the Run interrupted at spec approval")
+	}
+	before := len(endpoint.calls())
+	endpoint.mu.Lock()
+	endpoint.model = "qwen3-coder-30b"
+	endpoint.mu.Unlock()
+	runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
+	terminal := &scriptedTerminal{answers: []string{"discard", "/approve", "/approve", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := len(endpoint.calls()); after != before {
+		t.Fatalf("resumed Run sent %d prompts to an endpoint that now serves another model", after-before)
+	}
+	if slots(runner.rates) != "fast,fast" {
+		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
+	}
+	if !strings.Contains(terminal.output.String(), "now serves qwen3-coder-30b") {
+		t.Fatalf("missing why the Local endpoint is unavailable:\n%s", terminal.output.String())
+	}
+}
