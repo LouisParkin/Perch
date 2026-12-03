@@ -70,3 +70,11 @@ func newInstallerServer(t *testing.T, script string) *perch.OfficialInstaller {
 	t.Cleanup(server.Close)
 	return &perch.OfficialInstaller{ScriptURL: server.URL + "/install.sh"}
 }
+
+func TestOfficialInstallerRunsOnlySudoPackageCommands(t *testing.T) {
+	err := (&perch.OfficialInstaller{}).InstallPackages(context.Background(), []string{"sh", "-c", "true"})
+
+	if err == nil || !strings.Contains(err.Error(), "sudo") {
+		t.Fatalf("want a non-sudo command refused, got %v", err)
+	}
+}

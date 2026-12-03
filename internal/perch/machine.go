@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -36,6 +37,24 @@ func (i *OfficialInstaller) InstallClaudeCode(ctx context.Context, version strin
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("Claude Code installer failed: %w: %s", err, strings.TrimSpace(output.String()))
+	}
+	return nil
+}
+
+// InstallPackages runs a sudo package command with the developer's terminal,
+// where sudo and the package manager ask for a password and confirmation.
+func (i *OfficialInstaller) InstallPackages(ctx context.Context, command []string) error {
+	if len(command) < 2 || command[0] != "sudo" {
+		return fmt.Errorf("refusing to run %q: package installs go through sudo", strings.Join(command, " "))
+	}
+	// Not processCommand: sudo must stay in the terminal's foreground process
+	// group to read the password.
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = installerEnvironment()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("package install failed: %w", err)
 	}
 	return nil
 }

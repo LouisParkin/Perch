@@ -16,8 +16,22 @@ import (
 
 // ColiCLI is the Colibri port over the `coli` CLI's JSON interface.
 type ColiCLI struct {
-	// Path is the coli executable; empty means coli on PATH.
+	// Path is the coli executable; empty means the one perch init installed,
+	// with its own setup home, or else coli on PATH.
 	Path string
+	// SetupHome is colibri's COLI_SETUP_HOME for Path; empty leaves colibri's
+	// default.
+	SetupHome string
+}
+
+// Setup runs `coli setup` non-interactively for a catalog model whose files
+// are already complete in ModelsDir, so colibri only detects the hardware,
+// picks the backend, builds the engine if it is a source checkout, and saves
+// its run configuration.
+func (c *ColiCLI) Setup(ctx context.Context, setup ColibriSetup) error {
+	_, err := c.run(ctx, nil, "setup", "--model", setup.Model, "--dir", setup.ModelsDir,
+		"--yes", "--no-start", "--no-browser", "--json")
+	return err
 }
 
 type coliServerStatus struct {
@@ -93,16 +107,26 @@ func (c *ColiCLI) Stop(ctx context.Context, server ColibriServer) error {
 }
 
 func (c *ColiCLI) run(ctx context.Context, extraEnv []string, args ...string) ([]byte, error) {
-	path := c.Path
+	path, home := c.Path, c.SetupHome
 	if path == "" {
-		found, err := exec.LookPath("coli")
-		if err != nil {
-			return nil, fmt.Errorf("colibri is not installed: %w", err)
+		if installed, ok := installedColi(); ok {
+			path = installed
+			if dir, err := colibriDirectory(); err == nil {
+				home = filepath.Join(dir, "home")
+			}
+		} else {
+			found, err := exec.LookPath("coli")
+			if err != nil {
+				return nil, fmt.Errorf("colibri is not installed: %w", err)
+			}
+			path = found
 		}
-		path = found
 	}
 	cmd := processCommand(ctx, path, args...)
 	cmd.Env = append(colibriEnvironment(), extraEnv...)
+	if home != "" {
+		cmd.Env = append(cmd.Env, "COLI_SETUP_HOME="+home)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

@@ -24,27 +24,9 @@ type Terminal interface {
 // through ordinary file and network access.
 type Machine interface {
 	InstallClaudeCode(ctx context.Context, version string) error
-}
-
-// Colibri is the `coli` CLI: colibri's configured server, started in the
-// background, its status, and stopping it.
-type Colibri interface {
-	// Start starts the server with token as its API key, or reports the one
-	// already running.
-	Start(ctx context.Context, token string) (ColibriServer, error)
-	Status(ctx context.Context) (ColibriServer, error)
-	// Stop stops server, unless its pid is no longer that colibri server.
-	Stop(ctx context.Context, server ColibriServer) error
-}
-
-// ColibriServer is a colibri server as `coli` reports it.
-type ColibriServer struct {
-	// State is ready, loading or stopped.
-	State string
-	PID   int
-	// URL is the Anthropic base URL; colibri moves to the next free port
-	// when its configured one is taken.
-	URL string
+	// InstallPackages runs command, a distro package install through sudo,
+	// exactly as Perch showed it to the developer.
+	InstallPackages(ctx context.Context, command []string) error
 }
 
 // Forge hosts the Project's pull requests.
@@ -63,6 +45,36 @@ type DraftPR struct {
 	Base      string
 	Title     string
 	Body      string
+}
+
+// Colibri is the `coli` CLI: its setup, colibri's configured server, started
+// in the background, its status, and stopping it.
+type Colibri interface {
+	// Setup configures the engine Perch placed for a model already downloaded
+	// into setup.ModelsDir; colibri's hardware detection picks the backend.
+	Setup(ctx context.Context, setup ColibriSetup) error
+	// Start starts the server with token as its API key, or reports the one
+	// already running.
+	Start(ctx context.Context, token string) (ColibriServer, error)
+	Status(ctx context.Context) (ColibriServer, error)
+	// Stop stops server, unless its pid is no longer that colibri server.
+	Stop(ctx context.Context, server ColibriServer) error
+}
+
+type ColibriSetup struct {
+	// Model is the colibri catalog id; its files are in ModelsDir/Model.
+	Model     string
+	ModelsDir string
+}
+
+// ColibriServer is a colibri server as `coli` reports it.
+type ColibriServer struct {
+	// State is ready, loading or stopped.
+	State string
+	PID   int
+	// URL is the Anthropic base URL; colibri moves to the next free port
+	// when its configured one is taken.
+	URL string
 }
 
 type Clock interface {
@@ -140,10 +152,23 @@ type Options struct {
 	Clock      Clock
 	// SkillsArchive overrides the pinned Skills download; nil means the pin.
 	SkillsArchive *SkillsArchive
+	// ColibriRelease overrides the pinned colibri mirror; nil means the pin.
+	ColibriRelease *ColibriRelease
+	// LocalModels overrides the allowlist of Local models; nil means the pins.
+	LocalModels []LocalModel
+	// ModelURL overrides https://huggingface.co for model downloads.
+	ModelURL string
+	// FreeSpace overrides how many bytes are free for a download into dir;
+	// nil means the file system's own count.
+	FreeSpace func(dir string) (int64, error)
+	// OSRelease overrides /etc/os-release, which names the distro's package
+	// command.
+	OSRelease string
 	// AnthropicURL overrides https://api.anthropic.com for credential checks.
 	AnthropicURL string
-	// DownloadTimeout bounds the Skills download and the wait for another
-	// perch init's Skills lock; zero means the default.
+	// DownloadTimeout bounds the Skills and engine downloads, a stalled model
+	// download, and the wait for another perch init's lock; zero means the
+	// default.
 	DownloadTimeout time.Duration
 	// TestTimeout bounds each run of the Project's tests; zero means the default.
 	TestTimeout time.Duration

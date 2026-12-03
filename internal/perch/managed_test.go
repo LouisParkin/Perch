@@ -34,6 +34,8 @@ type fakeColibri struct {
 	loading int
 	// crashWhileLoading makes the server exit before its model loads.
 	crashWhileLoading bool
+	setups            []perch.ColibriSetup
+	setupErr          error
 	// stopErr fails stopping any colibri but the one Start launched.
 	stopErr error
 	// startGate, when set, holds the next Start until it is closed, after
@@ -41,6 +43,19 @@ type fakeColibri struct {
 	startGate, starting chan struct{}
 	// statuses is told of each Status.
 	statuses chan struct{}
+}
+
+func (f *fakeColibri) Setup(_ context.Context, setup perch.ColibriSetup) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.setups = append(f.setups, setup)
+	return f.setupErr
+}
+
+func (f *fakeColibri) setupCalls() []perch.ColibriSetup {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]perch.ColibriSetup(nil), f.setups...)
 }
 
 func newFakeColibri(t *testing.T, clock *steppedClock) *fakeColibri {
@@ -541,11 +556,8 @@ func TestFeatureWaitsForTheManagedColibriToLoadItsModel(t *testing.T) {
 
 func TestInitMeasuresTheManagedColibriAndStopsItWhenDone(t *testing.T) {
 	m := newMachine(t)
-	m.installClaude("2.1.332")
-	clock := &steppedClock{now: time.Unix(100, 0)}
-	fake := newFakeColibri(t, clock)
-	m.clock, m.colibri = clock, fake
-	write(t, m.config, read(t, m.config)+"[local]\n")
+	fake := m.useManaged("")
+	m.terminal.answers = []string{"yes"}
 
 	if err := m.init(); err != nil {
 		t.Fatal(err)
