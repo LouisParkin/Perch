@@ -25,9 +25,16 @@ const (
 
 var errSpendingCap = errors.New("spending cap reached")
 
+// errBudgetRaised reports that Claude Code stopped at the backstop and the
+// developer raised the cap, so the stopped call should run again.
+var errBudgetRaised = errors.New("spending cap raised after Claude Code stopped at it")
+
 type budgetPause struct {
 	Spent float64 `json:"spent"`
 	Cap   float64 `json:"cap"`
+	// Backstop is set when Claude Code stopped at --max-budget-usd before
+	// Perch's own ledger reached the cap.
+	Backstop bool `json:"backstop,omitempty"`
 }
 
 type ledgerEntry struct {
@@ -76,7 +83,8 @@ type budgetRunner struct {
 	config    machineConfig
 	cap       float64
 	state     *runState
-	options   Options
+	clock     Clock
+	terminal  Terminal
 	stateFile string
 	redact    func(string) string
 }
@@ -101,9 +109,16 @@ func (b *budgetRunner) run(ctx context.Context, request StageRequest, call func(
 		return Turn{}, err
 	}
 	request.MaxBudgetUSD = b.limit() - b.state.Cost
-	start := b.options.Clock.Now()
+	start := b.clock.Now()
 	turn, err := call(request)
-	b.charge(request.Stage, request.Slot, turn.Usage, b.options.Clock.Now().Sub(start))
+	b.charge(request.Stage, request.Slot, turn.Usage, b.clock.Now().Sub(start))
+	if errors.Is(err, ErrBudgetStop) {
+		b.state.BudgetPause = &budgetPause{Spent: b.state.Cost, Cap: b.limit(), Backstop: true}
+		if err := b.check(ctx); err != nil {
+			return turn, err
+		}
+		return turn, fmt.Errorf("%w: the cap is now $%.2f; perch resume reruns the %s Stage", errBudgetRaised, b.limit(), request.Stage)
+	}
 	if saveErr := saveState(b.stateFile, *b.state, b.redact); saveErr != nil {
 		return turn, errors.Join(err, saveErr)
 	}
@@ -111,25 +126,31 @@ func (b *budgetRunner) run(ctx context.Context, request StageRequest, call func(
 }
 
 func (b *budgetRunner) check(ctx context.Context) error {
-	for b.state.Cost >= b.limit() {
-		b.state.BudgetPause = &budgetPause{Spent: b.state.Cost, Cap: b.limit()}
+	for b.state.BudgetPause != nil || b.state.Cost >= b.limit() {
+		if b.state.BudgetPause == nil {
+			b.state.BudgetPause = &budgetPause{Spent: b.state.Cost, Cap: b.limit()}
+		}
 		if err := saveState(b.stateFile, *b.state, b.redact); err != nil {
 			return err
 		}
-		if err := b.options.Terminal.Show(fmt.Sprintf("Spending cap of $%.2f reached: $%.2f spent.\n"+
-			"Answer raise <USD> to set a higher cap for this Run, or stop to pause it.\n", b.limit(), b.state.Cost)); err != nil {
+		reached := fmt.Sprintf("Spending cap of $%.2f reached: $%.2f spent.\n", b.limit(), b.state.Cost)
+		if b.state.BudgetPause.Backstop {
+			reached = fmt.Sprintf("Claude Code stopped at the $%.2f spending cap; Perch counts $%.2f spent.\n", b.limit(), b.state.Cost)
+		}
+		if err := b.terminal.Show(reached + "Answer raise <USD> to set a higher cap for this Run, or stop to pause it.\n"); err != nil {
 			return err
 		}
-		answer, err := b.options.Terminal.Answer(ctx)
+		answer, err := b.terminal.Answer(ctx)
 		if err != nil {
 			return fmt.Errorf("%w: the Run is paused (%v); perch resume asks again", errSpendingCap, err)
 		}
 		answer = strings.TrimSpace(answer)
+		floor := max(b.state.Cost, b.limit())
 		if answer == "stop" {
 			return fmt.Errorf("%w: the Run is paused; perch resume asks again", errSpendingCap)
 		}
 		if amount, ok := strings.CutPrefix(answer, "raise "); ok {
-			if cap, err := strconv.ParseFloat(strings.TrimPrefix(strings.TrimSpace(amount), "$"), 64); err == nil && cap > b.state.Cost {
+			if cap, err := strconv.ParseFloat(strings.TrimPrefix(strings.TrimSpace(amount), "$"), 64); err == nil && cap > floor {
 				b.state.Cap, b.state.BudgetPause = cap, nil
 				if err := saveState(b.stateFile, *b.state, b.redact); err != nil {
 					return err
@@ -137,7 +158,7 @@ func (b *budgetRunner) check(ctx context.Context) error {
 				continue
 			}
 		}
-		if err := b.options.Terminal.Show(fmt.Sprintf("Not understood: %q. A raised cap must exceed $%.2f.\n", answer, b.state.Cost)); err != nil {
+		if err := b.terminal.Show(fmt.Sprintf("Not understood: %q. A raised cap must exceed $%.2f.\n", answer, floor)); err != nil {
 			return err
 		}
 	}

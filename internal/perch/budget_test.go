@@ -2,6 +2,7 @@ package perch_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -138,5 +139,71 @@ func TestFeaturePricesTheDefaultModelsAtListPrices(t *testing.T) {
 		if !strings.Contains(terminal.output.String(), want) {
 			t.Errorf("report lacks %q:\n%s", want, terminal.output.String())
 		}
+	}
+}
+
+// budgetStop is an Attempt Claude Code cut off at its --max-budget-usd backstop.
+func budgetStop() attempt {
+	return attempt{files: map[string]string{"debris.txt": "from a stopped Attempt\n"}, reply: "Partial.",
+		err: fmt.Errorf("Claude stopped at --max-budget-usd: %w", perch.ErrBudgetStop)}
+}
+
+func TestFeaturePausesWhenClaudeStopsAtTheBackstopAndResumeAsksAgain(t *testing.T) {
+	s := pricedSession(t, "5")
+	tickets, ratings := oneTicket("easy: small")
+	first := newPlanRunner(t, tickets, ratings...)
+	first.attempts = []attempt{budgetStop()}
+	terminal, err := s.execute(context.Background(), first, append(throughPlan, "stop"), "feature", "Add rate limiting")
+
+	if err == nil || !strings.Contains(err.Error(), "spending cap") {
+		t.Fatalf("want the Run paused at the spending cap, got %v", err)
+	}
+	if !strings.Contains(terminal.output.String(), "Claude Code stopped at the $5.00 spending cap; Perch counts $0.31 spent.\n"+
+		"Answer raise <USD>") {
+		t.Fatalf("the developer was not asked at the backstop:\n%s", terminal.output.String())
+	}
+
+	second := newPlanRunner(t, tickets, ratings...)
+	second.attempts = []attempt{green("limiter.go")}
+	terminal, err = s.execute(context.Background(), second, []string{"raise 6"}, "resume")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := terminal.output.String()
+	if !strings.Contains(output, "Claude Code stopped at the $5.00 spending cap") {
+		t.Fatalf("resume reran the stopped Attempt without asking:\n%s", output)
+	}
+	if got := slots(second.implements); got != "workhorse" || strings.Contains(output, "Escalation history") {
+		t.Fatalf("the budget stop counted as a strike (%s):\n%s", got, output)
+	}
+}
+
+func TestFeatureRerunsAnAttemptStoppedAtTheBackstopAfterARaise(t *testing.T) {
+	s := pricedSession(t, "5")
+	tickets, ratings := oneTicket("easy: small")
+	runner := newPlanRunner(t, tickets, ratings...)
+	runner.attempts = []attempt{budgetStop(), red(), green("limiter.go")}
+
+	terminal, err := s.execute(context.Background(), runner, append(throughPlan, "raise 4", "raise 6"), "feature", "Add rate limiting")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := terminal.output.String()
+	if !strings.Contains(output, `Not understood: "raise 4". A raised cap must exceed $5.00.`) {
+		t.Fatalf("a raise below the stopped cap was accepted:\n%s", output)
+	}
+	if got := slots(runner.implements); got != "workhorse,workhorse,workhorse" {
+		t.Fatalf("want the stopped Attempt rerun on workhorse without a strike, got %s:\n%s", got, output)
+	}
+	if !strings.Contains(output, "Escalation history:\n  Ticket 01, workhorse Attempt 1: tests failed") {
+		t.Fatalf("want the rerun to be workhorse Attempt 1:\n%s", output)
+	}
+	if got := runner.implements[1].MaxBudgetUSD; got < 5.6889 || got > 5.6891 {
+		t.Fatalf("want --max-budget-usd at the remaining $5.689 of the raised cap, got %v", got)
+	}
+	if tree := git(t, s.project, "ls-tree", "-r", "--name-only", "perch/add-rate-limiting"); strings.Contains(tree, "debris.txt") {
+		t.Fatalf("the rerun did not start from the Ticket's Checkpoint:\n%s", tree)
 	}
 }

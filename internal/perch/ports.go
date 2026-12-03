@@ -2,8 +2,13 @@ package perch
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrBudgetStop is wrapped by a StageRunner's error when the Cloud run stopped
+// at StageRequest.MaxBudgetUSD.
+var ErrBudgetStop = errors.New("stopped at the spending cap backstop")
 
 type StageRunner interface {
 	Start(context.Context, StageRequest) (Turn, error)

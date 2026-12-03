@@ -206,9 +206,11 @@ output_price = 10.0
 
 A committed `.perch.toml` may set its own `[budget] cap`, which wins over the machine
 config. Perch checks the cap before every Cloud run and passes what is left as Claude
-Code's `--max-budget-usd` backstop. At the cap the Run pauses and asks you to
-`raise <USD>` the cap for this Run or `stop`; `perch resume` asks again. An Attempt
-stopped by the cap is not an Escalation strike. The end-of-Run report lists, per Stage
+Code's `--max-budget-usd` backstop. At the cap, whether Perch's ledger or Claude Code's
+backstop reaches it, the Run pauses and asks you to `raise <USD>` the cap for this Run
+or `stop`; `perch resume` asks again. An Attempt stopped by the cap is not an Escalation
+strike; it reruns from the Ticket's Checkpoint. A Stage other than implement that the
+backstop stops reruns on `perch resume`. The end-of-Run report lists, per Stage
 and slot: calls, tokens in (including cache) and out, the cache share, Escalations,
 Cloud cost and duration, then the total Cloud cost and the avoided-spend estimate.
 

@@ -107,7 +107,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		return err
 	}
 	options.Runner = &budgetRunner{inner: options.Runner, config: config, cap: cap, state: &state,
-		options: options, stateFile: stateFile, redact: redact}
+		clock: options.Clock, terminal: options.Terminal, stateFile: stateFile, redact: redact}
 	done, err := completedCheckpoints(ctx, run.worktree)
 	if err != nil {
 		return err
