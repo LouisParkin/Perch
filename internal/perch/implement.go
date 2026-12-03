@@ -31,6 +31,14 @@ type attemptPosition struct {
 	Attempt int    `json:"attempt"`
 }
 
+// unchangedPause is the question asked when an Attempt changed nothing and
+// the tests pass; it is saved so the question survives a restart (#38).
+type unchangedPause struct {
+	Ticket  string `json:"ticket"`
+	Slot    string `json:"slot"`
+	Attempt int    `json:"attempt"`
+}
+
 type failedAttempt struct {
 	Ticket  string `json:"ticket"`
 	Slot    string `json:"slot"`
@@ -90,9 +98,9 @@ func dependencyOrder(tickets []planTicket) ([]planTicket, error) {
 	return order, nil
 }
 
-// projectCommands reads the committed Project commands from the worktree for
+// committedCommands reads the committed Project commands from the worktree for
 // the named Stage.
-func projectCommands(worktree, stage string) (test string, allowed []string, err error) {
+func committedCommands(worktree, stage string) (test string, allowed []string, err error) {
 	var config struct {
 		Commands struct {
 			Test  string `toml:"test"`
@@ -159,7 +167,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	if err != nil {
 		return err
 	}
-	test, allowed, err := projectCommands(worktree, "implement")
+	test, allowed, err := committedCommands(worktree, "implement")
 	if err != nil {
 		return err
 	}
@@ -227,6 +235,37 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 					reason = "tests failed when Perch ran them"
 				}
 			}
+			passed := "passed"
+			if reason == "" {
+				unchanged, err := unchangedSince(ctx, worktree, base)
+				if err != nil {
+					return err
+				}
+				if unchanged {
+					choice, err := askUnchanged(ctx, options, stateFile, state, redact, unchangedPause{Ticket: ticket.number, Slot: slot, Attempt: atSlot})
+					if err != nil {
+						return err
+					}
+					entry := failedAttempt{Ticket: ticket.number, Slot: slot, Attempt: atSlot,
+						Reason: "unchanged worktree with green tests; developer chose " + choice}
+					if choice == "escalate" {
+						entry.Next = nextSlot(slot)
+					}
+					state.Escalations = append(state.Escalations, entry)
+					if err := saveState(stateFile, *state, redact); err != nil {
+						return err
+					}
+					switch choice {
+					case "another attempt":
+						atSlot--
+						continue
+					case "escalate":
+						slot, atSlot = entry.Next, 0
+						continue
+					}
+					passed = "marked done by the developer"
+				}
+			}
 			if reason == "" {
 				if err := checkpoint(ctx, worktree, "implement/"+ticket.number); err != nil {
 					return err
@@ -235,7 +274,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				if err := saveState(stateFile, *state, redact); err != nil {
 					return err
 				}
-				outcomes = append(outcomes, fmt.Sprintf("Ticket %s: %s, passed on Attempt %d", ticket.number, slot, total))
+				outcomes = append(outcomes, fmt.Sprintf("Ticket %s: %s, %s on Attempt %d", ticket.number, slot, passed, total))
 				break
 			}
 			failure := failedAttempt{Ticket: ticket.number, Slot: slot, Attempt: atSlot, Reason: reason}
@@ -259,6 +298,57 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 		}
 	}
 	return options.Terminal.Show(implementReport(usage, calls, outcomes, state.Escalations, options.Clock.Now().Sub(start), filepath.Base(worktree)))
+}
+
+func unchangedSince(ctx context.Context, worktree, base string) (bool, error) {
+	head, err := gitCommand(ctx, worktree, "rev-parse", "HEAD")
+	if err != nil {
+		return false, err
+	}
+	status, err := gitCommand(ctx, worktree, "status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return false, err
+	}
+	return head == base && status == "", nil
+}
+
+// askUnchanged pauses the Run until the developer decides what an Attempt
+// that changed nothing means. escalate is offered only below frontier.
+func askUnchanged(ctx context.Context, options Options, stateFile string, state *runState, redact func(string) string, pause unchangedPause) (string, error) {
+	choices := []string{"mark done", "another attempt"}
+	if nextSlot(pause.Slot) != "" {
+		choices = append(choices, "escalate")
+	}
+	question := fmt.Sprintf("Ticket %s: %s Attempt %d changed nothing and the tests pass.\nChoose %s.\n",
+		pause.Ticket, pause.Slot, pause.Attempt, strings.Join(choices, ", "))
+	state.Pause = &pause
+	for {
+		state.Dialogue = append(state.Dialogue, exchange{Stage: "implement", Question: question})
+		if err := saveState(stateFile, *state, redact); err != nil {
+			return "", err
+		}
+		if err := options.Terminal.Show(question); err != nil {
+			return "", err
+		}
+		answer, err := options.Terminal.Answer(ctx)
+		if err != nil {
+			return "", fmt.Errorf("implement: the Run is paused on Ticket %s, which changed nothing: %w", pause.Ticket, err)
+		}
+		state.Dialogue[len(state.Dialogue)-1].Answer = answer
+		answer = strings.TrimSpace(answer)
+		for _, choice := range choices {
+			if answer == choice {
+				state.Pause = nil
+				return choice, saveState(stateFile, *state, redact)
+			}
+		}
+		if err := saveState(stateFile, *state, redact); err != nil {
+			return "", err
+		}
+		if err := options.Terminal.Show(fmt.Sprintf("Not understood: %q.\n", answer)); err != nil {
+			return "", err
+		}
+	}
 }
 
 func implementPrompt(worktree string, ticket planTicket, test, slot string) string {

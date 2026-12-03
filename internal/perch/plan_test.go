@@ -180,6 +180,7 @@ func fixturePlanTurn(t *testing.T, request perch.StageRequest) (perch.Turn, bool
 	case "rate":
 		return perch.Turn{Text: "easy: fixture", SessionID: "rate-fixture-session", Done: true, Transcript: []byte(`{"type":"result"}`)}, true
 	case "implement":
+		write(t, filepath.Join(request.Directory, filepath.Base(request.ConfigDirectory)+".go"), "package fixture\n")
 		return perch.Turn{Text: "Done.", SessionID: "implement-fixture-session", Done: true, Transcript: []byte(`{"type":"result"}`)}, true
 	case "review-standards", "review-spec", "fix":
 		return replayReviewFixture(t, request), true

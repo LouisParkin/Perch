@@ -114,8 +114,36 @@ func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 			events[0]["claude_code_version"] = "2.1.333"
 			return events
 		}, ""},
+		{"unverified patch release", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1.334"
+			return events
+		}, ""},
+		{"distant patch release", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1.1000"
+			return events
+		}, ""},
 		{"unsupported version", func(events []map[string]any) []map[string]any {
 			events[0]["claude_code_version"] = "99.0.0"
+			return events
+		}, "unsupported Claude Code version"},
+		{"newer minor version", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.2.0"
+			return events
+		}, "unsupported Claude Code version"},
+		{"newer major version", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "3.0.0"
+			return events
+		}, "unsupported Claude Code version"},
+		{"older patch release", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1.331"
+			return events
+		}, "unsupported Claude Code version"},
+		{"pre-release", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1.334-beta.1"
+			return events
+		}, "unsupported Claude Code version"},
+		{"malformed version", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1"
 			return events
 		}, "unsupported Claude Code version"},
 		{"missing plugin", func(events []map[string]any) []map[string]any {
