@@ -44,7 +44,10 @@ region = "eu-west-1"
 ```
 
 Set `slots.frontier.model` to the exact model ID or inference-profile ARN available
-to that profile. grill and spec run on `frontier`; plan splits the Spec on `workhorse`
+to that profile. Some organisations grant a role only its own application inference
+profiles (`arn:aws:bedrock:<region>:<account>:application-inference-profile/<id>`), not
+the shared `eu.anthropic.*` profiles; `aws bedrock list-inference-profiles --type-equals
+APPLICATION` lists them, and a 403 on `InvokeModelWithResponseStream` means you need one. grill and spec run on `frontier`; plan splits the Spec on `workhorse`
 (Local on the full Tier) and rates each Ticket on `fast` (or on the Local model; see below), with the Spec in view so its
 risks count. With an API key, `workhorse` defaults to `claude-sonnet-5-5` and `fast` to
 `claude-haiku-5-5`; Bedrock must set `[slots.workhorse]` and `[slots.fast]` models too, because

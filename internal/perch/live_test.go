@@ -16,7 +16,7 @@ import (
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
-// This paid acceptance check stops at the approved plan Checkpoint.
+// This paid acceptance check runs every Stage and stops at deliver, without pushing.
 func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if os.Getenv("PERCH_LIVE") != "1" {
 		t.Skip("set PERCH_LIVE=1 to make paid Bedrock calls")
@@ -59,8 +59,20 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if profile == "" {
 		profile = "default"
 	}
-	write(t, config, fmt.Sprintf("[cloud]\nauth = \"bedrock\"\nprofile = %q\n[slots.frontier]\nmodel = %q\n[skills]\ndirectory = %q\n",
-		profile, model, skills))
+	workhorse, fast := os.Getenv("PERCH_LIVE_WORKHORSE_MODEL"), os.Getenv("PERCH_LIVE_FAST_MODEL")
+	if workhorse == "" || fast == "" {
+		t.Fatal("set PERCH_LIVE_WORKHORSE_MODEL and PERCH_LIVE_FAST_MODEL; Bedrock must configure every slot")
+	}
+	spendingCap := os.Getenv("PERCH_LIVE_CAP")
+	if spendingCap == "" {
+		spendingCap = "5"
+	}
+	// Anthropic first-party list prices (USD per million tokens); Bedrock bills separately.
+	write(t, config, fmt.Sprintf("[cloud]\nauth = \"bedrock\"\nprofile = %q\n[budget]\ncap = %s\n"+
+		"[slots.frontier]\nmodel = %q\ninput_price = 4.0\noutput_price = 20.0\n"+
+		"[slots.workhorse]\nmodel = %q\ninput_price = 2.0\noutput_price = 10.0\n"+
+		"[slots.fast]\nmodel = %q\ninput_price = 0.1\noutput_price = 0.5\n[skills]\ndirectory = %q\n",
+		profile, spendingCap, model, workhorse, fast, skills))
 	answer := "Use the direct client IP, with no trust in forwarded headers. Use an in-memory fixed window of 60 requests per minute per client for the existing Visit route GET /{code} only. Keep POST /links, GET /links/{code} and /health unrestricted. Return a JSON 429 error with Retry-After on excess requests; a rejected request must not count as a Visit. Start each client's window at its first request. Expire idle entries and cap tracked clients at 10000; evict expired entries first, otherwise reject a new client with 429 rather than losing a live counter. No distributed storage, authentication or new dependencies. This is design only, not implementation. Record Rate limit in GLOSSARY.md and an ADR explaining per-client versus global limiting and the fixed-window tradeoff. These answers settle the scope; summarize our shared understanding after writing those design records."
 	editor := filepath.Join(t.TempDir(), "editor")
 	write(t, editor, "#!/bin/sh\nprintf '%s' '"+strings.ReplaceAll(answer, "'", "'\\''")+"' > \"$1\"\n")
@@ -71,7 +83,7 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	runner := &liveRecorder{t: t, runner: &perch.ClaudeRunner{}, capture: capture, tree: base + "^{tree}", base: base}
 	const revision = "Make the HTTP test seams explicitly cover independent client limits, Retry-After, and rejected requests not incrementing Visits. Retain the agreed scope."
 	forge := &recordingForge{t: t}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Minute)
 	defer cancel()
 	err = perch.Execute(ctx, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
