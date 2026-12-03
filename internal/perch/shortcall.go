@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,16 +28,23 @@ func route(stage, tier, difficulty string, fits bool) string {
 			return routeLocal
 		}
 		return "fast"
+	case "plan":
+		if tier == tierFull {
+			return routeLocal
+		}
+		return "workhorse"
 	case "review-standards":
-		// The full Tier's Local Skill run needs a Local agentic runner; until
-		// then that Tier keeps the Skill on fast.
-		if tier == tierLight && fits {
+		// The full Tier runs the Skill on Local; the light Tier a short prompt.
+		if tier == tierFull || (tier == tierLight && fits) {
 			return routeLocal
 		}
 		return "fast"
 	case "implement":
-		if difficulty == "hard" {
+		switch {
+		case difficulty == "hard":
 			return "frontier"
+		case difficulty == "easy" && tier == tierFull:
+			return routeLocal
 		}
 		return "workhorse"
 	}
@@ -87,11 +95,48 @@ func newShortCalls(config machineConfig, options Options, base StageRequest, run
 		runDir: runDir, state: state, redact: redact, calls: map[string]int{}, usage: map[string]*Usage{}, elapsed: map[string]time.Duration{}}
 }
 
-func (s *shortCalls) tier() string {
-	if s.state.Local == nil || s.state.Local.Unavailable != "" {
+// runTier is the Run's Tier snapshot, or cloud-only once the Local endpoint
+// stopped answering.
+func runTier(state *runState) string {
+	if state.Local == nil || state.Local.Unavailable != "" {
 		return tierCloudOnly
 	}
-	return s.state.Tier
+	return state.Tier
+}
+
+// localUnavailable moves the rest of the Run to the cloud-only column, which
+// is routing, not Escalation.
+func localUnavailable(options Options, snapshot *localSnapshot, redact func(string) string, err error) error {
+	snapshot.Unavailable = redact(err.Error())
+	return options.Terminal.Show(fmt.Sprintf(
+		"Local endpoint became unavailable (%s); the rest of the Run uses the cloud-only Tier.\n", snapshot.Unavailable))
+}
+
+// localLease holds the Run's Local endpoint for one agent run until release.
+// It is nil when the endpoint is unavailable.
+func localLease(ctx context.Context, config machineConfig, options Options, state *runState, redact func(string) string) (*LocalLease, func(), error) {
+	snapshot := state.Local
+	if runTier(state) == tierCloudOnly || config.Local == nil {
+		return nil, nil, nil
+	}
+	release := func() {}
+	var err error
+	if managed := config.Local.managed; managed != nil {
+		release, err = managed.use(ctx)
+	} else {
+		_, _, err = identify(ctx, config.Local)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, localUnavailable(options, snapshot, redact, err)
+	}
+	token := config.Local.token
+	if token == "" && config.Local.APIKeyEnv != "" {
+		token = os.Getenv(config.Local.APIKeyEnv)
+	}
+	return &LocalLease{URL: config.Local.URL, Model: snapshot.Model, Token: token}, release, nil
 }
 
 // fits says whether a short call fits the time budget and, when the endpoint
@@ -119,7 +164,7 @@ func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
 }
 
 func (s *shortCalls) routesLocal(c shortCall) bool {
-	return route(c.stage, s.tier(), "", s.fits(c)) == routeLocal
+	return route(c.stage, runTier(s.state), "", s.fits(c)) == routeLocal
 }
 
 // standIn makes a Stage's Perch-built short call in place of its Skill run
@@ -127,7 +172,7 @@ func (s *shortCalls) routesLocal(c shortCall) bool {
 // checked reply. build's ok is false when no short call is possible; done is
 // false when the Stage runs its Skill on the cloud-only slot.
 func (s *shortCalls) standIn(ctx context.Context, build func() (shortCall, bool, error), write func(reply string) error) (bool, error) {
-	if s.tier() == tierCloudOnly {
+	if runTier(s.state) == tierCloudOnly {
 		return false, nil
 	}
 	c, ok, err := build()
@@ -205,9 +250,7 @@ func (s *shortCalls) local(ctx context.Context, c shortCall) (localResult, error
 			if ctx.Err() != nil {
 				return localResult{}, ctx.Err()
 			}
-			snapshot.Unavailable = s.redact(err.Error())
-			return localResult{failure: fmt.Errorf("%w: %v", errLocalUnavailable, err)}, s.options.Terminal.Show(fmt.Sprintf(
-				"Local endpoint became unavailable (%s); the rest of the Run uses the cloud-only Tier.\n", snapshot.Unavailable))
+			return localResult{failure: fmt.Errorf("%w: %v", errLocalUnavailable, err)}, localUnavailable(s.options, snapshot, s.redact, err)
 		}
 		defer release()
 	}
@@ -235,9 +278,7 @@ func (s *shortCalls) local(ctx context.Context, c shortCall) (localResult, error
 	case expired:
 		return localResult{failure: fmt.Errorf("deadline of %s exceeded", deadline.Round(time.Second))}, nil
 	case unavailable:
-		snapshot.Unavailable = s.redact(failure.Error())
-		return localResult{failure: failure}, s.options.Terminal.Show(fmt.Sprintf(
-			"Local endpoint became unavailable (%s); the rest of the Run uses the cloud-only Tier.\n", snapshot.Unavailable))
+		return localResult{failure: failure}, localUnavailable(s.options, snapshot, s.redact, failure)
 	}
 	if failure == nil && reply.Truncated {
 		failure = fmt.Errorf("reply cut off at the %d-token limit", c.maxTokens)
@@ -257,14 +298,20 @@ func (s *shortCalls) report(stage string) string {
 	}
 	for _, f := range s.state.Escalations {
 		if f.Stage == stage {
-			call := stage
-			if f.Ticket != "" {
-				call += " Ticket " + f.Ticket
-			}
-			fmt.Fprintf(&b, "Escalation: %s on the Local model: %s; escalated to %s\n", call, f.Reason, f.Next)
+			b.WriteString(escalationLine(f))
 		}
 	}
 	return b.String()
+}
+
+// escalationLine reports a Local call of a Stage other than implement that
+// escalated to the Stage's cloud-only slot.
+func escalationLine(f failedAttempt) string {
+	call := f.Stage
+	if f.Ticket != "" {
+		call += " Ticket " + f.Ticket
+	}
+	return fmt.Sprintf("Escalation: %s on the Local model: %s; escalated to %s\n", call, f.Reason, f.Next)
 }
 
 func firstLine(text string) string {

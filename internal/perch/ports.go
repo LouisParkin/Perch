@@ -90,9 +90,11 @@ type StageRequest struct {
 	Directory       string
 	ConfigDirectory string
 	SkillsDirectory string
-	Slot            string
-	Cloud           CloudSlotConfig
-	Prompt          string
+	// Slot is a Cloud slot, or "local" for the Local model in Local.
+	Slot   string
+	Cloud  CloudSlotConfig
+	Local  *LocalLease
+	Prompt string
 	// AllowedCommands are the Project's test, build and lint commands the
 	// Stage may run.
 	AllowedCommands []string
@@ -107,6 +109,14 @@ type CloudSlotConfig struct {
 	APIKeyEnv string
 	Profile   string
 	Region    string
+}
+
+// LocalLease is the Local endpoint a Local run uses, held for the run.
+type LocalLease struct {
+	URL string
+	// Model is the served model id.
+	Model string
+	Token string
 }
 
 type Usage struct {

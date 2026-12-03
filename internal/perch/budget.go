@@ -75,9 +75,9 @@ func spendingCap(config machineConfig, worktree string) (float64, error) {
 	return cap, nil
 }
 
-// budgetRunner is the one path every Cloud run takes: it checks the cap
-// before the run, passes the remainder as Claude's backstop, and charges the
-// usage to the Run's ledger.
+// budgetRunner is the one path every Stage run takes: for a Cloud run it
+// checks the cap before the run, passes the remainder as Claude's backstop,
+// and charges the usage to the Run's ledger; a Local run counts as Local usage.
 type budgetRunner struct {
 	inner     StageRunner
 	config    machineConfig
@@ -105,6 +105,16 @@ func (b *budgetRunner) limit() float64 {
 }
 
 func (b *budgetRunner) run(ctx context.Context, request StageRequest, call func(StageRequest) (Turn, error)) (Turn, error) {
+	// Local runs cost nothing and never stop at the cap.
+	if request.Slot == routeLocal {
+		turn, err := call(request)
+		b.state.LocalCalls++
+		b.state.LocalUsage.add(turn.Usage)
+		if saveErr := saveState(b.stateFile, *b.state, b.redact); saveErr != nil {
+			return turn, errors.Join(err, saveErr)
+		}
+		return turn, err
+	}
 	if err := b.check(ctx); err != nil {
 		return Turn{}, err
 	}
