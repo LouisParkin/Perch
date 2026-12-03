@@ -146,7 +146,7 @@ build and lint commands, with trailing arguments; `git commit`, `git push`, `git
 `gh`, `curl` and `wget` are denied as direct commands. That is not a sandbox: the
 Project's tests run code the model wrote. Perch runs the tests itself, within a
 10-minute deadline and without the developer's environment (only `PATH`, `HOME`,
-`LANG`, `TERM`, `TMPDIR`, `USER` and Go's settings), and makes the Checkpoint. The
+`LANG`, `TERM`, `TMPDIR`, `USER` and Go's documented settings, by exact name), and makes the Checkpoint. The
 report lists each Ticket's outcome and the Escalation history.
 
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**

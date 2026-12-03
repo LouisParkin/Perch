@@ -278,8 +278,9 @@ func TestFeatureImplementFailsAnAttemptWhoseTestsHang(t *testing.T) {
 
 func TestFeatureRunsTheProjectsTestsWithoutTheDevelopersSecrets(t *testing.T) {
 	t.Setenv("PERCH_LEAK_TOKEN", "developer-private-value")
+	t.Setenv("GOOGLE_API_KEY", "developer-private-value")
 	tickets, ratings := oneTicket("easy: small")
-	project, config := newPlanProjectWithTests(t, `test -z "$PERCH_LEAK_TOKEN" && test -n "$HOME" && test ! -e FAIL`)
+	project, config := newPlanProjectWithTests(t, `test -z "$PERCH_LEAK_TOKEN" && test -z "$GOOGLE_API_KEY" && test -n "$HOME" && test ! -e FAIL`)
 	runner := newPlanRunner(t, tickets, ratings...)
 	runner.attempts = []attempt{green("limiter.go")}
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
