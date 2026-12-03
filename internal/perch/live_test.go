@@ -16,8 +16,11 @@ import (
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
-// This paid acceptance check stops at the approved plan Checkpoint.
-func TestLiveFeatureGrillAndSpec(t *testing.T) {
+// This paid acceptance check runs every Stage, is interrupted before implement
+// and resumed. With PERCH_LIVE_DELIVER=1 it pushes a throwaway base branch and
+// the Run to LouisParkin/perch-demo-api and opens a real draft PR; otherwise it
+// delivers to a local bare remote and stops at the deliver approval.
+func TestLiveFeatureEndToEnd(t *testing.T) {
 	if os.Getenv("PERCH_LIVE") != "1" {
 		t.Skip("set PERCH_LIVE=1 to make paid Bedrock calls")
 	}
@@ -37,10 +40,34 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 		t.Fatalf("clone public demo Project: %v: %s", err, output)
 	}
 	sourceCommit := git(t, project, "rev-parse", "HEAD")
-	// Never push to the demo repository, even if deliver is approved.
-	remote := filepath.Join(t.TempDir(), "remote.git")
-	git(t, project, "init", "-q", "--bare", remote)
-	git(t, project, "remote", "set-url", "origin", remote)
+	// Keep the Run's own redacted transcripts and state, so a failed live Run
+	// can be diagnosed after the temporary Project is gone.
+	t.Cleanup(func() {
+		runs := filepath.Join(project, ".perch", "runs")
+		_ = filepath.WalkDir(runs, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !(strings.HasSuffix(path, ".jsonl") || strings.HasSuffix(path, "state.json")) {
+				return err
+			}
+			rel, _ := filepath.Rel(runs, path)
+			if data, err := os.ReadFile(path); err == nil {
+				_ = os.MkdirAll(filepath.Dir(filepath.Join(capture, "run", rel)), 0700)
+				_ = os.WriteFile(filepath.Join(capture, "run", rel), data, 0600)
+			}
+			return nil
+		})
+	})
+	deliver := os.Getenv("PERCH_LIVE_DELIVER") == "1"
+	var forge perch.Forge = &recordingForge{t: t}
+	if deliver {
+		// A throwaway base branch keeps the demo repository's main untouched.
+		git(t, project, "remote", "set-url", "origin", "git@github.com:LouisParkin/perch-demo-api.git")
+		git(t, project, "checkout", "-q", "-b", fmt.Sprintf("perch-live-%d", time.Now().Unix()))
+		forge = &perch.GitHubForge{}
+	} else {
+		remote := filepath.Join(t.TempDir(), "remote.git")
+		git(t, project, "init", "-q", "--bare", remote)
+		git(t, project, "remote", "set-url", "origin", remote)
+	}
 	git(t, project, "config", "user.name", "Perch Acceptance")
 	git(t, project, "config", "user.email", "perch@example.invalid")
 	ignore := filepath.Join(project, ".gitignore")
@@ -52,7 +79,8 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	write(t, filepath.Join(project, ".perch.toml"), "[commands]\ntest = \"go test ./...\"\n")
 	git(t, project, "add", ".gitignore", ".perch.toml")
 	git(t, project, "commit", "-qm", "Configure disposable acceptance Project")
-	git(t, project, "push", "-q", "origin", "HEAD")
+	// A Run refuses to start unless its base commit is on origin's base branch.
+	git(t, project, "push", "-q", "-u", "origin", "HEAD")
 	base := git(t, project, "rev-parse", "HEAD")
 
 	config := filepath.Join(t.TempDir(), "config.toml")
@@ -60,8 +88,20 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if profile == "" {
 		profile = "default"
 	}
-	write(t, config, fmt.Sprintf("[cloud]\nauth = \"bedrock\"\nprofile = %q\n[slots.frontier]\nmodel = %q\ninput_price = 4.0\noutput_price = 20.0\n[skills]\ndirectory = %q\n",
-		profile, model, skills))
+	workhorse, fast := os.Getenv("PERCH_LIVE_WORKHORSE_MODEL"), os.Getenv("PERCH_LIVE_FAST_MODEL")
+	if workhorse == "" || fast == "" {
+		t.Fatal("set PERCH_LIVE_WORKHORSE_MODEL and PERCH_LIVE_FAST_MODEL; Bedrock must configure every slot")
+	}
+	spendingCap := os.Getenv("PERCH_LIVE_CAP")
+	if spendingCap == "" {
+		spendingCap = "5"
+	}
+	// Anthropic first-party list prices (USD per million tokens); Bedrock bills separately.
+	write(t, config, fmt.Sprintf("[cloud]\nauth = \"bedrock\"\nprofile = %q\n[budget]\ncap = %s\n"+
+		"[slots.frontier]\nmodel = %q\ninput_price = 4.0\noutput_price = 20.0\n"+
+		"[slots.workhorse]\nmodel = %q\ninput_price = 2.0\noutput_price = 10.0\n"+
+		"[slots.fast]\nmodel = %q\ninput_price = 0.1\noutput_price = 0.5\n[skills]\ndirectory = %q\n",
+		profile, spendingCap, model, workhorse, fast, skills))
 	answer := "Use the direct client IP, with no trust in forwarded headers. Use an in-memory fixed window of 60 requests per minute per client for the existing Visit route GET /{code} only. Keep POST /links, GET /links/{code} and /health unrestricted. Return a JSON 429 error with Retry-After on excess requests; a rejected request must not count as a Visit. Start each client's window at its first request. Expire idle entries and cap tracked clients at 10000; evict expired entries first, otherwise reject a new client with 429 rather than losing a live counter. No distributed storage, authentication or new dependencies. This is design only, not implementation. Record Rate limit in GLOSSARY.md and an ADR explaining per-client versus global limiting and the fixed-window tradeoff. These answers settle the scope; summarize our shared understanding after writing those design records."
 	editor := filepath.Join(t.TempDir(), "editor")
 	write(t, editor, "#!/bin/sh\nprintf '%s' '"+strings.ReplaceAll(answer, "'", "'\\''")+"' > \"$1\"\n")
@@ -71,21 +111,51 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	var output strings.Builder
 	runner := &liveRecorder{t: t, runner: &perch.ClaudeRunner{}, capture: capture, tree: base + "^{tree}", base: base}
 	const revision = "Make the HTTP test seams explicitly cover independent client limits, Retry-After, and rejected requests not incrementing Visits. Retain the agreed scope."
-	forge := &recordingForge{t: t}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Minute)
 	defer cancel()
-	err = perch.Execute(ctx, []string{"feature", "add per-client rate limiting"}, perch.Options{
+	// The deliberate interruption: the Run is cancelled as its first implement
+	// Attempt starts, like a Ctrl-C, and a new perch process resumes it.
+	first, interrupt := context.WithCancel(ctx)
+	runner.interrupt = interrupt
+	err = perch.Execute(first, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n/quit\n"), &output, editor), Clock: perch.WallClock{},
+		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &output, editor), Clock: perch.WallClock{},
 		Forge: forge,
 	})
-	if err == nil || !strings.Contains(err.Error(), "deliver stopped without approval") {
-		t.Fatalf("live Run did not stop at deliver: %v\n%s", err, output.String())
+	// Execute returns redacted errors as plain text, so compare the message.
+	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("live Run was not interrupted at implement: %v\n%s", err, output.String())
 	}
-	if len(forge.calls) != 0 || git(t, project, "ls-remote", "origin", "refs/heads/perch/*") != "" {
-		t.Fatal("live Run delivered without approval")
+	approval := "/quit\n"
+	if deliver {
+		approval = "/approve\n"
 	}
+	err = perch.Execute(ctx, []string{"resume"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner,
+		Terminal: perch.NewConsole(strings.NewReader(approval), &output, editor), Clock: perch.WallClock{},
+		Forge: forge,
+	})
 	t.Log(output.String())
+	if deliver {
+		if err != nil {
+			t.Fatalf("live Run did not deliver: %v", err)
+		}
+		if !regexp.MustCompile(`https://github\.com/LouisParkin/perch-demo-api/pull/\d+`).MatchString(output.String()) {
+			t.Fatal("live Run reported no draft PR")
+		}
+	} else {
+		if err == nil || !strings.Contains(err.Error(), "deliver stopped without approval") {
+			t.Fatalf("live Run did not stop at deliver: %v", err)
+		}
+		if git(t, project, "ls-remote", "origin", "refs/heads/perch/*") != "" {
+			t.Fatal("live Run delivered without approval")
+		}
+	}
+	for _, want := range []string{"Resuming Run perch/add-per-client-rate-limiting", "Run report:", "Cloud cost: $", "Avoided spend: $"} {
+		if !strings.Contains(output.String(), want) && (deliver || want == "Resuming Run perch/add-per-client-rate-limiting") {
+			t.Fatalf("live Run output lacks %q", want)
+		}
+	}
 	if got := git(t, project, "rev-parse", "HEAD"); got != base {
 		t.Fatal("live Run changed the developer checkout")
 	}
@@ -97,7 +167,20 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if !strings.Contains(changed, "GLOSSARY.md") || !strings.Contains(changed, "docs/adr/") {
 		t.Fatalf("live grill did not record both design artifacts: %s", changed)
 	}
-	for _, stage := range []string{"grill", "spec", "plan"} {
+	stages := []string{"grill", "spec", "plan", "review", "fix"}
+	// One implement Checkpoint per planned Ticket, so a resume that skipped a
+	// Ticket fails here.
+	tickets, err := filepath.Glob(filepath.Join(worktree, ".scratch/add-per-client-rate-limiting/issues/[0-9][0-9]-*.md"))
+	if err != nil || len(tickets) == 0 {
+		t.Fatalf("live plan wrote no Tickets: %v", err)
+	}
+	for _, ticket := range tickets {
+		stages = append(stages, "implement/"+filepath.Base(ticket)[:2])
+	}
+	if deliver {
+		stages = append(stages, "deliver")
+	}
+	for _, stage := range stages {
 		if !strings.Contains(git(t, worktree, "log", "--format=%B"), "Perch-Checkpoint: "+stage) {
 			t.Fatalf("live %s was not checkpointed", stage)
 		}
@@ -107,26 +190,35 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 		t.Fatal("live revised Spec was not shown and committed")
 	}
 	metadata, err := json.MarshalIndent(map[string]any{
-		"description": "add per-client rate limiting", "answers": []string{answer, "/approve", revision, "/approve", "/approve"},
+		"description": "add per-client rate limiting", "answers": []string{answer, "/approve", revision, "/approve", "/approve", "(interrupted, resumed)", strings.TrimSpace(approval)},
 		"source_repo": "LouisParkin/perch-demo-api", "source_commit": sourceCommit,
 		"model": model, "turns": runner.calls, "output": output.String(),
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(capture, "recording.json"), string(metadata))
+	// Any quoted model ARN, in the model or an error in the output, carries
+	// the AWS account ID.
+	write(t, filepath.Join(capture, "recording.json"), regexp.MustCompile(`:[0-9]{12}:`).ReplaceAllString(string(metadata), ":000000000000:"))
 }
 
 type liveRecorder struct {
-	t       *testing.T
-	runner  perch.StageRunner
-	capture string
-	tree    string
-	base    string
-	calls   int
+	t      *testing.T
+	runner perch.StageRunner
+	// interrupt, when set, cancels the Run as the first implement Attempt starts.
+	interrupt func()
+	capture   string
+	tree      string
+	base      string
+	calls     int
 }
 
 func (r *liveRecorder) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
+	if request.Stage == "implement" && r.interrupt != nil {
+		r.interrupt()
+		r.interrupt = nil
+		return perch.Turn{}, context.Canceled
+	}
 	turn, err := r.runner.Start(ctx, request)
 	r.record(request, turn)
 	return turn, err

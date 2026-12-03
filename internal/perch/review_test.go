@@ -378,6 +378,9 @@ func TestFeatureReviewFencesADiffThatContainsACodeFence(t *testing.T) {
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
+	if len(run.runner.reviews) != 2 {
+		t.Fatalf("want both review axes to run, got %d", len(run.runner.reviews))
+	}
 	for _, review := range run.runner.reviews {
 		if !strings.Contains(review.Prompt, "````diff\n") {
 			t.Fatalf("%s prompt's fence can be closed early by the diff's own ``` lines:\n%s", review.Stage, review.Prompt)

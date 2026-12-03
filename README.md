@@ -85,7 +85,10 @@ region = "eu-west-1"
 ```
 
 Set `slots.frontier.model` to the exact model ID or inference-profile ARN available
-to that profile. grill and spec run on `frontier`; plan splits the Spec on `workhorse`
+to that profile. Some organisations grant a role only its own application inference
+profiles (`arn:aws:bedrock:<region>:<account>:application-inference-profile/<id>`), not
+the shared `eu.anthropic.*` profiles; `aws bedrock list-inference-profiles --type-equals
+APPLICATION` lists them, and a 403 on `InvokeModelWithResponseStream` means you need one. grill and spec run on `frontier`; plan splits the Spec on `workhorse`
 (Local on the full Tier) and rates each Ticket on `fast` (or on the Local model; see below), with the Spec in view so its
 risks count. With an API key, `workhorse` defaults to `claude-sonnet-5-5` and `fast` to
 `claude-haiku-5-5`; Bedrock must set `[slots.workhorse]` and `[slots.fast]` models too, because
@@ -480,24 +483,42 @@ gh release view v2.2.0 --repo LouisParkin/colibri --json assets \
 
 The digests must be the SHA256s pinned in `internal/perch/colibri_install.go`.
 
-The grill-and-spec live acceptance check uses a disposable clone of
-`LouisParkin/perch-demo-api`, the real Stage runner and Console (including an editor
-answer), and scripted developer input. It verifies committed glossary/ADR edits
-and an approved Spec after a change request.
-It does not push to the demo repository: the clone's `origin` is replaced by a local
-bare repository and the check answers `/quit` at deliver. Run it explicitly with a valid AWS profile:
+The live end-to-end check runs a real Run on a disposable clone of
+`LouisParkin/perch-demo-api`, with the real Stage runner, Console and scripted
+developer input, including an editor answer and a Spec change request. It interrupts
+the Run as the first implement Attempt starts, resumes it with `perch resume`, and
+finishes implement, review, fix and deliver. It checks every Stage's Checkpoint and
+the run report.
+
+By default nothing is pushed: `origin` is a local bare repository and the check answers
+`/quit` at deliver. Opt in with `PERCH_LIVE_DELIVER=1` to push a throwaway
+`perch-live-<time>` base branch, holding the setup commit, to the demo repository over
+SSH, and the Run opens a real draft PR into that branch. `main` is never touched. Close
+the PR and delete both branches afterwards.
 
 ```sh
 PERCH_LIVE=1 \
 PERCH_LIVE_SKILLS=/absolute/path/to/pinned/skills \
-PERCH_LIVE_MODEL=eu.anthropic.claude-opus-5-5 \
+PERCH_LIVE_MODEL=<frontier model ID or inference-profile ARN> \
+PERCH_LIVE_WORKHORSE_MODEL=<workhorse model> \
+PERCH_LIVE_FAST_MODEL=<fast model> \
+PERCH_LIVE_CAP=5 \
 PERCH_LIVE_CAPTURE=/absolute/path/to/a-new-recording-directory \
-go test ./internal/perch -run '^TestLiveFeatureGrillAndSpec$' -count=1 -v
+go test ./internal/perch -run '^TestLiveFeatureEndToEnd$' -count=1 -timeout 80m -v
 ```
 
-This makes paid Cloud calls and has a six-minute timeout. The capture directory
-must not exist. Captures retain redacted `system/init` and `result` events plus
-incremental design patches and Stage labels; upstream Skill text and tool bodies are omitted.
+This makes paid Cloud calls, about $1.80 at list prices for the demo feature, and takes
+about eight minutes. The capture directory must not exist. It receives:
+- redacted `system/init` and `result` events per call, with account IDs zeroed;
+- incremental worktree patches and Stage labels;
+- `recording.json`;
+- the Run's own redacted transcripts and `state.json` under `run/`, for diagnosis. These
+  keep model ARNs, so don't commit them as fixtures.
+
+**Pin-bump gate:** bumping the pinned Skills requires a passing live check first
+(ADR-0004), because steering is advisory and only a real Run shows whether upstream
+changes still meet Perch's Stage checks. The check runs cloud-only for now; it gates
+the colibri pin once it includes a Local Run (#25).
 
 ## Planned full Workflow
 
