@@ -24,4 +24,6 @@ Perch is a single Go binary. Each agentic Stage runs as one `claude -p --plugin-
 
 Amendment (#12): the startup check requires the Skill tool only for Stages that run Skills. A tool-less call that Perch builds itself, such as a Ticket rating (`--tools ""`), requires no Skill tool.
 
+Amendment (#47): `blockWritesOutsideWorkingDirectories` covers Claude Code's file tools, not files a shell command writes, and `git diff`, `git log`, `git show` and `git format-patch` write to any path given `--output`, `-o` or `--output-directory`, wherever the flag sits. So no Stage is allowed those commands: implement and fix keep only `git status` of git, and review and deliver have no Bash tool. They read the diff from their prompt or, when it is too large, from a file Perch writes under the worktree's ignored `.perch/` and removes when the run returns.
+
 Amendment (#62): the prompt moved from the final argument (after `--`, with stdin from `/dev/null`) to stdin, for every invocation, including `--resume` turns. Linux limits one argument to 128 KiB (`MAX_ARG_STRLEN`), and Ticket ratings carry Specs of up to 256 KiB. The spike invocation above predates this change.

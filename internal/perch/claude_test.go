@@ -536,7 +536,7 @@ func TestClaudeRunnerLetsImplementRunOnlyTheProjectsCommands(t *testing.T) {
 	}
 	allowed, denied := argument(args, "--allowedTools"), argument(args, "--disallowedTools")
 	rules := strings.Split(allowed, ",")
-	for _, want := range []string{"Bash(go test ./...)", "Bash(go test ./...:*)", "Bash(go vet ./...:*)", "Bash(bundle exec rspec:*)"} {
+	for _, want := range []string{"Bash(git status:*)", "Bash(go test ./...)", "Bash(go test ./...:*)", "Bash(go vet ./...:*)", "Bash(bundle exec rspec:*)"} {
 		if !slices.Contains(rules, want) {
 			t.Errorf("--allowedTools lacks %q: %s", want, allowed)
 		}
@@ -554,6 +554,40 @@ func TestClaudeRunnerLetsImplementRunOnlyTheProjectsCommands(t *testing.T) {
 	}
 	if slices.Contains(strings.Split(denied, ","), "Bash") {
 		t.Fatalf("implement must not deny all of Bash: %s", denied)
+	}
+}
+
+// git diff, log, show, format-patch and others write to any path given
+// --output, -o or --output-directory; of git, only status is safe to allow.
+func TestClaudeRunnerAllowsNoStageAGitCommandThatCanWriteAFile(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	for _, stage := range []string{"grill", "spec", "plan", "rate", "implement", "review-standards", "review-spec", "fix", "deliver"} {
+		t.Run(stage, func(t *testing.T) {
+			runner, req := newClaudeProcess(t)
+			req.Stage = stage
+			req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-sonnet-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+			req.AllowedCommands = []string{"go test ./..."}
+
+			// The fixture's init may lack this Stage's Skills; the arguments are recorded first.
+			_, _ = runner.Start(context.Background(), req)
+
+			for _, rule := range strings.Split(argument(processRecord(t, req.Directory).Args, "--allowedTools"), ",") {
+				if command, ok := strings.CutPrefix(rule, "Bash(git"); ok && command != " status:*)" {
+					t.Errorf("%s may run git beyond git status: %s", stage, rule)
+				}
+			}
+			// Under dontAsk, read-only commands run without an allow rule, so a
+			// Stage that has Bash must deny the writing git commands outright.
+			args := processRecord(t, req.Directory).Args
+			if slices.Contains(strings.Split(argument(args, "--tools"), ","), "Bash") {
+				denied := strings.Split(argument(args, "--disallowedTools"), ",")
+				for _, want := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git format-patch:*)"} {
+					if !slices.Contains(denied, want) {
+						t.Errorf("%s has Bash but doesn't deny %s", stage, want)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -617,11 +651,14 @@ func TestClaudeRunnerConfiguresTheReviewStages(t *testing.T) {
 			if !slices.Contains(allowed, findings) || !slices.Contains(allowed, "Skill") {
 				t.Errorf("%s may not write its findings with the Skill: %q", tt.stage, allowed)
 			}
-			if got := strings.Join(bash, ","); got != "Bash(git diff:*),Bash(git log:*),Bash(git show:*)" {
-				t.Errorf("%s Bash beyond read-only git: %s", tt.stage, got)
+			if len(bash) > 0 || slices.Contains(strings.Split(argument(args, "--tools"), ","), "Bash") {
+				t.Errorf("%s may run shell commands: --tools %s, Bash rules %s", tt.stage, argument(args, "--tools"), bash)
+			}
+			if !strings.Contains(steering, "Run no shell commands") || strings.Contains(steering, "git diff") {
+				t.Errorf("%s steering does not match an allowlist without Bash:\n%s", tt.stage, steering)
 			}
 			denied := argument(args, "--disallowedTools")
-			for _, want := range []string{"Task", "Agent", "WebFetch", "Bash(git commit:*)", "Bash(git push:*)"} {
+			for _, want := range []string{"Task", "Agent", "WebFetch", "Bash"} {
 				if !slices.Contains(strings.Split(denied, ","), want) {
 					t.Errorf("%s --disallowedTools lacks %q: %s", tt.stage, want, denied)
 				}
@@ -699,11 +736,14 @@ func TestClaudeRunnerLetsTheDeliverCallWriteOnlyThePRDescription(t *testing.T) {
 	if !slices.Contains(allowed, description) || !slices.Contains(allowed, "Skill") {
 		t.Errorf("deliver may not write pr.md with the Skill: %q", allowed)
 	}
-	if got := strings.Join(bash, ","); got != "Bash(git diff:*),Bash(git log:*),Bash(git show:*)" {
-		t.Errorf("deliver Bash beyond read-only git: %s", got)
+	if len(bash) > 0 || slices.Contains(strings.Split(argument(args, "--tools"), ","), "Bash") {
+		t.Errorf("deliver may run shell commands: --tools %s, Bash rules %s", argument(args, "--tools"), bash)
+	}
+	if !strings.Contains(steering, "Run no shell commands") || strings.Contains(steering, "git diff") {
+		t.Errorf("deliver steering does not match an allowlist without Bash:\n%s", steering)
 	}
 	denied := strings.Split(argument(args, "--disallowedTools"), ",")
-	for _, want := range []string{"Agent", "WebFetch", "Bash(git commit:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)"} {
+	for _, want := range []string{"Agent", "WebFetch", "Bash"} {
 		if !slices.Contains(denied, want) {
 			t.Errorf("deliver --disallowedTools lacks %q", want)
 		}

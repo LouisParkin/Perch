@@ -130,9 +130,9 @@ func standardsCall(ctx context.Context, skills, worktree, planned string, axis r
 // reviewRun runs code-review on one axis and checks the findings. failure is
 // the Stage check it failed, show whether the model's reply explains it, and
 // err is fatal to the Run.
-func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name string, axis reviewAxis, written []string, release func()) (turn Turn, failure error, show bool, err error) {
+func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name string, axis reviewAxis, written []string, diff stageDiff, release func()) (turn Turn, failure error, show bool, err error) {
 	runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
-	turn, runErr := short.options.Runner.Start(runCtx, run)
+	turn, runErr := startWithDiff(runCtx, short.options.Runner, run, diff)
 	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	release()
@@ -163,9 +163,68 @@ func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name st
 	return turn, nil, false, nil
 }
 
-// maxReviewPrompt is the largest review prompt that carries the diff. It
-// bounds token cost and keeps the prompt well inside the context window.
-const maxReviewPrompt = 96 << 10
+// maxDiffPrompt is the largest prompt that carries a diff. It bounds token
+// cost and keeps the prompt well inside the context window.
+const maxDiffPrompt = 96 << 10
+
+// stageDiff is a diff too large for a Stage run's prompt, which Perch writes
+// to file, relative to the worktree, for the run to read. The worktree's
+// .perch/ suits it: the base commit's .gitignore covers it and no run may
+// edit it. file is "" when the diff is in the prompt.
+type stageDiff struct{ file, diff string }
+
+// diffPrompt is head, the diff and tail when that fits in maxDiffPrompt,
+// else head and tail around the name of file.
+func diffPrompt(head, label, diff, tail, file string) (string, stageDiff) {
+	// A fence longer than any backtick run in the diff can't be closed by it.
+	fence := strings.Repeat("`", max(3, longestRun(diff, '`')+1))
+	prompt := head + fmt.Sprintf("%s, shown in full below:\n%sdiff\n%s\n%s", label, fence, diff, fence) + tail
+	if len(prompt) <= maxDiffPrompt {
+		return prompt, stageDiff{}
+	}
+	return head + fmt.Sprintf("it is too large to include, so read it in parts from %s, which holds exactly that diff.", file) + tail,
+		stageDiff{file: file, diff: diff}
+}
+
+// startWithDiff starts run with its diff file written, and removes the file
+// before returning, so no change check or Checkpoint sees it.
+func startWithDiff(ctx context.Context, runner StageRunner, run StageRequest, diff stageDiff) (Turn, error) {
+	if diff.file == "" {
+		return runner.Start(ctx, run)
+	}
+	path := filepath.Join(run.Directory, diff.file)
+	if err := writeDiffFile(path, diff.diff); err != nil {
+		return Turn{}, fmt.Errorf("write %s: %w", diff.file, err)
+	}
+	turn, err := runner.Start(ctx, run)
+	if removeErr := os.Remove(path); removeErr != nil {
+		err = errors.Join(err, fmt.Errorf("remove %s: %w", diff.file, removeErr))
+	}
+	return turn, err
+}
+
+// writeDiffFile refuses to follow a symlink the Project's tests may have left
+// in the worktree.
+func writeDiffFile(path, diff string) error {
+	dir := filepath.Dir(path)
+	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(diff + "\n")
+	return errors.Join(err, file.Close())
+}
+
+var reviewDiffFile = filepath.Join(".perch", "review.diff")
 
 // reviewStage runs code-review once per axis against the diff implement
 // added since the plan Checkpoint, then commits both findings files.
@@ -179,9 +238,8 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 	if planned == "" {
 		return fmt.Errorf("review: no plan Checkpoint to review from")
 	}
-	// The diff goes into the prompt, so the review needs no shell commands;
-	// a model's own compound or piped git commands can fall outside the
-	// allowlist and be denied under dontAsk.
+	// The diff goes into the prompt or a diff file, so the review needs no
+	// shell commands.
 	diff, err := plainDiff(ctx, worktree, planned+"...HEAD")
 	if err != nil {
 		return err
@@ -212,7 +270,8 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 			run.Stage, run.Slot, run.Cloud = axis.stage, slot, config.slot(slot)
 			run.ConfigDirectory = filepath.Join(claude, axis.stage)
 			run.AllowedCommands = nil
-			run.Prompt = reviewPrompt(axis.axis, planned, diff, axis.brief, findingsPath(worktree, axis.stage))
+			var diffFile stageDiff
+			run.Prompt, diffFile = reviewPrompt(axis.axis, planned, diff, axis.brief, findingsPath(worktree, axis.stage))
 			name, label, release := axis.stage+"-001", slot, func() {}
 			if slot == routeLocal {
 				lease, done, err := localLease(ctx, config, options, state, redact)
@@ -227,7 +286,7 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 				run.ConfigDirectory, name, label = filepath.Join(claude, axis.stage+"-local"), axis.stage+"-local", routeLocal+" "+lease.Model
 			}
 			start := options.Clock.Now()
-			turn, failure, show, err := reviewRun(ctx, short, run, name, axis, written, release)
+			turn, failure, show, err := reviewRun(ctx, short, run, name, axis, written, diffFile, release)
 			if err != nil {
 				return err
 			}
@@ -270,20 +329,11 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 	return options.Terminal.Show(report.String() + fmt.Sprintf("Checkpoint: perch/%s (review).\n", filepath.Base(worktree)))
 }
 
-// reviewPrompt carries the whole diff when the prompt stays under
-// maxReviewPrompt; otherwise it points the model at plain git commands.
-func reviewPrompt(axis, planned, diff, brief, findings string) string {
-	head := fmt.Sprintf("Use /mattpocock-skills:code-review on the %s axis only, against the fixed point %s (the plan Checkpoint), ", axis, planned)
+func reviewPrompt(axis, planned, diff, brief, findings string) (string, stageDiff) {
+	head := fmt.Sprintf("Use /mattpocock-skills:code-review on the %s axis only, against the fixed point %s (the plan Checkpoint), "+
+		"and the diff is what HEAD adds to it: ", axis, planned)
 	tail := fmt.Sprintf("\n%s\nWrite the findings to %s.", brief, findings)
-	// A fence longer than any backtick run in the diff can't be closed by it.
-	fence := strings.Repeat("`", max(3, longestRun(diff, '`')+1))
-	prompt := head + fmt.Sprintf("so the diff is `git diff %s...HEAD`, shown in full below; review it from here, without running git:\n%sdiff\n%s\n%s",
-		planned, fence, diff, fence) + tail
-	if len(prompt) <= maxReviewPrompt {
-		return prompt
-	}
-	return head + fmt.Sprintf("so the diff is `git diff %s...HEAD`; it is too large to include, so inspect it with plain git diff, git log and git show commands, one at a time.",
-		planned) + tail
+	return diffPrompt(head, fmt.Sprintf("`git diff %s...HEAD`", planned), diff, tail, filepath.ToSlash(reviewDiffFile))
 }
 
 func longestRun(s string, c byte) int {

@@ -112,7 +112,8 @@ func worktreeFilesSkillsAndCommands(request StageRequest) string {
 }
 
 func worktreeFilesAndCommands(request StageRequest) string {
-	rules := []string{worktreeFiles(request), "Bash(git diff:*)", "Bash(git status:*)"}
+	// git diff, log and show can write any path with --output; status can't.
+	rules := []string{worktreeFiles(request), "Bash(git status:*)"}
 	for _, command := range request.AllowedCommands {
 		// The exact command, optionally with trailing arguments; never a
 		// shorter prefix, which for launchers like "bundle exec" runs anything.
@@ -129,7 +130,10 @@ const (
 	deniedDesign   = "Bash," + deniedAgents
 	// Perch runs the tests and makes the Checkpoint; the model never commits,
 	// pushes, or runs gh, curl or wget directly.
-	deniedImplement = deniedAgents + ",Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(gh:*),Bash(curl:*),Bash(wget:*)"
+	// git diff, log, show and format-patch take --output and similar, which
+	// write anywhere; dontAsk runs read-only commands without an allow rule.
+	deniedImplement = deniedAgents + ",Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(gh:*),Bash(curl:*),Bash(wget:*)" +
+		",Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git format-patch:*)"
 )
 
 var stageRunners = map[string]stageRunner{
@@ -138,36 +142,37 @@ var stageRunners = map[string]stageRunner{
 	"plan":      {planSteering, []string{"to-tickets"}, designTools, worktreeFilesAndSkills, deniedDesign},
 	"rate":      {rateSteering, nil, "", worktreeReadOnly, deniedDesign},
 	"implement": {implementSteering, []string{"tdd"}, implementTools, worktreeFilesSkillsAndCommands, deniedImplement},
-	// dontAsk denies every Bash command review is not explicitly allowed.
-	"review-standards": {reviewStandardsSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
-	"review-spec":      {reviewSpecSteering, []string{"code-review"}, implementTools, findingsAndReadOnlyGit, deniedImplement},
+	// Review and deliver read the diff Perch gives them, without Bash: under
+	// dontAsk, read-only commands run without an allow rule.
+	"review-standards": {reviewStandardsSteering, []string{"code-review"}, designTools, findingsOnly, deniedDesign},
+	"review-spec":      {reviewSpecSteering, []string{"code-review"}, designTools, findingsOnly, deniedDesign},
 	"fix":              {fixSteering, nil, fixTools, worktreeFilesAndCommands, deniedImplement},
-	"deliver":          {deliverSteering, []string{"pr"}, implementTools, prTextAndReadOnlyGit, deniedImplement},
+	"deliver":          {deliverSteering, []string{"pr"}, designTools, prTextOnly, deniedDesign},
 }
 
-// findingsAndReadOnlyGit lets a review run read the worktree, inspect the
-// diff, and write only its own findings file.
-func findingsAndReadOnlyGit(request StageRequest) string {
-	return scratchFileAndReadOnlyGit(request, findingsPath(request.Directory, request.Stage))
+// findingsOnly lets a review run read the worktree, including a diff file,
+// and write only its own findings file.
+func findingsOnly(request StageRequest) string {
+	return scratchFileOnly(request, findingsPath(request.Directory, request.Stage))
 }
 
-// prTextAndReadOnlyGit lets the PR-text call write only pr.md.
-func prTextAndReadOnlyGit(request StageRequest) string {
-	return scratchFileAndReadOnlyGit(request, prPath(request.Directory))
+// prTextOnly lets the PR-text call write only pr.md.
+func prTextOnly(request StageRequest) string {
+	return scratchFileOnly(request, prPath(request.Directory))
 }
 
-func scratchFileAndReadOnlyGit(request StageRequest, path string) string {
+func scratchFileOnly(request StageRequest, path string) string {
 	dir := filepath.ToSlash(request.Directory)
-	file := "/" + dir + "/" + filepath.ToSlash(path)
-	return "Skill,Read(/" + dir + "/**),Edit(" + file + "),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+	return "Skill,Read(/" + dir + "/**),Edit(/" + dir + "/" + filepath.ToSlash(path) + ")"
 }
 
 const deliverSteering = `Run only mattpocock-skills:pr, to describe the Run's branch for its
 draft pull request. Read the Project's AGENTS.md or CLAUDE.md first, if
 present, and use its GLOSSARY.md terms. Do not spawn sub-agents or start
 other Stages. Do not ask questions; Perch runs this call unattended.
-Inspect the changes since the fixed point in the prompt with git diff, git log
-and git show only. Write the description to the pr.md file named in the
+The prompt has the diff since the fixed point in it, or names the file that
+holds it when it is too large: read that file in parts. Run no shell commands.
+Write the description to the pr.md file named in the
 prompt: the first line is "# <title>", a short title, then a blank line, then
 the body in the Skill's template. Change no other file. Do not commit, push,
 run gh, or access the network: Perch shows the description to the developer
@@ -176,10 +181,9 @@ and, on approval, pushes the branch and opens the draft pull request itself.`
 const reviewSteering = `Read the Project's AGENTS.md or CLAUDE.md first, if present.
 Do not spawn sub-agents: review this one axis yourself, in this context.
 The fixed point in the prompt is the plan Checkpoint: it resolves and the diff
-is what implement added. The prompt includes the whole diff when it fits; then
-review it from the prompt and run no git commands. Otherwise inspect it with
-plain git diff, git log and git show commands, one at a time, without pipes,
-redirections, cd or chained commands.
+is what implement added. The prompt includes the whole diff when it fits;
+otherwise it names the file that holds it: read that file in parts.
+Run no shell commands.
 Do not ask questions; Perch runs this Stage unattended.
 Write the findings to the findings file named in the prompt, and change no
 other file. Do not edit code, commit, push, or access the network: Perch

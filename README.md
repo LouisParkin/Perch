@@ -322,9 +322,11 @@ failure, an exceeded deadline (30 minutes) or a final reply line
 Ticket's base Checkpoint. Each level gets two Attempts; a Refusal below `frontier`
 escalates at once. When `frontier` fails twice the Run stops, with the worktree back
 at the Ticket's base Checkpoint, and the error shows the Escalation history. Besides
-reading `git diff` and `git status`, the model may run only the Project's exact test,
+`git status`, the model may run only the Project's exact test,
 build and lint commands, with trailing arguments; `git commit`, `git push`, `git reset`,
-`gh`, `curl` and `wget` are denied as direct commands. That is not a sandbox: the
+`gh`, `curl` and `wget` are denied as direct commands. No Stage may run `git diff`,
+`git log`, `git show` or any other git command that can write a file with `--output`.
+That is not a sandbox: the
 Project's tests run code the model wrote. Perch runs the tests itself, within a
 10-minute deadline and without the developer's environment (only `PATH`, `HOME`,
 `LANG`, `TERM`, `TMPDIR`, `USER` and Go's documented settings, by exact name), and makes the Checkpoint. The
@@ -335,8 +337,10 @@ An Attempt that changes nothing while the tests pass pauses the Run and asks whe
 The review Stage then runs `code-review` twice against the diff since the plan
 Checkpoint, once per axis: Standards on `fast` (or on Local; see above) and
 Spec on `frontier`. Each run may
-only read the worktree, run `git diff`, `git log` and `git show`, and write its findings
-to `.scratch/<slug>/review-standards.md` or `review-spec.md`. Both files must be
+only read the worktree and write its findings to `.scratch/<slug>/review-standards.md`
+or `review-spec.md`; it has no Bash tool. The diff is in its prompt or, when that would
+exceed 96 KiB, in `.perch/review.diff` in the worktree, which Perch removes after each
+run, so it is never part of a Checkpoint. Both files must be
 non-empty regular files (at most 64 KiB); a missing file, or any other change, fails the
 Stage without a review Checkpoint. Otherwise Perch commits them with
 `Perch-Checkpoint: review`.
@@ -349,7 +353,8 @@ Checkpoint; fix is never retried or escalated.
 
 The deliver Stage then has `pr` write the pull request description on `fast` (or a Local
 short call writes it; see above) to `.scratch/<slug>/pr.md`: a `# <title>` line, then the body. Like review, the call may
-only read the worktree, run read-only git and write that one file. Perch shows
+only read the worktree and write that one file, and gets the diff since the Run's base
+commit in its prompt or in `.perch/deliver.diff`. Perch shows
 `git diff --stat` since the Run's base commit and the description, then waits:
 `/approve` pushes, `/quit` stops with nothing pushed, and anything else is not
 understood. On approval Perch pushes `perch/<slug>` to the Project's `origin` remote

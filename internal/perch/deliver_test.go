@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -159,6 +160,61 @@ func TestFeatureRunsEveryStageAndDeliversAnApprovedDraftPR(t *testing.T) {
 		if !strings.Contains(shown, want) {
 			t.Errorf("deliver output lacks %q:\n%s", want, shown)
 		}
+	}
+}
+
+func TestFeatureDeliverGivesThePRTextCallTheDiffSoItNeedsNoGit(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		files map[string]string
+		file  bool
+	}{
+		{name: "in the prompt", files: map[string]string{"limiter.go": "package limiter\n"}},
+		{name: "in a diff file", files: map[string]string{"generated.go": strings.Repeat("// a long generated line that makes the diff too large to include\n", 1900)}, file: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var diffFile string
+			run := runFeatureToDeliver(t, func(r *planRunner, _ *recordingForge, _ *scriptedTerminal) {
+				r.attempts = []attempt{{files: tt.files, reply: "Done."}}
+				r.beforeDeliver = func(request perch.StageRequest) {
+					if tt.file {
+						diffFile = read(t, filepath.Join(request.Directory, ".perch/deliver.diff"))
+					}
+				}
+			}, "/approve")
+
+			if run.err != nil {
+				t.Fatal(run.err)
+			}
+			start := checkpointCommit(t, run.project, "Perch: start")
+			cmd := exec.Command("git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", start+"^..."+checkpointCommit(t, run.project, "Perch: fix"))
+			cmd.Dir = run.project
+			diff, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			prompt := run.runner.delivers[0].Prompt
+			if !tt.file {
+				if !strings.Contains(prompt, strings.TrimRight(string(diff), "\n")) {
+					t.Fatalf("deliver prompt lacks the diff:\n%s", prompt)
+				}
+				return
+			}
+			if len(prompt) > 128<<10 || strings.Contains(prompt, "a long generated line") || !strings.Contains(prompt, ".perch/deliver.diff") ||
+				strings.Contains(prompt, "git") {
+				t.Fatalf("deliver prompt should name the diff file, not carry the diff or mention git:\n%s", prompt)
+			}
+			if diffFile != string(diff) {
+				t.Fatal("the deliver diff file does not hold exactly the base-to-HEAD diff")
+			}
+			delivered := checkpointCommit(t, run.project, "Perch: deliver")
+			if changed := git(t, run.project, "diff", "--name-only", delivered+"^", delivered); changed != ".scratch/add-rate-limiting/pr.md" {
+				t.Fatalf("deliver Checkpoint holds more than pr.md:\n%s", changed)
+			}
+			if _, err := os.Lstat(filepath.Join(run.project, ".perch/worktrees/add-rate-limiting/.perch/deliver.diff")); !os.IsNotExist(err) {
+				t.Fatalf("the diff file outlived the PR-text call: %v", err)
+			}
+		})
 	}
 }
 

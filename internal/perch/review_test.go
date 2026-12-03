@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -66,7 +67,11 @@ func (r *planRunner) review(ctx context.Context, request perch.StageRequest) (pe
 	r.reviewHeads = append(r.reviewHeads, git(r.t, request.Directory, "rev-parse", "HEAD"))
 	scripted, ok := r.reviewRuns[request.Stage]
 	if !ok {
-		return replayReviewFixture(r.t, request), nil
+		turn := replayReviewFixture(r.t, request)
+		if r.beforeReview != nil {
+			r.beforeReview(request)
+		}
+		return turn, nil
 	}
 	for name, content := range scripted.files {
 		write(r.t, filepath.Join(request.Directory, name), content)
@@ -347,10 +352,14 @@ func TestFeatureReviewGivesEachAxisTheWholeDiff(t *testing.T) {
 	}
 }
 
-func TestFeatureReviewLeavesALargeDiffToGitAndKeepsThePromptUnderTheArgumentLimit(t *testing.T) {
+func TestFeatureReviewReadsALargeDiffFromAFileOutsideTheCheckpoint(t *testing.T) {
 	large := strings.Repeat("// a long generated line that makes the diff too large to include\n", 1900)
+	diffFiles := map[string]string{}
 	run := runFeatureThroughFix(t, func(r *planRunner) {
 		r.attempts = []attempt{{files: map[string]string{"generated.go": large}, reply: "Done."}}
+		r.beforeReview = func(request perch.StageRequest) {
+			diffFiles[request.Stage] = read(t, filepath.Join(request.Directory, ".perch/review.diff"))
+		}
 	})
 
 	if run.err != nil {
@@ -359,14 +368,35 @@ func TestFeatureReviewLeavesALargeDiffToGitAndKeepsThePromptUnderTheArgumentLimi
 	if len(run.runner.reviews) != 2 {
 		t.Fatalf("want both review axes to run, got %d", len(run.runner.reviews))
 	}
+	planned, implemented := checkpointCommit(t, run.project, "Perch: plan"), checkpointCommit(t, run.project, "Perch: implement/01")
+	cmd := exec.Command("git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", planned+"..."+implemented)
+	cmd.Dir = run.project
+	diff, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, review := range run.runner.reviews {
-		// Linux limits one argument to 128 KiB, and the prompt is one argument.
-		if len(review.Prompt) > 128<<10 {
-			t.Fatalf("%s prompt is %d bytes, over the argument limit", review.Stage, len(review.Prompt))
+		if len(review.Prompt) > 96<<10 {
+			t.Fatalf("%s prompt is %d bytes, over the 96 KiB diff-prompt cap", review.Stage, len(review.Prompt))
 		}
-		if strings.Contains(review.Prompt, "a long generated line") || !strings.Contains(review.Prompt, "too large to include") {
-			t.Fatalf("%s prompt should point at git instead of carrying the large diff", review.Stage)
+		if strings.Contains(review.Prompt, "a long generated line") || !strings.Contains(review.Prompt, ".perch/review.diff") ||
+			strings.Contains(review.Prompt, "git") {
+			t.Fatalf("%s prompt should name the diff file, not carry the diff or mention git:\n%s", review.Stage, review.Prompt)
 		}
+		if diffFiles[review.Stage] != string(diff) {
+			t.Fatalf("%s diff file does not hold exactly the plan-to-HEAD diff", review.Stage)
+		}
+	}
+	review := checkpointCommit(t, run.project, "Perch: review")
+	if review == "" {
+		t.Fatal("no review Checkpoint")
+	}
+	if changed := git(t, run.project, "diff", "--name-only", implemented, review); changed !=
+		".scratch/add-rate-limiting/review-spec.md\n.scratch/add-rate-limiting/review-standards.md" {
+		t.Fatalf("review Checkpoint holds more than the findings:\n%s", changed)
+	}
+	if _, err := os.Lstat(filepath.Join(run.project, ".perch/worktrees/add-rate-limiting/.perch/review.diff")); !os.IsNotExist(err) {
+		t.Fatalf("the diff file outlived the review runs: %v", err)
 	}
 }
 
