@@ -63,7 +63,8 @@ func TestFeatureEditorCanReadControllingTerminal(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if strings.Contains(line, "The design now specifies") || strings.Contains(line, "Request changes inline") {
+			if strings.Contains(line, "The design now specifies") || strings.Contains(line, "Request changes inline") ||
+				strings.Contains(line, "Override a rating with") {
 				if _, err := terminal.WriteString("/approve\n"); err != nil {
 					t.Fatal(err)
 				}

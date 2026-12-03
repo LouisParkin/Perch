@@ -82,6 +82,51 @@ On a change request, revise that same file and retain the test-seams section.
 Do not implement code, commit, push, or access the network.
 Perch, not the model, obtains final approval and makes the Checkpoint.`
 
+// stageRunner is what the Claude Code runner needs for one Stage.
+type stageRunner struct {
+	steering       string
+	requiredSkills []string
+	tools          string
+	allowedTools   func(worktree string) string
+}
+
+func worktreeFilesAndSkills(worktree string) string {
+	dir := filepath.ToSlash(worktree)
+	return "Skill,Read(/" + dir + "/**),Edit(/" + dir + "/**)"
+}
+
+const designTools = "Read,Glob,Grep,Edit,Write,Skill"
+
+func worktreeReadOnly(worktree string) string {
+	return "Read(/" + filepath.ToSlash(worktree) + "/**)"
+}
+
+var stageRunners = map[string]stageRunner{
+	"grill": {grillSteering, []string{"grill-with-docs", "grilling", "domain-modeling"}, designTools, worktreeFilesAndSkills},
+	"spec":  {specSteering, []string{"to-spec"}, designTools, worktreeFilesAndSkills},
+	"plan":  {planSteering, []string{"to-tickets"}, designTools, worktreeFilesAndSkills},
+	"rate":  {rateSteering, nil, "", worktreeReadOnly},
+}
+
+const planSteering = `Run only mattpocock-skills:to-tickets.
+Read the Project's AGENTS.md or CLAUDE.md first, if present, and respect its
+GLOSSARY.md and ADRs. Do not spawn sub-agents or start other Stages.
+Use Read, Glob and Grep instead of Bash. The developer has already approved
+the Spec named in the prompt, and that approval covers the breakdown: do not
+ask for approval or iterate on the breakdown with the developer.
+Write one Ticket file per Ticket in the issues directory named in the prompt,
+as NN-<slug>.md numbered from 01 in dependency order, blockers first, not to
+the issue tracker, even if Project instructions normally publish there.
+Each file starts with "# NN: <title>" and has "**What to build:**",
+"**Blocked by:**" (the blocking Ticket numbers, or "None (can start
+immediately)"), "**Status:** ready-for-agent" and acceptance criteria.
+Do not rate the Tickets: Perch rates them.
+Do not implement code, commit, push, or access the network.`
+
+const rateSteering = `Rate the single Ticket in the prompt for routing, using the
+rubric given there. Reply with exactly one line, "easy: <reason>",
+"medium: <reason>" or "hard: <reason>", and nothing else. Use no tools.`
+
 type ClaudeRunner struct {
 	Executable string
 }
@@ -110,16 +155,8 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 			err = fmt.Errorf("%s", redact(err.Error()))
 		}
 	}()
-	var steering string
-	var requiredSkills []string
-	switch request.Stage {
-	case "grill":
-		steering = grillSteering
-		requiredSkills = []string{"grill-with-docs", "grilling", "domain-modeling"}
-	case "spec":
-		steering = specSteering
-		requiredSkills = []string{"to-spec"}
-	default:
+	stage, ok := stageRunners[request.Stage]
+	if !ok {
 		return turn, fmt.Errorf("unsupported Stage %q", request.Stage)
 	}
 	env, err := cloudEnvironment(request)
@@ -144,12 +181,12 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 		"--setting-sources", "user", "--permission-mode", "dontAsk",
 		"--output-format", "stream-json", "--verbose",
 		"--model", request.Cloud.Model,
-		"--tools", "Read,Glob,Grep,Edit,Write,Skill",
-		"--allowedTools", "Skill,Read(/" + filepath.ToSlash(request.Directory) + "/**),Edit(/" + filepath.ToSlash(request.Directory) + "/**)",
+		"--tools", stage.tools,
+		"--allowedTools", stage.allowedTools(request.Directory),
 		"--disallowedTools", "Bash,Task,Agent,WebFetch,WebSearch,Workflow,EnterWorktree,ExitWorktree,mcp__*",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 		"--add-dir", request.SkillsDirectory,
-		"--settings", string(settings), "--append-system-prompt", steering,
+		"--settings", string(settings), "--append-system-prompt", stage.steering,
 	}
 	if session != "" {
 		args = append(args, "--resume", session)
@@ -199,7 +236,7 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 				err = fmt.Errorf("duplicate Claude system/init")
 				break
 			}
-			if err = validateInit(scanner.Bytes(), requiredSkills); err != nil {
+			if err = validateInit(scanner.Bytes(), stage.requiredSkills); err != nil {
 				break
 			}
 			initSession = event.SessionID
@@ -292,7 +329,7 @@ func validateInit(data []byte, requiredSkills []string) error {
 	if !found {
 		return fmt.Errorf("Claude system/init is missing the mattpocock-skills plugin; check skills.directory")
 	}
-	if !slices.Contains(init.Tools, "Skill") {
+	if len(requiredSkills) > 0 && !slices.Contains(init.Tools, "Skill") {
 		return fmt.Errorf("Claude system/init is missing the Skill tool")
 	}
 	for _, skill := range requiredSkills {

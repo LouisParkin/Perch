@@ -16,7 +16,7 @@ import (
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
-// This paid acceptance check stops at the approved spec Checkpoint.
+// This paid acceptance check stops at the approved plan Checkpoint.
 func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if os.Getenv("PERCH_LIVE") != "1" {
 		t.Skip("set PERCH_LIVE=1 to make paid Bedrock calls")
@@ -70,7 +70,7 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	defer cancel()
 	err = perch.Execute(ctx, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n"), &output, editor), Clock: perch.WallClock{},
+		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &output, editor), Clock: perch.WallClock{},
 	})
 	if err != nil {
 		t.Fatalf("live grill and spec: %v\n%s", err, output.String())
@@ -87,8 +87,8 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if !strings.Contains(changed, "GLOSSARY.md") || !strings.Contains(changed, "docs/adr/") {
 		t.Fatalf("live grill did not record both design artifacts: %s", changed)
 	}
-	for _, stage := range []string{"grill", "spec"} {
-		if !strings.Contains(git(t, worktree, "log", "-2", "--format=%B"), "Perch-Checkpoint: "+stage) {
+	for _, stage := range []string{"grill", "spec", "plan"} {
+		if !strings.Contains(git(t, worktree, "log", "--format=%B"), "Perch-Checkpoint: "+stage) {
 			t.Fatalf("live %s was not checkpointed", stage)
 		}
 	}
@@ -97,7 +97,7 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 		t.Fatal("live revised Spec was not shown and committed")
 	}
 	metadata, err := json.MarshalIndent(map[string]any{
-		"description": "add per-client rate limiting", "answers": []string{answer, "/approve", revision, "/approve"},
+		"description": "add per-client rate limiting", "answers": []string{answer, "/approve", revision, "/approve", "/approve"},
 		"source_repo": "LouisParkin/perch-demo-api", "source_commit": sourceCommit,
 		"model": model, "turns": runner.calls, "output": output.String(),
 	}, "", "  ")

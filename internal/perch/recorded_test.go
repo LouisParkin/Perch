@@ -42,7 +42,7 @@ func TestFeatureReplaysRecordedLiveGrillAndSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &recordedRunner{t: t, fixture: fixture}
-	terminal := &scriptedTerminal{answers: slices.Clone(recording.Answers)}
+	terminal := &scriptedTerminal{answers: append(slices.Clone(recording.Answers), "/approve")}
 	err := perch.Execute(context.Background(), []string{"feature", recording.Description}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
 	})
@@ -93,6 +93,9 @@ type recordedRunner struct {
 }
 
 func (r *recordedRunner) Start(_ context.Context, request perch.StageRequest) (perch.Turn, error) {
+	if turn, ok := fixturePlanTurn(r.t, request); ok {
+		return turn, nil
+	}
 	return r.replay(request)
 }
 

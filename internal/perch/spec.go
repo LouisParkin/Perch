@@ -55,9 +55,9 @@ func readSpec(worktree string) (string, error) {
 	return string(data), nil
 }
 
-// refuseUnreviewedChanges fails if the worktree holds any change besides the
-// approved Spec, since approving the Spec must not commit unseen files.
-func refuseUnreviewedChanges(ctx context.Context, worktree, spec string) error {
+// refuseUnreviewedChanges fails if the worktree has changed or new files
+// other than those the developer reviewed for this Stage.
+func refuseUnreviewedChanges(ctx context.Context, worktree, stage string, reviewed func(file string) bool) error {
 	// Without --no-renames, a staged rename onto the Spec path would hide the
 	// source file's deletion behind the Spec's own name.
 	changed, err := gitCommand(ctx, worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD")
@@ -70,12 +70,12 @@ func refuseUnreviewedChanges(ctx context.Context, worktree, spec string) error {
 	}
 	var unreviewed []string
 	for _, file := range strings.Split(changed+"\x00"+untracked, "\x00") {
-		if file != "" && file != filepath.ToSlash(spec) {
+		if file != "" && !reviewed(file) {
 			unreviewed = append(unreviewed, file)
 		}
 	}
 	if len(unreviewed) > 0 {
-		return fmt.Errorf("spec: refusing to checkpoint changes the developer did not review: %s", strings.Join(unreviewed, ", "))
+		return fmt.Errorf("%s: refusing to checkpoint changes the developer did not review: %s", stage, strings.Join(unreviewed, ", "))
 	}
 	return nil
 }

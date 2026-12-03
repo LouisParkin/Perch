@@ -933,7 +933,7 @@ func TestFeatureUsesTheSkillsInstalledByInitByDefault(t *testing.T) {
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Clock: fixedClock{},
-		Terminal: &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve"}},
+		Terminal: &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}},
 	})
 
 	if err != nil {
