@@ -17,6 +17,8 @@ const deliverRemote = "origin"
 
 const maxPRBytes = 64 << 10
 
+var deliverDiffFile = filepath.Join(".perch", "deliver.diff")
+
 func prPath(worktree string) string {
 	return filepath.Join(".scratch", filepath.Base(worktree), "pr.md")
 }
@@ -156,11 +158,17 @@ func draftPRText(ctx context.Context, config machineConfig, request StageRequest
 	run.Stage, run.Slot, run.Cloud = "deliver", "fast", config.slot("fast")
 	run.ConfigDirectory = filepath.Join(filepath.Dir(request.ConfigDirectory), "deliver")
 	run.AllowedCommands = nil
-	run.Prompt = fmt.Sprintf("Use /mattpocock-skills:pr to describe this branch's changes since the fixed point %s (the Run's base commit), "+
-		"so the diff is `git diff %s...HEAD`.\nThe approved Spec is %s.\n"+
-		"Write the description to %s: the first line is \"# <title>\", then a blank line, then the body.",
-		base, base, specPath(worktree), prPath(worktree))
-	turn, err := options.Runner.Start(ctx, run)
+	diff, err := plainDiff(ctx, worktree, base+"...HEAD")
+	if err != nil {
+		return "", "", err
+	}
+	head := fmt.Sprintf("Use /mattpocock-skills:pr to describe this branch's changes since the fixed point %s (the Run's base commit); "+
+		"the diff is what HEAD adds to it: ", base)
+	tail := fmt.Sprintf("\nThe approved Spec is %s.\nWrite the description to %s: the first line is \"# <title>\", then a blank line, then the body.",
+		specPath(worktree), prPath(worktree))
+	var diffFile stageDiff
+	run.Prompt, diffFile = diffPrompt(head, fmt.Sprintf("`git diff %s...HEAD`", base), diff, tail, filepath.ToSlash(deliverDiffFile))
+	turn, err := startWithDiff(ctx, options.Runner, run, diffFile)
 	if recordErr := recordTurn(runDir, "deliver-001", turn, state, redact); recordErr != nil {
 		return "", "", recordErr
 	}
