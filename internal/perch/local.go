@@ -13,7 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 )
 
@@ -88,11 +88,15 @@ func (t tierThresholds) tier(m localMeasurement) string {
 	}
 }
 
-func (m localMeasurement) String() string {
-	context := "an unreported context"
+// served is the model and context, as "<model> with a <n>-token context".
+func (m localMeasurement) served() string {
 	if m.Context > 0 {
-		context = fmt.Sprintf("a %d-token context", m.Context)
+		return fmt.Sprintf("%s with a %d-token context", m.Model, m.Context)
 	}
+	return m.Model + " with an unreported context"
+}
+
+func (m localMeasurement) String() string {
 	where := m.URL
 	switch {
 	case m.Managed && m.URL == "":
@@ -100,8 +104,8 @@ func (m localMeasurement) String() string {
 	case m.Managed:
 		where = "managed colibri at " + m.URL
 	}
-	return fmt.Sprintf("%s serves %s with %s; prefill %.0f tok/s, decode %.1f tok/s: Tier %s.",
-		where, m.Model, context, m.Prefill, m.Decode, m.Tier)
+	return fmt.Sprintf("%s serves %s; prefill %.0f tok/s, decode %.1f tok/s: Tier %s.",
+		where, m.served(), m.Prefill, m.Decode, m.Tier)
 }
 
 func localStatePath() (string, error) {
@@ -115,8 +119,9 @@ func localStatePath() (string, error) {
 	return filepath.Join(home, ".local", "state", "perch", "local-endpoint.json"), nil
 }
 
-// localStateLock serialises machine state updates within this Perch.
-var localStateLock sync.Mutex
+// corruptStateError is a machine state file that is not valid JSON; the next
+// update replaces it.
+type corruptStateError struct{ error }
 
 func loadLocalState() (localState, error) {
 	var state localState
@@ -129,19 +134,48 @@ func loadLocalState() (localState, error) {
 		return state, nil
 	}
 	if err != nil {
-		return state, err
+		return state, fmt.Errorf("unreadable machine state %s: %w", path, err)
 	}
 	if err := json.Unmarshal(data, &state); err != nil {
-		return localState{}, fmt.Errorf("machine state %s: %w", path, err)
+		return localState{}, corruptStateError{fmt.Errorf("unreadable machine state %s: %w", path, err)}
 	}
 	return state, nil
 }
 
-func updateLocalState(update func(*localState)) error {
-	localStateLock.Lock()
-	defer localStateLock.Unlock()
-	state, err := loadLocalState()
+// lockLocalState takes the machine state lock, which serialises updates
+// across Perch processes and goroutines, until unlock.
+func lockLocalState() (unlock func(), err error) {
+	path, err := localStatePath()
 	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return func() { file.Close() }, nil
+}
+
+func updateLocalState(update func(*localState)) error {
+	unlock, err := lockLocalState()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return updateLockedLocalState(update)
+}
+
+// updateLockedLocalState needs the lockLocalState lock.
+func updateLockedLocalState(update func(*localState)) error {
+	state, err := loadLocalState()
+	if err != nil && !errors.As(err, new(corruptStateError)) {
 		return err
 	}
 	update(&state)
@@ -149,23 +183,27 @@ func updateLocalState(update func(*localState)) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, data, 0600); err != nil {
+	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(temp, path)
+	defer os.Remove(temp.Name())
+	_, err = temp.Write(data)
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), path)
 }
 
+// loadMeasurement needs no lock: updates replace the file atomically.
 func loadMeasurement() (localMeasurement, bool) {
-	localStateLock.Lock()
-	defer localStateLock.Unlock()
 	state, err := loadLocalState()
 	return state.localMeasurement, err == nil && state.Tier != ""
 }
