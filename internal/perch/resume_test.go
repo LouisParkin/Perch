@@ -310,3 +310,35 @@ func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 		t.Fatal("discard kept the stray commit")
 	}
 }
+
+func TestFeatureIgnoresTheCheckpointsOfARunMergedIntoTheBase(t *testing.T) {
+	for _, merge := range []string{"--ff-only", "--no-ff"} {
+		t.Run(merge, func(t *testing.T) {
+			s := newSession(t)
+			tickets, ratings := oneTicket("easy: small")
+			earlier := newPlanRunner(t, tickets, ratings...)
+			earlier.attempts = []attempt{green("limiter.go")}
+			if _, err := s.execute(context.Background(), earlier, throughPlan, "feature", "Add rate limiting"); err != nil {
+				t.Fatal(err)
+			}
+			git(t, s.project, "merge", "-q", merge, "-m", "Merge rate limiting", runBranch)
+
+			fresh := newPlanRunner(t, tickets, ratings...)
+			if _, err := s.execute(context.Background(), fresh, nil, "feature", "Add request logging"); err == nil || strings.Contains(err.Error(), "Tickets") {
+				t.Fatalf("want the fresh Run to stop at its first grill question, got %v", err)
+			}
+			if grill := fresh.spec.grill.(*replayRunner); len(grill.requests) != 1 {
+				t.Fatalf("the fresh Run skipped its grill: %d grill calls", len(grill.requests))
+			}
+
+			resumed := newPlanRunner(t, tickets, ratings...)
+			terminal, _ := s.execute(context.Background(), resumed, nil, "resume", "add-request-logging")
+
+			grill := resumed.spec.grill.(*replayRunner)
+			if len(grill.requests) != 1 || !strings.Contains(grill.requests[0].Prompt, "Add request logging") ||
+				strings.Contains(grill.requests[0].Prompt, "Add rate limiting") {
+				t.Fatalf("the resumed Run lost its own description: %+v\n%s", grill.requests, terminal.output.String())
+			}
+		})
+	}
+}

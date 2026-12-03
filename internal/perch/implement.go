@@ -154,7 +154,7 @@ func runProjectTests(ctx context.Context, worktree, test string, deadline time.D
 
 // implementStage implements each Ticket test-first, one at a time, climbing
 // the Escalation ladder when an Attempt fails (#8, ADR-0005).
-func implementStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
+func implementStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, done map[string]bool, redact func(string) string) error {
 	claude := filepath.Dir(request.ConfigDirectory)
 	worktree := request.Directory
 	stateFile := filepath.Join(runDir, "state.json")
@@ -182,10 +182,6 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	calls := map[string]int{}
 	var outcomes []string
 	attempts := 0
-	done, err := completedCheckpoints(ctx, worktree)
-	if err != nil {
-		return err
-	}
 	for _, ticket := range tickets {
 		if done["implement/"+ticket.number] {
 			continue

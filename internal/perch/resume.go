@@ -40,18 +40,35 @@ func storedDescription(ctx context.Context, project, slug string) (description s
 	if err != nil || branch == "" {
 		return "", false, err
 	}
-	trailers, err := gitCommand(ctx, project, "log", "--format=%(trailers:key=Perch-Description,valueonly)", "perch/"+slug)
+	_, description, err = runCheckpoints(ctx, project, "perch/"+slug)
+	return description, true, err
+}
+
+// runCheckpoints reads the Checkpoints of the Run at ref and the description
+// in its start Checkpoint. It follows first parents back to the nearest start
+// Checkpoint only, because an earlier Run merged into the base carries
+// trailers of its own.
+func runCheckpoints(ctx context.Context, dir, ref string) (done map[string]bool, description string, err error) {
+	out, err := gitCommand(ctx, dir, "log", "--first-parent",
+		"--format=%x1e%(trailers:key=Perch-Checkpoint,valueonly)%x1f%(trailers:key=Perch-Description,valueonly)", ref)
 	if err != nil {
-		return "", true, err
+		return nil, "", err
 	}
-	for _, line := range strings.Split(trailers, "\n") {
-		if strings.TrimSpace(line) != "" {
-			if err := json.Unmarshal([]byte(line), &description); err != nil {
-				return "", true, fmt.Errorf("read the Run identity of perch/%s: %w", slug, err)
+	done = map[string]bool{}
+	for _, commit := range strings.Split(out, "\x1e") {
+		checkpoint, trailer, _ := strings.Cut(commit, "\x1f")
+		if checkpoint = strings.TrimSpace(checkpoint); checkpoint == "" {
+			continue
+		}
+		done[checkpoint] = true
+		if checkpoint == "start" {
+			if err := json.Unmarshal([]byte(strings.TrimSpace(trailer)), &description); err != nil {
+				return nil, "", fmt.Errorf("read the Run identity of %s: %w", ref, err)
 			}
+			break
 		}
 	}
-	return description, true, nil
+	return done, description, nil
 }
 
 // openFeature finds the Run a feature description names. An exact match
@@ -163,21 +180,6 @@ func ask(ctx context.Context, options Options, question string, choices ...strin
 			return "", err
 		}
 	}
-}
-
-// completedCheckpoints lists the Checkpoints on the Run's branch.
-func completedCheckpoints(ctx context.Context, worktree string) (map[string]bool, error) {
-	out, err := gitCommand(ctx, worktree, "log", "--format=%(trailers:key=Perch-Checkpoint,valueonly)")
-	if err != nil {
-		return nil, err
-	}
-	done := map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			done[line] = true
-		}
-	}
-	return done, nil
 }
 
 // reconcileWorktree asks the developer about anything in the worktree that
