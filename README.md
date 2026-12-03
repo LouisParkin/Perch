@@ -502,7 +502,9 @@ SSH, and the Run opens a real draft PR into that branch. `main` is never touched
 the PR and delete both branches afterwards. With `PERCH_LIVE_LOCAL=1` the Run also uses
 the managed colibri that `perch init` installed and measured on this machine. It then
 checks that at least one Stage ran on the Local model, and, when delivering, that avoided
-spend is non-zero. colibri holds about 20 GB of RAM while it serves.
+spend is non-zero. colibri holds about 20 GB of RAM while it serves. On the light Tier this
+proves Local short calls, such as the Ticket ratings, not Local agent runs; those need an
+endpoint measured at the full Tier.
 
 ```sh
 PERCH_LIVE=1 \
@@ -525,8 +527,8 @@ about eight minutes. The capture directory must not exist. It receives:
 
 **Pin-bump gate:** bumping the pinned Skills requires a passing live check first
 (ADR-0004), because steering is advisory and only a real Run shows whether upstream
-changes still meet Perch's Stage checks. The check runs cloud-only for now; it gates
-the colibri pin once it includes a Local Run (#25).
+changes still meet Perch's Stage checks. Bumping the colibri pin requires a passing live
+check with `PERCH_LIVE_LOCAL=1`.
 
 ## Planned full Workflow
 
