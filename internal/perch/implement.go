@@ -187,6 +187,16 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 			return err
 		}
 		slot, atSlot, total := route("implement", runTier(state), ticket.rating, false), 0, 0
+		// Easy Tickets run on Local only on the allowlisted coder model (#20).
+		if slot == routeLocal && localModels[state.Local.Model] != coderModel {
+			slot = "workhorse"
+			if !noted {
+				noted = true
+				if err := options.Terminal.Show(fmt.Sprintf("The Local endpoint serves %s, not %s; easy Tickets start on workhorse, which is routing, not Escalation.\n", localModels[state.Local.Model], coderModel)); err != nil {
+					return err
+				}
+			}
+		}
 		for _, f := range state.Escalations {
 			if f.Ticket == ticket.number {
 				total++
@@ -213,12 +223,6 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 					if lease == nil {
 						slot, atSlot = nextSlot(slot), 0
 						release = func() {}
-					} else if model := localModels[lease.Model]; model != coderModel && !noted {
-						noted = true
-						if err := options.Terminal.Show(fmt.Sprintf("The Local endpoint serves %s, not %s; easy Tickets run on it.\n", model, coderModel)); err != nil {
-							release()
-							return err
-						}
 					}
 				}
 				atSlot++
