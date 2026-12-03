@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -257,7 +258,10 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 		turn.Transcript = []byte(redact(transcript.String()))
 		if err != nil {
 			turn.Done = false
-			err = fmt.Errorf("%s", redact(err.Error()))
+			// The budget stop's text is fixed, and Perch pauses on its identity.
+			if !errors.Is(err, ErrBudgetStop) {
+				err = fmt.Errorf("%s", redact(err.Error()))
+			}
 		}
 	}()
 	stage, ok := stageRunners[request.Stage]
@@ -295,6 +299,9 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 	}
 	if session != "" {
 		args = append(args, "--resume", session)
+	}
+	if request.MaxBudgetUSD > 0 {
+		args = append(args, "--max-budget-usd", strconv.FormatFloat(request.MaxBudgetUSD, 'f', 4, 64))
 	}
 	args = append(args, "--", prompt)
 	executable := r.Executable
@@ -368,6 +375,10 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 			turn.Text, turn.SessionID, turn.Usage = event.Result, event.SessionID, *event.Usage
 			turn.Done = event.Subtype == "success" && !event.IsError
 			resultSeen = true
+			if event.Subtype == "error_max_budget_usd" {
+				err = fmt.Errorf("Claude stopped at --max-budget-usd: %w", ErrBudgetStop)
+				break
+			}
 			if !turn.Done {
 				err = fmt.Errorf("Claude turn failed (%s): %s", event.Subtype, event.Result)
 				break

@@ -24,6 +24,24 @@ type commands struct {
 	Lint  string `toml:"lint,omitempty"`
 }
 
+type slotSettings struct {
+	Model string `toml:"model"`
+	// Prices are USD per million tokens.
+	InputPrice  *float64 `toml:"input_price"`
+	OutputPrice *float64 `toml:"output_price"`
+}
+
+type slotPrice struct{ input, output float64 }
+
+// listPrices are Anthropic's published list prices, in USD per million
+// tokens, for the default first-party models. They apply only with an API
+// key; any other model must be priced in the machine config.
+var listPrices = map[string]slotPrice{
+	"claude-opus-5-5":   {4.00, 20.00},
+	"claude-sonnet-5-5": {2.00, 10.00},
+	"claude-haiku-5-5":  {0.10, 0.50},
+}
+
 type machineConfig struct {
 	Cloud struct {
 		Auth      string `toml:"auth"`
@@ -31,12 +49,10 @@ type machineConfig struct {
 		Profile   string `toml:"profile"`
 		Region    string `toml:"region"`
 	} `toml:"cloud"`
-	Slots map[string]struct {
-		Model string `toml:"model"`
-		// Prices are USD per million tokens.
-		InputPrice  float64 `toml:"input_price"`
-		OutputPrice float64 `toml:"output_price"`
-	} `toml:"slots"`
+	Slots  map[string]slotSettings `toml:"slots"`
+	Budget struct {
+		Cap *float64 `toml:"cap"`
+	} `toml:"budget"`
 	Skills struct {
 		Directory string `toml:"directory"`
 	} `toml:"skills"`
@@ -106,7 +122,7 @@ func loadConfig(path string) (machineConfig, error) {
 		if !valid || model != settings.Model {
 			return config, fmt.Errorf("slots.%s.model must be an exact model ID or inference-profile ARN, not an alias", slot)
 		}
-		if settings.InputPrice < 0 || settings.OutputPrice < 0 {
+		if (settings.InputPrice != nil && *settings.InputPrice < 0) || (settings.OutputPrice != nil && *settings.OutputPrice < 0) {
 			return config, fmt.Errorf("slots.%s prices must not be negative", slot)
 		}
 	}
@@ -177,6 +193,44 @@ func (c machineConfig) requireSlots() error {
 		return fmt.Errorf("Bedrock needs %s in the machine config; model IDs depend on your region's inference profiles", strings.Join(missing, " and "))
 	}
 	return nil
+}
+
+// requirePrices refuses a Run with an unpriced Cloud slot, since its spend
+// would escape the spending cap.
+func (c machineConfig) requirePrices() error {
+	var missing []string
+	for _, name := range []string{"frontier", "workhorse", "fast"} {
+		if _, ok := c.price(name); ok {
+			continue
+		}
+		if c.Slots[name].InputPrice == nil {
+			missing = append(missing, "slots."+name+".input_price")
+		}
+		if c.Slots[name].OutputPrice == nil {
+			missing = append(missing, "slots."+name+".output_price")
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	list := missing[len(missing)-1]
+	if len(missing) > 1 {
+		list = strings.Join(missing[:len(missing)-1], ", ") + " and " + list
+	}
+	return fmt.Errorf("the machine config needs %s in USD per million tokens; built-in prices cover only the default Anthropic models with auth = \"api-key\"", list)
+}
+
+// price is the slot's configured price, else the list price of its default
+// model under an API key.
+func (c machineConfig) price(name string) (slotPrice, bool) {
+	if s := c.Slots[name]; s.InputPrice != nil && s.OutputPrice != nil {
+		return slotPrice{*s.InputPrice, *s.OutputPrice}, true
+	}
+	if c.Cloud.Auth != "api-key" {
+		return slotPrice{}, false
+	}
+	price, ok := listPrices[c.slot(name).Model]
+	return price, ok
 }
 
 func (c machineConfig) frontier() CloudSlotConfig {

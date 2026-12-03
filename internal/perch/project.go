@@ -51,6 +51,11 @@ type projectConfig struct {
 // projectSetup is .perch.toml as perch init reads and writes it.
 type projectSetup struct {
 	Commands projectCommands `toml:"commands"`
+	Budget   *projectBudget  `toml:"budget,omitempty"`
+}
+
+type projectBudget struct {
+	Cap *float64 `toml:"cap,omitempty"`
 }
 
 // projectCommands records a nil command as never confirmed, and "" as
@@ -131,7 +136,7 @@ func setUpProject(ctx context.Context, options Options, skills string) (string, 
 		if err != nil {
 			return "", err
 		}
-		data, err := toml.Marshal(projectSetup{Commands: confirmed})
+		data, err := toml.Marshal(projectSetup{Commands: confirmed, Budget: config.Budget})
 		if err != nil {
 			return "", err
 		}

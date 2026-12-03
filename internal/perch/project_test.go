@@ -563,6 +563,20 @@ func TestInitAcceptsUnknownProjectSettingsItDoesNotRewrite(t *testing.T) {
 	}
 }
 
+func TestInitKeepsTheProjectSpendingCapWhenItWritesTheCommands(t *testing.T) {
+	m := newSetupProject(t, map[string]string{"go.mod": "module example.com/p\n", ".perch.toml": "[budget]\ncap = 5.0\n"})
+	m.terminal.answers = []string{"", "", "", "yes"}
+
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	got := git(t, m.directory, "show", "HEAD:.perch.toml")
+	if !strings.Contains(got, "[budget]\ncap = 5.0") || !strings.Contains(got, "test = 'go test ./...'") {
+		t.Fatalf("want the commands written and the cap kept:\n%s", got)
+	}
+}
+
 func TestInitAddsTheIgnoreRuleOnlyWhenGitDoesNotAlreadyIgnoreRunState(t *testing.T) {
 	for _, tt := range []struct{ name, before, after string }{
 		{"no trailing newline", "node_modules", "node_modules\n.perch/\n"},

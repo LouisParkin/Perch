@@ -51,6 +51,9 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := config.requireSlots(); err != nil {
 		return err
 	}
+	if err := config.requirePrices(); err != nil {
+		return err
+	}
 	project, err := gitCommand(ctx, options.Directory, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return err
@@ -125,6 +128,12 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			err = errors.Join(err, fmt.Errorf("remove private Claude session files: %w", cleanup))
 		}
 	}()
+	cap, err := spendingCap(config, run.worktree)
+	if err != nil {
+		return err
+	}
+	options.Runner = &budgetRunner{inner: options.Runner, config: config, cap: cap, state: &state,
+		clock: options.Clock, terminal: options.Terminal, stateFile: stateFile, redact: redact}
 	done, _, err := runCheckpoints(ctx, run.worktree, "HEAD")
 	if err != nil {
 		return err
@@ -172,7 +181,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	return options.Terminal.Show(localSummary(config, state))
+	return options.Terminal.Show(localSummary(config, state) + runReport(config, state))
 }
 
 // snapshotTier starts a Run's state with the Local endpoint's Tier, measured

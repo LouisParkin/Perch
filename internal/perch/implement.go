@@ -236,6 +236,16 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				// A budget stop is not a strike; the saved position resumes this
+				// Attempt from the Ticket's Checkpoint.
+				if errors.Is(runErr, errSpendingCap) {
+					return errors.Join(runErr, resetToCheckpoint(ctx, worktree, base))
+				}
+				// A raised cap reruns the stopped Attempt from the Checkpoint.
+				if errors.Is(runErr, errBudgetRaised) {
+					atSlot--
+					continue
+				}
 				switch {
 				case expired:
 					reason = fmt.Sprintf("deadline of %s exceeded", attemptDeadline)
