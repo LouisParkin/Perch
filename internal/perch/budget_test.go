@@ -62,7 +62,7 @@ func TestFeaturePausesAtTheSpendingCapWithoutAStrikeAndResumes(t *testing.T) {
 		"Run report:",
 		"implement  workhorse  2 calls  200 in  100 out  cache 0%  0 Escalations  $0.30",
 		"Cloud cost: $",
-		"Avoided spend: $0.00",
+		"Avoided spend: $0.0000",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("report lacks %q:\n%s", want, output)
