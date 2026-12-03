@@ -91,7 +91,7 @@ func (s *shortCalls) tier() string {
 // reports one, its context.
 func (s *shortCalls) fits(c shortCall) bool {
 	local := s.state.Local
-	if local == nil {
+	if local == nil || s.config.Local == nil {
 		return false
 	}
 	tokens := estimateTokens(c.prompt)

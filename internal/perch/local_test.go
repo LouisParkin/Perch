@@ -809,3 +809,32 @@ func TestResumeChecksTheExternalEndpointAgainstTheRunsSnapshot(t *testing.T) {
 		t.Fatalf("missing why the Local endpoint is unavailable:\n%s", terminal.output.String())
 	}
 }
+
+func TestResumeUsesTheCloudOnlyTierWhenTheLocalEndpointWasRemoved(t *testing.T) {
+	project, config, endpoint, clock := newLocalProject(t, "")
+	endpoint.reply = rateByTitle
+	withLocal := read(t, config)
+	if err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: newPlanRunner(t, twoTickets()),
+		Terminal: &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve"}}, Clock: clock, Forge: &recordingForge{t: t},
+	}); err == nil {
+		t.Fatal("want the Run interrupted at spec approval")
+	}
+	write(t, config, withLocal[:strings.Index(withLocal, "[local]")])
+	runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
+	terminal := &scriptedTerminal{answers: []string{"discard", "/approve", "/approve", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slots(runner.rates) != "fast,fast" {
+		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
+	}
+	if !strings.Contains(terminal.output.String(), "the machine config no longer has a Local endpoint; this Run uses the cloud-only Tier") {
+		t.Fatalf("missing why the Run uses the cloud-only Tier:\n%s", terminal.output.String())
+	}
+}
