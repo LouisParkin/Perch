@@ -435,3 +435,32 @@ func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.
 		t.Fatal("the Ticket was not checkpointed")
 	}
 }
+
+func TestResumeDiscardsOnlyBackToThisRunsOwnCheckpoint(t *testing.T) {
+	s := newSession(t)
+	tickets, ratings := oneTicket("easy: small")
+	first := newPlanRunner(t, tickets, ratings...)
+	first.attempts = []attempt{noOp()}
+	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
+		t.Fatal("want the Run paused")
+	}
+	own := git(t, s.worktree(), "rev-parse", "HEAD")
+	// Another Run's Checkpoint, newer than this Run's, arrives through a merge.
+	git(t, s.project, "checkout", "-q", "-b", "other-run")
+	write(t, filepath.Join(s.project, "other.txt"), "another Run\n")
+	git(t, s.project, "add", "other.txt")
+	os.Setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00Z")
+	git(t, s.project, "commit", "-qm", "Perch: plan\n\nPerch-Checkpoint: plan")
+	os.Unsetenv("GIT_COMMITTER_DATE")
+	git(t, s.worktree(), "merge", "-q", "--no-ff", "-m", "Merge another Run", "other-run")
+
+	second := newPlanRunner(t, tickets, ratings...)
+	second.attempts = []attempt{}
+	if _, err := s.execute(context.Background(), second, []string{"discard"}, "resume"); err == nil {
+		t.Fatal("want the Run to stop at the saved pause after discarding")
+	}
+
+	if got := git(t, s.worktree(), "rev-parse", "HEAD"); got != own {
+		t.Fatalf("discard reset to %s, not this Run's last Checkpoint %s", got, own)
+	}
+}
