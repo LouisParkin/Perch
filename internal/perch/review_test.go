@@ -325,3 +325,62 @@ func TestFeatureFixNamesItselfWhenTheProjectCommandsCannotBeRead(t *testing.T) {
 		t.Fatal("fix ran without readable Project commands")
 	}
 }
+
+func TestFeatureReviewGivesEachAxisTheWholeDiff(t *testing.T) {
+	run := runFeatureThroughFix(t, nil)
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	planned, implemented := checkpointCommit(t, run.project, "Perch: plan"), checkpointCommit(t, run.project, "Perch: implement/01")
+	diff := git(t, run.project, "diff", planned+"..."+implemented)
+	if diff == "" {
+		t.Fatal("the fixture implement made no diff")
+	}
+	if len(run.runner.reviews) != 2 {
+		t.Fatalf("want both review axes to run, got %d", len(run.runner.reviews))
+	}
+	for _, review := range run.runner.reviews {
+		if !strings.Contains(review.Prompt, diff) {
+			t.Errorf("%s prompt lacks the diff, so the model must run git to see it:\n%s", review.Stage, review.Prompt)
+		}
+	}
+}
+
+func TestFeatureReviewLeavesALargeDiffToGitAndKeepsThePromptUnderTheArgumentLimit(t *testing.T) {
+	large := strings.Repeat("// a long generated line that makes the diff too large to include\n", 1900)
+	run := runFeatureThroughFix(t, func(r *planRunner) {
+		r.attempts = []attempt{{files: map[string]string{"generated.go": large}, reply: "Done."}}
+	})
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	if len(run.runner.reviews) != 2 {
+		t.Fatalf("want both review axes to run, got %d", len(run.runner.reviews))
+	}
+	for _, review := range run.runner.reviews {
+		// Linux limits one argument to 128 KiB, and the prompt is one argument.
+		if len(review.Prompt) > 128<<10 {
+			t.Fatalf("%s prompt is %d bytes, over the argument limit", review.Stage, len(review.Prompt))
+		}
+		if strings.Contains(review.Prompt, "a long generated line") || !strings.Contains(review.Prompt, "too large to include") {
+			t.Fatalf("%s prompt should point at git instead of carrying the large diff", review.Stage)
+		}
+	}
+}
+
+func TestFeatureReviewFencesADiffThatContainsACodeFence(t *testing.T) {
+	run := runFeatureThroughFix(t, func(r *planRunner) {
+		r.attempts = []attempt{{files: map[string]string{"limiter.go": "package limiter\n", "NOTES.md": "Example:\n\n```go\nx := 1\n```\n"}, reply: "Done."}}
+	})
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	for _, review := range run.runner.reviews {
+		if !strings.Contains(review.Prompt, "````diff\n") {
+			t.Fatalf("%s prompt's fence can be closed early by the diff's own ``` lines:\n%s", review.Stage, review.Prompt)
+		}
+	}
+}

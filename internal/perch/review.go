@@ -163,6 +163,10 @@ func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name st
 	return turn, nil, false, nil
 }
 
+// maxReviewPrompt is the largest review prompt that carries the diff. The
+// prompt is one command-line argument, and Linux limits one to 128 KiB.
+const maxReviewPrompt = 96 << 10
+
 // reviewStage runs code-review once per axis against the diff implement
 // added since the plan Checkpoint, then commits both findings files.
 func reviewStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
@@ -174,6 +178,13 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 	}
 	if planned == "" {
 		return fmt.Errorf("review: no plan Checkpoint to review from")
+	}
+	// The diff goes into the prompt, so the review needs no shell commands;
+	// a model's own compound or piped git commands can fall outside the
+	// allowlist and be denied under dontAsk.
+	diff, err := plainDiff(ctx, worktree, planned+"...HEAD")
+	if err != nil {
+		return err
 	}
 	var report strings.Builder
 	var written []string
@@ -201,9 +212,7 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 			run.Stage, run.Slot, run.Cloud = axis.stage, slot, config.slot(slot)
 			run.ConfigDirectory = filepath.Join(claude, axis.stage)
 			run.AllowedCommands = nil
-			run.Prompt = fmt.Sprintf("Use /mattpocock-skills:code-review on the %s axis only, against the fixed point %s (the plan Checkpoint), "+
-				"so the diff is `git diff %s...HEAD`.\n%s\nWrite the findings to %s.",
-				axis.axis, planned, planned, axis.brief, findingsPath(worktree, axis.stage))
+			run.Prompt = reviewPrompt(axis.axis, planned, diff, axis.brief, findingsPath(worktree, axis.stage))
 			name, label, release := axis.stage+"-001", slot, func() {}
 			if slot == routeLocal {
 				lease, done, err := localLease(ctx, config, options, state, redact)
@@ -259,4 +268,47 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 		return err
 	}
 	return options.Terminal.Show(report.String() + fmt.Sprintf("Checkpoint: perch/%s (review).\n", filepath.Base(worktree)))
+}
+
+// reviewPrompt carries the whole diff when the prompt stays under
+// maxReviewPrompt; otherwise it points the model at plain git commands.
+func reviewPrompt(axis, planned, diff, brief, findings string) string {
+	head := fmt.Sprintf("Use /mattpocock-skills:code-review on the %s axis only, against the fixed point %s (the plan Checkpoint), ", axis, planned)
+	tail := fmt.Sprintf("\n%s\nWrite the findings to %s.", brief, findings)
+	// A fence longer than any backtick run in the diff can't be closed by it.
+	fence := strings.Repeat("`", max(3, longestRun(diff, '`')+1))
+	prompt := head + fmt.Sprintf("so the diff is `git diff %s...HEAD`, shown in full below; review it from here, without running git:\n%sdiff\n%s\n%s",
+		planned, fence, diff, fence) + tail
+	if len(prompt) <= maxReviewPrompt {
+		return prompt
+	}
+	return head + fmt.Sprintf("so the diff is `git diff %s...HEAD`; it is too large to include, so inspect it with plain git diff, git log and git show commands, one at a time.",
+		planned) + tail
+}
+
+func longestRun(s string, c byte) int {
+	longest, run := 0, 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == c {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return longest
+}
+
+// plainDiff is git diff without colour, external diff tools or stderr, so
+// the model sees exactly the change whatever the developer's git config.
+func plainDiff(ctx context.Context, dir, revisions string) (string, error) {
+	cmd := processCommand(ctx, "git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", revisions)
+	cmd.Dir, cmd.Env = dir, gitEnvironment()
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git diff %s: %w: %s", revisions, err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimRight(string(out), "\n"), nil
 }
