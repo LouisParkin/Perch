@@ -207,3 +207,24 @@ func TestFeatureRerunsAnAttemptStoppedAtTheBackstopAfterARaise(t *testing.T) {
 		t.Fatalf("the rerun did not start from the Ticket's Checkpoint:\n%s", tree)
 	}
 }
+
+func TestFeatureReportCountsEachEscalationOnTheSlotItLeft(t *testing.T) {
+	s := pricedSession(t, "5")
+	tickets, ratings := oneTicket("easy: small")
+	runner := newPlanRunner(t, tickets, ratings...)
+	runner.attempts = []attempt{red(), red(), green("limiter.go")}
+
+	terminal, err := s.execute(context.Background(), runner, throughPlan, "feature", "Add rate limiting")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"implement  workhorse  2 calls  200 in  100 out  cache 0%  1 Escalation  $0.30",
+		"implement  frontier  1 call  100 in  50 out  cache 0%  0 Escalations  $0.15",
+	} {
+		if !strings.Contains(terminal.output.String(), want) {
+			t.Errorf("report lacks %q:\n%s", want, terminal.output.String())
+		}
+	}
+}

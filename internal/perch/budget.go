@@ -189,10 +189,10 @@ func (b *budgetRunner) charge(stage, slot string, usage Usage, elapsed time.Dura
 func runReport(state runState) string {
 	var b strings.Builder
 	b.WriteString("Run report:\n")
-	escalations := 0
+	escalations := map[string]int{}
 	for _, f := range state.Escalations {
 		if f.Next != "" {
-			escalations++
+			escalations[f.Slot]++
 		}
 	}
 	for _, e := range state.Ledger {
@@ -203,7 +203,7 @@ func runReport(state runState) string {
 		}
 		n := 0
 		if e.Stage == "implement" {
-			n = escalations
+			n = escalations[e.Slot]
 		}
 		fmt.Fprintf(&b, "%s  %s  %d %s  %d in  %d out  cache %d%%  %d %s  $%.2f  %s\n",
 			e.Stage, e.Slot, e.Calls, plural(e.Calls, "call", "calls"), input, e.Usage.Output, share,
