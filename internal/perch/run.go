@@ -22,6 +22,7 @@ type runState struct {
 	// Position is the implement Attempt about to run, written before it starts.
 	Position    *attemptPosition `json:"position,omitempty"`
 	Escalations []failedAttempt  `json:"escalations,omitempty"`
+	Pause       *unchangedPause  `json:"pause,omitempty"`
 }
 
 type exchange struct {
