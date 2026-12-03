@@ -634,3 +634,18 @@ func read(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+func TestFeatureRedactsTheAWSAccessKeyIDFromTheEnvironment(t *testing.T) {
+	project, config := newProject(t, "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "plain-access-id-value")
+	err := perch.Execute(context.Background(), []string{"feature", "credential redaction"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: &failingRunner{secret: "synthetic-failure"},
+		Terminal: &scriptedTerminal{answers: []string{"the id is plain-access-id-value"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+	})
+	if err == nil {
+		t.Fatal("expected synthetic failure after the answer")
+	}
+	if strings.Contains(read(t, filepath.Join(project, ".perch/runs/credential-redaction/state.json")), "plain-access-id-value") {
+		t.Fatal("state.json retained the AWS access key id")
+	}
+}

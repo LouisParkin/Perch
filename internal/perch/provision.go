@@ -143,15 +143,15 @@ func localStatus(ctx context.Context, config machineConfig, options Options, rem
 	if options.Clock != nil {
 		clock = options.Clock
 	}
-	measured, fresh, unavailable, err := acquireLocal(ctx, config.Local, clock, remeasure)
+	acquired, err := acquireLocal(ctx, config.Local, clock, remeasure)
 	if err != nil {
 		return "", err
 	}
-	if unavailable != nil {
-		return fmt.Sprintf("%s is unavailable (%v); Tier cloud-only.", config.Local.name(), unavailable), nil
+	if acquired.Unavailable != nil {
+		return acquired.unavailableStatus(config.Local) + "; Tier cloud-only.", nil
 	}
-	if !fresh {
-		return measured.String() + " Measured earlier; run perch init --remeasure to measure again.", nil
+	if !acquired.Fresh {
+		return acquired.String() + " Measured earlier; run perch init --remeasure to measure again.", nil
 	}
-	return measured.String(), nil
+	return acquired.String(), nil
 }

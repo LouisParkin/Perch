@@ -362,15 +362,20 @@ func snapshotTier(ctx context.Context, config machineConfig, options Options, re
 	if saved, ok := loadMeasurement(); ok && saved.Managed && config.Local.managed != nil {
 		saved.URL, saved.Tier = "", config.Local.Thresholds.tier(saved)
 		state.Tier, state.Local = saved.Tier, &localSnapshot{localMeasurement: saved}
+		config.Local.managed.measured = &saved
 		return state, options.Terminal.Show(redact("Local endpoint: " + saved.String() + "\n"))
 	}
-	measured, _, unavailable, err := acquireLocal(ctx, config.Local, options.Clock, false)
+	acquired, err := acquireLocal(ctx, config.Local, options.Clock, false)
 	if err != nil {
 		return state, err
 	}
-	if unavailable != nil {
-		return state, options.Terminal.Show(redact(fmt.Sprintf("Local endpoint: %s is unavailable (%v); this Run uses the cloud-only Tier.\n", config.Local.name(), unavailable)))
+	if acquired.Unavailable != nil {
+		return state, options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus(config.Local) + "; this Run uses the cloud-only Tier.\n"))
 	}
+	measured := acquired.localMeasurement
 	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
+	if config.Local.managed != nil {
+		config.Local.managed.measured = &measured
+	}
 	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
 }

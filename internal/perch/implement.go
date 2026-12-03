@@ -456,7 +456,7 @@ func implementReport(usage map[string]*Usage, calls map[string]int, outcomes []s
 }
 
 // escalationHistory lists the implement Escalations; Local short-call
-// retries carry their Stage and are reported with it.
+// Escalations carry their Stage and are reported with it.
 func escalationHistory(failures []failedAttempt) string {
 	var history []failedAttempt
 	for _, f := range failures {
