@@ -107,6 +107,59 @@ func TestResumeReranTheGrillWithTheAnswersSoFar(t *testing.T) {
 	}
 }
 
+func TestResumeRerunsAnInterruptedSpecWithTheAnswersSoFar(t *testing.T) {
+	s := newSession(t)
+	change := "Require Retry-After."
+	if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets()),
+		[]string{"Use a per-client limit.", "/approve", change}, "feature", "Add rate limiting"); err == nil {
+		t.Fatal("want the interrupted Spec to stop")
+	}
+
+	runner := newPlanRunner(t, twoTickets(), "easy: a", "easy: b")
+	_, err := s.execute(context.Background(), runner, []string{"discard", "/approve", "/approve"}, "resume")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grill := runner.spec.grill.(*replayRunner); len(grill.requests) != 0 {
+		t.Fatal("resume reran the checkpointed grill")
+	}
+	if len(runner.spec.requests) == 0 || !strings.Contains(runner.spec.requests[0].Prompt, "Answers so far") ||
+		!strings.Contains(runner.spec.requests[0].Prompt, change) {
+		t.Fatalf("the rerun Spec lacks the answers so far: %+v", runner.spec.requests)
+	}
+	if !strings.Contains(git(t, s.project, "log", "--format=%B", runBranch), "Perch-Checkpoint: spec") {
+		t.Fatal("the rerun Spec was not checkpointed")
+	}
+}
+
+func TestResumeRerunsAnInterruptedPlanAfterTheSpec(t *testing.T) {
+	s := newSession(t)
+	if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets(), "easy: a", "easy: b"),
+		throughPlan[:3], "feature", "Add rate limiting"); err == nil {
+		t.Fatal("want the interrupted plan to stop")
+	}
+
+	runner := newPlanRunner(t, twoTickets(), "easy: a", "easy: b")
+	terminal, err := s.execute(context.Background(), runner, []string{"discard", "/approve"}, "resume")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grill := runner.spec.grill.(*replayRunner); len(grill.requests) != 0 || len(runner.spec.requests) != 0 {
+		t.Fatal("resume reran a checkpointed Stage before the plan")
+	}
+	if len(runner.plans) != 1 || len(runner.rates) != 2 {
+		t.Fatalf("want the plan rerun once with its ratings, got %d plans and %d ratings", len(runner.plans), len(runner.rates))
+	}
+	if !strings.Contains(terminal.output.String(), "Uncommitted:") {
+		t.Fatalf("resume did not ask about the interrupted plan's Tickets:\n%s", terminal.output.String())
+	}
+	if !strings.Contains(git(t, s.project, "log", "--format=%B", runBranch), "Perch-Checkpoint: plan") {
+		t.Fatal("the rerun plan was not checkpointed")
+	}
+}
+
 func TestResumeAsksASavedUnchangedPauseAgain(t *testing.T) {
 	s := newSession(t)
 	tickets, ratings := oneTicket("easy: small")
@@ -308,5 +361,77 @@ func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 	}
 	if strings.Contains(git(t, s.project, "ls-tree", "-r", "--name-only", runBranch), "stray.txt") {
 		t.Fatal("discard kept the stray commit")
+	}
+}
+
+func TestFeatureIgnoresTheCheckpointsOfARunMergedIntoTheBase(t *testing.T) {
+	for _, merge := range []string{"--ff-only", "--no-ff"} {
+		t.Run(merge, func(t *testing.T) {
+			s := newSession(t)
+			tickets, ratings := oneTicket("easy: small")
+			earlier := newPlanRunner(t, tickets, ratings...)
+			earlier.attempts = []attempt{green("limiter.go")}
+			if _, err := s.execute(context.Background(), earlier, throughPlan, "feature", "Add rate limiting"); err != nil {
+				t.Fatal(err)
+			}
+			git(t, s.project, "merge", "-q", merge, "-m", "Merge rate limiting", runBranch)
+
+			fresh := newPlanRunner(t, tickets, ratings...)
+			if _, err := s.execute(context.Background(), fresh, nil, "feature", "Add request logging"); err == nil || strings.Contains(err.Error(), "Tickets") {
+				t.Fatalf("want the fresh Run to stop at its first grill question, got %v", err)
+			}
+			if grill := fresh.spec.grill.(*replayRunner); len(grill.requests) != 1 {
+				t.Fatalf("the fresh Run skipped its grill: %d grill calls", len(grill.requests))
+			}
+
+			resumed := newPlanRunner(t, tickets, ratings...)
+			terminal, _ := s.execute(context.Background(), resumed, nil, "resume", "add-request-logging")
+
+			grill := resumed.spec.grill.(*replayRunner)
+			if len(grill.requests) != 1 || !strings.Contains(grill.requests[0].Prompt, "Add request logging") ||
+				strings.Contains(grill.requests[0].Prompt, "Add rate limiting") {
+				t.Fatalf("the resumed Run lost its own description: %+v\n%s", grill.requests, terminal.output.String())
+			}
+		})
+	}
+}
+
+func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.T) {
+	s := newSession(t)
+	tickets, ratings := oneTicket("hard: risky")
+	first := newPlanRunner(t, tickets, ratings...)
+	first.attempts = []attempt{red(), red()}
+	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
+		t.Fatal("want the Run paused")
+	}
+
+	stopped := newPlanRunner(t, tickets, ratings...)
+	stopped.attempts = []attempt{}
+	terminal, err := s.execute(context.Background(), stopped, []string{"stop"}, "resume")
+
+	if err == nil || !strings.Contains(err.Error(), "Ticket 01 failed twice on frontier") || !strings.Contains(err.Error(), "paused") {
+		t.Fatalf("want stop to keep the Run paused, got %v", err)
+	}
+	if !strings.Contains(terminal.output.String(), "Choose another attempt or stop") {
+		t.Fatalf("the exhausted Escalation ladder was not asked again:\n%s", terminal.output.String())
+	}
+
+	second := newPlanRunner(t, tickets, ratings...)
+	second.attempts = []attempt{red(), green("limiter.go")}
+	terminal, err = s.execute(context.Background(), second, []string{"another attempt", "another attempt"}, "resume")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slots(second.implements); got != "frontier,frontier" {
+		t.Fatalf("want a frontier Attempt only after each answer, got %q", got)
+	}
+	output := terminal.output.String()
+	if !strings.Contains(output, "Ticket 01, frontier Attempt 3: tests failed") || !strings.Contains(output, "Ticket 01 failed again on frontier") ||
+		!strings.Contains(output, "Ticket 01: frontier, passed on Attempt 4") {
+		t.Fatalf("the Attempts after the pause are not counted after the two failures:\n%s", output)
+	}
+	if !strings.Contains(git(t, s.project, "log", "--format=%B", runBranch), "Perch-Checkpoint: implement/01") {
+		t.Fatal("the Ticket was not checkpointed")
 	}
 }
