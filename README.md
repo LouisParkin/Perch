@@ -491,14 +491,13 @@ finishes implement, review, fix and deliver. It checks every Stage's Checkpoint 
 the run report.
 
 By default nothing is pushed: `origin` is a local bare repository and the check answers
-`/quit` at deliver. With `PERCH_LIVE_DELIVER=1` it pushes a throwaway
+`/quit` at deliver. Opt in with `PERCH_LIVE_DELIVER=1` to push a throwaway
 `perch-live-<time>` base branch, holding the setup commit, to the demo repository over
 SSH, and the Run opens a real draft PR into that branch. `main` is never touched. Close
 the PR and delete both branches afterwards.
 
 ```sh
 PERCH_LIVE=1 \
-PERCH_LIVE_DELIVER=1 \
 PERCH_LIVE_SKILLS=/absolute/path/to/pinned/skills \
 PERCH_LIVE_MODEL=<frontier model ID or inference-profile ARN> \
 PERCH_LIVE_WORKHORSE_MODEL=<workhorse model> \
@@ -516,9 +515,10 @@ about eight minutes. The capture directory must not exist. It receives:
 - the Run's own redacted transcripts and `state.json` under `run/`, for diagnosis. These
   keep model ARNs, so don't commit them as fixtures.
 
-**Pin-bump gate:** bumping the pinned Skills or colibri requires a passing live check
-first (ADR-0004), because steering is advisory and only a real Run shows whether
-upstream changes still meet Perch's Stage checks.
+**Pin-bump gate:** bumping the pinned Skills requires a passing live check first
+(ADR-0004), because steering is advisory and only a real Run shows whether upstream
+changes still meet Perch's Stage checks. The check runs cloud-only for now; it gates
+the colibri pin once it includes a Local Run (#25).
 
 ## Planned full Workflow
 

@@ -167,7 +167,16 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 	if !strings.Contains(changed, "GLOSSARY.md") || !strings.Contains(changed, "docs/adr/") {
 		t.Fatalf("live grill did not record both design artifacts: %s", changed)
 	}
-	stages := []string{"grill", "spec", "plan", "implement/01", "review", "fix"}
+	stages := []string{"grill", "spec", "plan", "review", "fix"}
+	// One implement Checkpoint per planned Ticket, so a resume that skipped a
+	// Ticket fails here.
+	tickets, err := filepath.Glob(filepath.Join(worktree, ".scratch/add-per-client-rate-limiting/issues/[0-9][0-9]-*.md"))
+	if err != nil || len(tickets) == 0 {
+		t.Fatalf("live plan wrote no Tickets: %v", err)
+	}
+	for _, ticket := range tickets {
+		stages = append(stages, "implement/"+filepath.Base(ticket)[:2])
+	}
 	if deliver {
 		stages = append(stages, "deliver")
 	}
@@ -183,12 +192,14 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 	metadata, err := json.MarshalIndent(map[string]any{
 		"description": "add per-client rate limiting", "answers": []string{answer, "/approve", revision, "/approve", "/approve", "(interrupted, resumed)", strings.TrimSpace(approval)},
 		"source_repo": "LouisParkin/perch-demo-api", "source_commit": sourceCommit,
-		"model": regexp.MustCompile(`:[0-9]{12}:`).ReplaceAllString(model, ":000000000000:"), "turns": runner.calls, "output": output.String(),
+		"model": model, "turns": runner.calls, "output": output.String(),
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(capture, "recording.json"), string(metadata))
+	// Any quoted model ARN, in the model or an error in the output, carries
+	// the AWS account ID.
+	write(t, filepath.Join(capture, "recording.json"), regexp.MustCompile(`:[0-9]{12}:`).ReplaceAllString(string(metadata), ":000000000000:"))
 }
 
 type liveRecorder struct {
