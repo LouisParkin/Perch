@@ -245,7 +245,7 @@ func TestFeatureSendsStandardsThatDoNotFitTheTimeBudgetToFast(t *testing.T) {
 	}
 }
 
-func TestFeatureRetriesAFailedLocalStandardsReviewOnceOnFast(t *testing.T) {
+func TestFeatureEscalatesAFailedLocalStandardsReviewOnceToFast(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		local  func(string) (string, time.Duration, int)
@@ -268,20 +268,20 @@ func TestFeatureRetriesAFailedLocalStandardsReviewOnceOnFast(t *testing.T) {
 				t.Fatalf("want one Local Standards call, got %d", n)
 			}
 			if got := standardsSlots(run.runner.reviews); got != "fast" {
-				t.Fatalf("want one retry with the Standards Skill on fast, got %q", got)
+				t.Fatalf("want one Escalation to the Standards Skill on fast, got %q", got)
 			}
 			for _, review := range run.runner.reviews {
 				if review.Stage == "review-standards" && !strings.Contains(review.Prompt, "mattpocock-skills:code-review") {
-					t.Fatalf("the retry is not the Skill run:\n%s", review.Prompt)
+					t.Fatalf("the Escalation is not the Skill run:\n%s", review.Prompt)
 				}
 			}
 			review := checkpointCommit(t, run.project, "Perch: review")
 			if got := git(t, run.project, "show", review+":.scratch/add-rate-limiting/review-standards.md"); got != strings.TrimSpace(read(t, reviewFixtures+"review-standards.md")) {
-				t.Fatalf("the retry's findings were not committed:\n%s", got)
+				t.Fatalf("the Escalation's findings were not committed:\n%s", got)
 			}
 			out := run.terminal.output.String()
 			for _, want := range []string{"review-standards: local qwen36-35b, 1 call,", "review-standards: fast, 1 call,",
-				"Escalation: review-standards on the Local model: " + tt.reason + "; retried on fast"} {
+				"Escalation: review-standards on the Local model: " + tt.reason + "; escalated to fast"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("report lacks %q:\n%s", want, out)
 				}
@@ -305,7 +305,7 @@ func TestFeatureRetriesAFailedLocalStandardsReviewOnceOnFast(t *testing.T) {
 	}
 }
 
-func TestFeatureRetriesFailedLocalPRTextOnceOnFast(t *testing.T) {
+func TestFeatureEscalatesFailedLocalPRTextOnceToFast(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		local  func(string) (string, time.Duration, int)
@@ -328,15 +328,15 @@ func TestFeatureRetriesFailedLocalPRTextOnceOnFast(t *testing.T) {
 			}
 			delivers := run.runner.delivers
 			if len(delivers) != 1 || delivers[0].Slot != "fast" || !strings.Contains(delivers[0].Prompt, "mattpocock-skills:pr") {
-				t.Fatalf("want one retry with the pr Skill on fast, got %+v", delivers)
+				t.Fatalf("want one Escalation to the pr Skill on fast, got %+v", delivers)
 			}
 			committed := git(t, run.project, "show", checkpointCommit(t, run.project, "Perch: deliver")+":.scratch/add-rate-limiting/pr.md")
 			if committed != strings.TrimSpace(read(t, deliverFixtures+"pr.md")) {
-				t.Fatalf("the retry's PR text was not committed:\n%s", committed)
+				t.Fatalf("the Escalation's PR text was not committed:\n%s", committed)
 			}
 			out := run.terminal.output.String()
 			for _, want := range []string{"deliver: local qwen36-35b, 1 call,", "deliver: fast, 1 call,",
-				"Escalation: deliver on the Local model: " + tt.reason + "; retried on fast", "Draft PR: "} {
+				"Escalation: deliver on the Local model: " + tt.reason + "; escalated to fast", "Draft PR: "} {
 				if !strings.Contains(out, want) {
 					t.Errorf("report lacks %q:\n%s", want, out)
 				}

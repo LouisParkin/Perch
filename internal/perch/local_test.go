@@ -557,7 +557,7 @@ func TestFeatureSendsARatingThatDoesNotFitTheTimeBudgetToFast(t *testing.T) {
 	}
 }
 
-func TestFeatureRetriesAFailedLocalRatingOnceOnFast(t *testing.T) {
+func TestFeatureEscalatesAFailedLocalRatingOnceToFast(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		local     func(string) (string, time.Duration, int)
@@ -586,13 +586,13 @@ func TestFeatureRetriesAFailedLocalRatingOnceOnFast(t *testing.T) {
 				t.Fatalf("want one Local rating call, got %d", len(ratings(run.endpoint.calls())))
 			}
 			if len(run.runner.rates) != 1 || run.runner.rates[0].Slot != "fast" || run.runner.rates[0].Cloud.Model != "claude-haiku-5-5" {
-				t.Fatalf("want one retry on fast, got %+v", run.runner.rates)
+				t.Fatalf("want one Escalation to fast, got %+v", run.runner.rates)
 			}
 			if got := git(t, run.project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/01-limiter.md"); !strings.Contains(got, tt.want) {
 				t.Fatalf("want %q committed:\n%s", tt.want, got)
 			}
 			out := run.terminal.output.String()
-			want := "Escalation: rate Ticket 01 on the Local model: " + tt.reason + "; retried on fast"
+			want := "Escalation: rate Ticket 01 on the Local model: " + tt.reason + "; escalated to fast"
 			if !strings.Contains(out, want) || !strings.Contains(out, "rate: local qwen36-35b, 1 call,") || !strings.Contains(out, "rate: fast, 1 call,") {
 				t.Fatalf("report lacks %q or the per-route calls:\n%s", want, out)
 			}

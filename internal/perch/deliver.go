@@ -99,26 +99,34 @@ func specSummary(spec string) string {
 // sends the PR text to the Local model; done is false when it belongs to the
 // pr Skill on fast.
 func prOnLocal(ctx context.Context, short *shortCalls, worktree, base string) (bool, error) {
-	if short.tier() == tierCloudOnly {
-		return false, nil
-	}
+	return short.standIn(ctx, func() (shortCall, bool, error) {
+		return prCall(ctx, short.base.SkillsDirectory, worktree, base)
+	}, func(reply string) error {
+		if err := os.WriteFile(filepath.Join(worktree, prPath(worktree)), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
+			return fmt.Errorf("deliver: write pr.md: %w", err)
+		}
+		return nil
+	})
+}
+
+func prCall(ctx context.Context, skills, worktree, base string) (shortCall, bool, error) {
 	stat, err := gitCommand(ctx, worktree, "diff", "--stat", base+"..HEAD")
 	if err != nil {
-		return false, err
+		return shortCall{}, false, err
 	}
 	// The pr Skill on fast reads the branch itself, so it can still describe
 	// a branch whose Tickets or Spec Perch can't read.
 	tickets, err := readTickets(worktree)
 	if err != nil {
-		return false, nil
+		return shortCall{}, false, nil
 	}
 	spec, err := readSpec(worktree)
 	if err != nil {
-		return false, nil
+		return shortCall{}, false, nil
 	}
-	template, guidance, ok := prTemplate(short.base.SkillsDirectory)
+	template, guidance, ok := prTemplate(skills)
 	if !ok {
-		return false, nil
+		return shortCall{}, false, nil
 	}
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "%s\n\nThe template:\n%s\n\nThe guidance:\n%s\n\nTickets:\n", prBrief, template, guidance)
@@ -126,19 +134,8 @@ func prOnLocal(ctx context.Context, short *shortCalls, worktree, base string) (b
 		fmt.Fprintf(&prompt, "- %s: %s\n", t.number, t.title)
 	}
 	fmt.Fprintf(&prompt, "\nSpec summary:\n%s\n\nDiff summary (git diff --stat %s..HEAD):\n%s\n\n%s\n", specSummary(spec), base, stat, prReplyFormat)
-	call := shortCall{stage: "deliver", name: "deliver-local", prompt: prompt.String(), maxTokens: prMaxTokens,
-		check: func(reply string) bool { _, _, err := splitPR(reply); return err == nil }}
-	if !short.routesLocal(call) {
-		return false, nil
-	}
-	reply, ok, err := short.onLocal(ctx, call)
-	if err != nil || !ok {
-		return false, err
-	}
-	if err := os.WriteFile(filepath.Join(worktree, prPath(worktree)), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
-		return false, fmt.Errorf("deliver: write pr.md: %w", err)
-	}
-	return true, nil
+	return shortCall{stage: "deliver", name: "deliver-local", prompt: prompt.String(), maxTokens: prMaxTokens,
+		check: func(reply string) bool { _, _, err := splitPR(reply); return err == nil }}, true, nil
 }
 
 // draftPRText has pr.md written, by a Local short call when the Router

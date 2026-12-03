@@ -77,7 +77,7 @@ type shortCall struct {
 	prompt string
 	// maxTokens bounds the Local reply, and with the decode speed its deadline.
 	maxTokens int
-	// check validates the reply; a Local reply that fails it retries on the
+	// check validates the reply; a Local reply that fails it escalates to the
 	// Stage's cloud-only slot.
 	check func(string) bool
 }
@@ -113,6 +113,25 @@ func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
 
 func (s *shortCalls) routesLocal(c shortCall) bool {
 	return route(c.stage, s.tier(), "", s.fits(c.prompt)) == routeLocal
+}
+
+// standIn makes a Stage's Perch-built short call in place of its Skill run
+// when the Router sends it to the Local model, and has write record the
+// checked reply. build's ok is false when no short call is possible; done is
+// false when the Stage runs its Skill on the cloud-only slot.
+func (s *shortCalls) standIn(ctx context.Context, build func() (shortCall, bool, error), write func(reply string) error) (bool, error) {
+	if s.tier() == tierCloudOnly {
+		return false, nil
+	}
+	c, ok, err := build()
+	if err != nil || !ok || !s.routesLocal(c) {
+		return false, err
+	}
+	reply, ok, err := s.onLocal(ctx, c)
+	if err != nil || !ok {
+		return false, err
+	}
+	return true, write(reply)
 }
 
 // onLocal makes a short call the Router sent to the Local model. It returns
@@ -229,7 +248,7 @@ func (s *shortCalls) report(stage string) string {
 			if f.Ticket != "" {
 				call += " Ticket " + f.Ticket
 			}
-			fmt.Fprintf(&b, "Escalation: %s on the Local model: %s; retried on %s\n", call, f.Reason, f.Next)
+			fmt.Fprintf(&b, "Escalation: %s on the Local model: %s; escalated to %s\n", call, f.Reason, f.Next)
 		}
 	}
 	return b.String()

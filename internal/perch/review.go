@@ -82,16 +82,26 @@ func standardsFindings(reply string) (string, bool) {
 // it to the Local model, and writes the findings under the axis heading.
 // done is false when the axis belongs to the Skill run on fast.
 func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned string, axis reviewAxis, redact func(string) string) (bool, error) {
-	if short.tier() == tierCloudOnly {
-		return false, nil
-	}
+	return short.standIn(ctx, func() (shortCall, bool, error) {
+		return standardsCall(ctx, short.base.SkillsDirectory, worktree, planned, axis)
+	}, func(reply string) error {
+		body, _ := standardsFindings(reply)
+		path := findingsPath(worktree, axis.stage)
+		if err := os.WriteFile(filepath.Join(worktree, path), []byte(redact("## "+axis.axis+"\n\n"+body+"\n")), 0o644); err != nil {
+			return fmt.Errorf("%s: write %s: %w", axis.stage, path, err)
+		}
+		return readFindings(worktree, axis)
+	})
+}
+
+func standardsCall(ctx context.Context, skills, worktree, planned string, axis reviewAxis) (shortCall, bool, error) {
 	diff, err := gitCommand(ctx, worktree, "diff", planned+"...HEAD")
 	if err != nil {
-		return false, err
+		return shortCall{}, false, err
 	}
-	baseline, brief, ok := codeReviewStandards(short.base.SkillsDirectory)
+	baseline, brief, ok := codeReviewStandards(skills)
 	if !ok {
-		return false, nil
+		return shortCall{}, false, nil
 	}
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "%s\n\nThe brief:\n%s\n\nThe smell baseline:\n%s\n\nThe Project's standards:\n", standardsBrief, brief, baseline)
@@ -104,7 +114,7 @@ func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned 
 		data, err := readWorktreeFile(worktree, name, axis.stage, "standards", maxFindingsBytes)
 		if err != nil {
 			// Too large to fit, or unreadable: the Skill on fast finds the standards itself.
-			return false, nil
+			return shortCall{}, false, nil
 		}
 		fmt.Fprintf(&prompt, "\n--- %s ---\n%s\n", name, strings.TrimSpace(string(data)))
 		documented = true
@@ -113,21 +123,8 @@ func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned 
 		prompt.WriteString("None documented; use the smells only.\n")
 	}
 	fmt.Fprintf(&prompt, "\nThe diff (git diff %s...HEAD):\n%s\n\n%s\n", planned, diff, standardsReplyFormat)
-	call := shortCall{stage: axis.stage, name: axis.stage + "-local", prompt: prompt.String(), maxTokens: standardsMaxTokens,
-		check: func(reply string) bool { _, ok := standardsFindings(reply); return ok }}
-	if !short.routesLocal(call) {
-		return false, nil
-	}
-	reply, ok, err := short.onLocal(ctx, call)
-	if err != nil || !ok {
-		return false, err
-	}
-	body, _ := standardsFindings(reply)
-	path := findingsPath(worktree, axis.stage)
-	if err := os.WriteFile(filepath.Join(worktree, path), []byte(redact("## "+axis.axis+"\n\n"+body+"\n")), 0o644); err != nil {
-		return false, fmt.Errorf("%s: write %s: %w", axis.stage, path, err)
-	}
-	return true, readFindings(worktree, axis)
+	return shortCall{stage: axis.stage, name: axis.stage + "-local", prompt: prompt.String(), maxTokens: standardsMaxTokens,
+		check: func(reply string) bool { _, ok := standardsFindings(reply); return ok }}, true, nil
 }
 
 // reviewStage runs code-review once per axis against the diff implement
