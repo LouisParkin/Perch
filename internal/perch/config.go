@@ -101,12 +101,12 @@ func loadConfig(path string) (machineConfig, error) {
 	return config, nil
 }
 
-// slot is the Cloud slot's configuration; a slot without its own model uses
-// the frontier model.
 // apiKeySlotDefaults are the Spec's slot defaults. Bedrock model IDs depend
 // on the region's inference profiles, so Bedrock must configure every slot.
 var apiKeySlotDefaults = map[string]string{"workhorse": "claude-sonnet-5-5", "fast": "claude-haiku-5-5"}
 
+// slot is the Cloud slot's configuration: its own model, else the API-key
+// default for workhorse and fast, else the frontier model.
 func (c machineConfig) slot(name string) CloudSlotConfig {
 	slot := c.frontier()
 	if model := c.Slots[name].Model; model != "" {
