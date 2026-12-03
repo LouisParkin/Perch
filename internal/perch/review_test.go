@@ -174,8 +174,8 @@ func TestFeatureReviewsEachAxisOnItsOwnSlotAndCommitsTheFindings(t *testing.T) {
 	}
 	output := run.terminal.output.String()
 	for _, want := range []string{
-		"review-standards: fast, 1 call, 5200 input tokens, 410 output tokens",
-		"review-spec: frontier, 1 call, 6100 input tokens, 380 output tokens",
+		"review-standards: fast, 1 call, 10 input tokens, 9498 output tokens, 35582 cache creation tokens, 107464 cache read tokens",
+		"review-spec: frontier, 1 call, 10 input tokens, 3423 output tokens, 32034 cache creation tokens, 104586 cache read tokens",
 		"Checkpoint: perch/add-rate-limiting (review).",
 	} {
 		if !strings.Contains(output, want) {
@@ -264,7 +264,7 @@ func TestFeatureFixRunsOnceOnWorkhorseAndCommitsAFixCheckpoint(t *testing.T) {
 		t.Fatalf("fix pass not committed:\n%s", got)
 	}
 	output := run.terminal.output.String()
-	for _, want := range []string{"fix: workhorse, 1 call, 7300 input tokens", "Checkpoint: perch/add-rate-limiting (fix).", "Checkpoint: perch/add-rate-limiting (deliver)."} {
+	for _, want := range []string{"fix: workhorse, 1 call, 12 input tokens, 2400 output tokens", "Checkpoint: perch/add-rate-limiting (fix).", "Checkpoint: perch/add-rate-limiting (deliver)."} {
 		if !strings.Contains(output, want) {
 			t.Errorf("report lacks %q:\n%s", want, output)
 		}
