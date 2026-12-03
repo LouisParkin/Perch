@@ -2,6 +2,7 @@ package perch_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -267,6 +268,70 @@ func TestFeaturePlanFailsWithoutAPlanCheckpoint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFeaturePlanRatesTicketsAgainstASpecOverTheArgumentLimitOnACloudSlot(t *testing.T) {
+	t.Setenv("PERCH_TEST_API_KEY", "sk-ant-plan-private-value")
+	project, config := newPlanProject(t)
+	runner := newPlanRunner(t, map[string]string{
+		"01-limiter.md":      ticket("01", "Per-client limiter", "None (can start immediately)"),
+		"02-wire-handler.md": ticket("02", "Apply the limiter", "01"),
+	})
+	// Linux limits one argument to 128 KiB (MAX_ARG_STRLEN).
+	padding := "\n## Background\n\n" + strings.Repeat("A long paragraph of approved context for the rating call.\n", 2600)
+	runner.spec.after = func(request perch.StageRequest, _ int) {
+		path := filepath.Join(request.Directory, ".scratch", filepath.Base(request.Directory), "spec.md")
+		write(t, path, read(t, path)+padding)
+	}
+	records := t.TempDir()
+	stream := strings.Split(strings.TrimSpace(read(t, "../../testdata/fixtures/spike-01/bedrock-isolated.jsonl")), "\n")
+	var result map[string]any
+	if err := json.Unmarshal([]byte(stream[len(stream)-1]), &result); err != nil {
+		t.Fatal(err)
+	}
+	result["result"] = "easy: one module"
+	last, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream[len(stream)-1] = string(last)
+	write(t, filepath.Join(records, "response.jsonl"), strings.Join(stream, "\n")+"\n")
+	rates := &claudeRates{planRunner: runner, claude: &perch.ClaudeRunner{Executable: fakeClaude(t, records, records)}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
+
+	err = perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: rates, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.rates) != 2 || runner.rates[0].Slot != "fast" || len(runner.rates[0].Prompt) <= 128<<10 {
+		t.Fatalf("want two Cloud rating calls with prompts over 128 KiB, got %d", len(runner.rates))
+	}
+	issues := "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/"
+	for _, name := range []string{"01-limiter.md", "02-wire-handler.md"} {
+		if got := git(t, project, "show", issues+name); !strings.Contains(got, "**Rating:** easy — one module") {
+			t.Fatalf("Ticket %s not rated by the Cloud call:\n%s", name, got)
+		}
+	}
+	if record := processRecord(t, records); record.Stdin != runner.rates[1].Prompt {
+		t.Fatal("the rating call did not receive its whole prompt on stdin")
+	}
+}
+
+// claudeRates makes rating calls through a ClaudeRunner and its fake claude.
+type claudeRates struct {
+	*planRunner
+	claude *perch.ClaudeRunner
+}
+
+func (r *claudeRates) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
+	if request.Stage == "rate" {
+		r.rates = append(r.rates, request)
+		return r.claude.Start(ctx, request)
+	}
+	return r.planRunner.Start(ctx, request)
 }
 
 // failingRates fails a rating call when no rating was scripted for it.

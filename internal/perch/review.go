@@ -163,8 +163,8 @@ func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name st
 	return turn, nil, false, nil
 }
 
-// maxReviewPrompt is the largest review prompt that carries the diff. The
-// prompt is one command-line argument, and Linux limits one to 128 KiB.
+// maxReviewPrompt is the largest review prompt that carries the diff. It
+// bounds token cost and keeps the prompt well inside the context window.
 const maxReviewPrompt = 96 << 10
 
 // reviewStage runs code-review once per axis against the diff implement

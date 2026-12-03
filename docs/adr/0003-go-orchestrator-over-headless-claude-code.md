@@ -1,6 +1,6 @@
 # Go orchestrator driving headless Claude Code per Stage
 
-Perch is a single Go binary. Each agentic Stage runs as one `claude -p --plugin-dir <skills fork> --setting-sources user --permission-mode dontAsk --output-format stream-json --verbose` process, with `CLAUDE_CONFIG_DIR` set to an empty per-Run directory, stdin from `/dev/null` and the prompt after `--`. The process environment selects the backend: Cloud credentials (Anthropic API key or Bedrock) for a Cloud slot, or `ANTHROPIC_BASE_URL` pointing at the Local endpoint. Short Local calls bypass Claude Code and go straight to the Local endpoint's `/v1/messages`. We chose this over the TypeScript Agent SDK (needs Node on every machine and still spawns Claude Code) and over writing our own agent loop (rebuilding tools, edits and permissions).
+Perch is a single Go binary. Each agentic Stage runs as one `claude -p --plugin-dir <skills fork> --setting-sources user --permission-mode dontAsk --output-format stream-json --verbose` process, with `CLAUDE_CONFIG_DIR` set to an empty per-Run directory and the prompt on stdin, followed by EOF. The argument list carries no prompt. The process environment selects the backend: Cloud credentials (Anthropic API key or Bedrock) for a Cloud slot, or `ANTHROPIC_BASE_URL` pointing at the Local endpoint. Short Local calls bypass Claude Code and go straight to the Local endpoint's `/v1/messages`. We chose this over the TypeScript Agent SDK (needs Node on every machine and still spawns Claude Code) and over writing our own agent loop (rebuilding tools, edits and permissions).
 
 ## Consequences
 
@@ -23,3 +23,5 @@ Perch is a single Go binary. Each agentic Stage runs as one `claude -p --plugin-
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` is set for Cloud as well as Local runs to suppress unrelated background traffic. It does not disable the model calls needed by the Stage.
 
 Amendment (#12): the startup check requires the Skill tool only for Stages that run Skills. A tool-less call that Perch builds itself, such as a Ticket rating (`--tools ""`), requires no Skill tool.
+
+Amendment (#62): the prompt moved from the final argument (after `--`, with stdin from `/dev/null`) to stdin, for every invocation, including `--resume` turns. Linux limits one argument to 128 KiB (`MAX_ARG_STRLEN`), and Ticket ratings carry Specs of up to 256 KiB. The spike invocation above predates this change.

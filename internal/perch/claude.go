@@ -310,14 +310,13 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 	if request.MaxBudgetUSD > 0 && request.Slot != routeLocal {
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(request.MaxBudgetUSD, 'f', 4, 64))
 	}
-	args = append(args, "--", prompt)
 	executable := r.Executable
 	if executable == "" {
 		executable = "claude"
 	}
 	cmd := processCommand(ctx, executable, args...)
-	cmd.Dir, cmd.Env = request.Directory, env
-	// A nil Stdin makes os/exec connect the child to /dev/null.
+	// Linux limits one argument to 128 KiB, so the prompt goes on stdin.
+	cmd.Dir, cmd.Env, cmd.Stdin = request.Directory, env, strings.NewReader(prompt)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return turn, err
