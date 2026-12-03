@@ -789,3 +789,33 @@ func TestConcurrentPerchProcessesNeverBothClaimOneColibriStart(t *testing.T) {
 		t.Fatalf("want one Perch to start colibri, got %d starts: %v", starts, fake.events)
 	}
 }
+
+func TestResumeChecksTheManagedColibriAgainstTheRunsSnapshot(t *testing.T) {
+	m := newManagedMachine(t, "")
+	if err := m.featureAnswering("Add rate limiting", "Use a per-client limit.", "/approve"); err == nil {
+		t.Fatal("want the Run interrupted at spec approval")
+	}
+	m.colibri.script = func(c *colibri) { c.reply, c.model = rateByTitle, "qwen3-coder-30b" }
+	runner := newPlanRunner(t, m.tickets, "easy: small", "hard: concurrency")
+	m.terminal = &scriptedTerminal{answers: []string{"discard", "/approve", "/approve", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
+		Directory: m.project, ConfigFile: m.config, Runner: runner, Terminal: m.terminal,
+		Clock: m.clock, Forge: &recordingForge{t: t}, Colibri: m.colibri,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, started := range m.colibri.started[1:] {
+		if calls := started.calls(); len(calls) != 0 {
+			t.Fatalf("resumed Run sent %d prompts to colibri start %d, which serves another model", len(calls), i+2)
+		}
+	}
+	if slots(runner.rates) != "fast,fast" {
+		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
+	}
+	if out := m.terminal.output.String(); !strings.Contains(out, "managed colibri now serves qwen3-coder-30b") {
+		t.Fatalf("missing why the managed colibri is unavailable:\n%s", out)
+	}
+}
