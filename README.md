@@ -8,9 +8,18 @@ Perch is a CLI that runs end-to-end software development Workflows on your Proje
 > and the Tier of the Local endpoint, external or a managed colibri) and the Project, and
 > `perch feature` runs the whole Workflow: **grill, spec, plan, implement, review, fix and
 > deliver**, ending in a draft PR, within a spending cap, with Ticket ratings, the Standards
+<<<<<<< HEAD
+> review and the PR text as Local short calls; `perch resume` continues an interrupted Run;
+> `perch init` installs colibri and the Local model for the managed endpoint. Local
+> implement is not implemented yet.
+||||||| 1dbad6c
+> review and the PR text as Local short calls; `perch resume` continues an interrupted Run.
+> Installing colibri and Local implement are not implemented yet.
+=======
 > review and the PR text as Local short calls, and on the full Tier the Ticket split, easy
 > Tickets and the Standards review as Local agent runs; `perch resume` continues an
 > interrupted Run. Installing colibri is not implemented yet.
+>>>>>>> origin/main
 
 ## Install
 
@@ -118,6 +127,7 @@ Then set up the machine:
   (and that profile's own SSO or `credential_process` helpers) are used. No model is
   called, so this costs nothing.
   STS proves the profile authenticates, not that it may invoke the configured model.
+- **colibri** and **Local model** (managed Local endpoint only; see below).
 - **Local endpoint**: measures the configured Local endpoint's **Tier** (below), or
   reports `not configured; Tier cloud-only.`
 - **Project**: run from inside your Project's git repository (elsewhere this step is
@@ -138,8 +148,28 @@ Then set up the machine:
 
 Without a `[local]` table Perch uses the cloud-only Tier. With `[local]` and no
 `mode` (or `mode = "managed"`), the Local endpoint is **managed**: Perch runs the
-colibri you set up with `coli setup` (installing it from `perch init` is not
-implemented yet), with no URL in the config:
+colibri that `perch init` installs, with no URL in the config:
+
+- **colibri**: Perch downloads upstream colibri v2.2.0's release archive for this
+  machine (`linux-x86_64`, which needs AVX2, or `linux-aarch64`) from the
+  [LouisParkin/colibri](https://github.com/LouisParkin/colibri/releases) mirror and
+  accepts it only if its SHA256 matches upstream's, then unpacks it into
+  `~/.local/share/perch/colibri/` (or under `$XDG_DATA_HOME`). When no archive suits
+  the machine, Perch shows the exact `sudo` command for your distribution's build
+  packages (openSUSE: `sudo zypper install gcc make vulkan-devel shaderc`) and asks
+  before running it; it then fetches the fork at commit
+  `e479104ae01bdc40ce81e675299b1d230891b321` and `coli setup` builds the engine.
+  Declining leaves the machine on the cloud-only Tier.
+- **Local model**: Perch downloads `local.model` (default `qwen36-35b`, Qwen3.6-35B-A3B,
+  23.0 GB; or `qwen3-coder-30b`, Qwen3-Coder-30B-A3B, 19.4 GB) from Hugging Face after
+  asking, showing its size. Only these allowlisted models are accepted, each pinned to
+  a repository commit and the hash of every file; a file that does not match is
+  refused. Declining leaves the machine on the cloud-only Tier. Qwen3.6-35B-A3B is the
+  community conversion colibri's catalog uses, pinned but not reviewed by Perch.
+- Perch then runs `coli setup` once, in its own colibri setup home: colibri's hardware
+  detection picks the backend (CUDA, Vulkan or CPU) and finds the model already in
+  place. A rerun skips everything already installed and verified; an interrupted model
+  download keeps its finished files.
 
 - It starts colibri (`coli start --json --no-ui`) only when it needs the Local
   endpoint: at init, at the first Run with nothing measured yet, and otherwise at a
@@ -155,7 +185,8 @@ implemented yet), with no URL in the config:
 - Perch never adopts or stops a colibri it did not start: if one is already running,
   the managed endpoint is unavailable for that invocation.
 
-Set `mode = "external"` to point Perch at a `coli serve` you run yourself (on this
+Set `mode = "external"` to point Perch at a `coli serve` (or a colibri you set up
+yourself with `coli setup`) you run yourself (on this
 machine or your LAN). Perch never starts or stops it.
 
 ```toml
@@ -435,6 +466,28 @@ turns. Managed-colibri tests use a fake Colibri port that starts a real HTTP tes
 on whatever port it gets; the `coli` adapter's contract test runs a fake `coli` printing
 `testdata/fixtures/coli/`, which is derived from colibri's source, not captured live.
 Ordinary tests make no Cloud calls and never start a real colibri.
+colibri and model installs download tiny fixture archives and files, pinned by their
+computed hashes, from local HTTP test servers; a fixture git repository stands in for the fork.
+
+### Maintainer: the colibri mirror
+
+`perch init` downloads colibri from releases on LouisParkin/colibri that mirror the
+pinned upstream release unchanged. Create the mirror once per pin bump, and check
+that the checksums match upstream's:
+
+```sh
+mkdir colibri-v2.2.0 && cd colibri-v2.2.0
+gh release download v2.2.0 --repo JustVugg/colibri
+sha256sum --check SHA256SUMS.txt
+gh release create v2.2.0 --repo LouisParkin/colibri --verify-tag \
+  --title 'colibri v2.2.0 (upstream mirror)' \
+  --notes 'Unchanged upstream JustVugg/colibri v2.2.0 release assets (Apache-2.0).' \
+  ./*
+gh release view v2.2.0 --repo LouisParkin/colibri --json assets \
+  --jq '.assets[] | "\(.digest) \(.name)"'
+```
+
+The digests must be the SHA256s pinned in `internal/perch/colibri_install.go`.
 
 The grill-and-spec live acceptance check uses a disposable clone of
 `LouisParkin/perch-demo-api`, the real Stage runner and Console (including an editor
