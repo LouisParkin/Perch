@@ -49,6 +49,11 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
+	head, err := gitCommand(ctx, project, "symbolic-ref", "--quiet", "HEAD")
+	baseBranch, onBranch := strings.CutPrefix(head, "refs/heads/")
+	if err != nil || !onBranch {
+		return fmt.Errorf("start a Run on a branch: deliver opens the pull request into the branch the Run started from")
+	}
 	redactedDescription := redact(args[1])
 	slug := strings.Trim(slugSeparators.ReplaceAllString(strings.ToLower(redactedDescription), "-"), "-")
 	if slug == "" || len(slug) > 80 {
@@ -79,7 +84,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	if err := preflight(ctx, project, base); err != nil {
+	if err := preflight(ctx, project, base, baseBranch); err != nil {
 		return err
 	}
 	runDir := filepath.Join(project, ".perch", "runs", slug)
@@ -97,7 +102,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := checkpoint(ctx, worktree, "start", "Perch-Description: "+string(description)); err != nil {
+	if err := checkpoint(ctx, worktree, "start", "Perch-Description: "+string(description), "Perch-Base: "+baseBranch); err != nil {
 		return err
 	}
 	state := runState{}
