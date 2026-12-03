@@ -10,6 +10,8 @@ package perch
 // repository Justvugg/Qwen3-Coder-30B-A3B-colibri-int4, which Hugging Face
 // redirects to Colibri-Engine.
 var allowlistedModels = []LocalModel{
+	// Reviewed and accepted on #22: Apache-2.0, based on Qwen/Qwen3.6-35B-A3B,
+	// and colibri's own catalog default. Re-review on every pin bump.
 	{
 		ID: "qwen36-35b", Name: "Qwen3.6-35B-A3B",
 		Repo: "Kreuzzelg/qwen36-35b-a3b-colibri-i4-gs64", Revision: "c619aa594ad1e70af82168fb6b4878427896e21c",
