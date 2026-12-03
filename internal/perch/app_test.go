@@ -365,6 +365,9 @@ func TestFeatureKeepsTestCommandsInProjectConfig(t *testing.T) {
 	}
 }
 
+// bedrockPrices prices a Bedrock slot, which has no built-in price.
+const bedrockPrices = "input_price = 1.0\noutput_price = 1.0\n"
+
 func TestFeatureBedrockAcceptsProfileOrRegion(t *testing.T) {
 	for _, tt := range []struct{ name, config, profile, region string }{
 		{"profile", `profile = "named-profile"`, "named-profile", ""},
@@ -373,8 +376,9 @@ func TestFeatureBedrockAcceptsProfileOrRegion(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")
 			write(t, config, "[cloud]\nauth = \"bedrock\"\n"+tt.config+
-				"\n[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n[slots.workhorse]\nmodel = \"eu.anthropic.claude-sonnet-5-5\"\n"+
-				"[slots.fast]\nmodel = \"eu.anthropic.claude-haiku-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+				"\n[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n"+bedrockPrices+
+				"[slots.workhorse]\nmodel = \"eu.anthropic.claude-sonnet-5-5\"\n"+bedrockPrices+
+				"[slots.fast]\nmodel = \"eu.anthropic.claude-haiku-5-5\"\n"+bedrockPrices+"[skills]\ndirectory = \"/fixture/skills\"\n")
 			runner := &replayRunner{t: t}
 			err := perch.Execute(context.Background(), []string{"feature", "bedrock credentials"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: runner},
