@@ -5,20 +5,61 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials,
-> and the Tier of an external Local endpoint) and `perch feature` runs **grill, spec, plan
-> and implement**, with Ticket ratings on the Local model on the light and full Tiers.
-> Project setup, managed colibri, Local implement, later Stages, resume and spending caps
-> are not implemented yet.
+> and the Tier of an external Local endpoint) and the Project, and `perch feature` runs the
+> whole Workflow: **grill, spec, plan, implement, review, fix and deliver**, ending in a draft
+> PR, with Ticket ratings on the Local model on the light and full Tiers. Managed colibri,
+> Local implement, resume and spending caps are not implemented yet.
 
-## Run the walking skeleton
+## Install
 
-Requires Linux, Go 1.23+, Git, Claude Code **2.1.332 or 2.1.333**, and either an Anthropic API key
-or an authenticated AWS profile with Bedrock access. Other Claude versions fail
-startup validation until their compatibility has been checked.
+Perch runs on Linux, amd64 or arm64.
+
+### Release archive
+
+Download an archive and `checksums.txt` from the same
+[release](https://github.com/LouisParkin/Perch/releases), verify the archive, and
+put `perch` on your `PATH`:
+
+```sh
+version=0.1.0 # release tag without the leading "v"
+arch=amd64    # or arm64
+base=https://github.com/LouisParkin/Perch/releases/download/v$version
+curl -fsSLO "$base/perch_${version}_linux_${arch}.tar.gz"
+curl -fsSLO "$base/checksums.txt"
+sha256sum -c --ignore-missing checksums.txt
+tar -xzf "perch_${version}_linux_${arch}.tar.gz" perch
+install -m 0755 perch ~/.local/bin/perch
+```
+
+`sha256sum -c` must print `OK` for the archive. The checksums come from the same
+release, so they detect a corrupt or incomplete download, not a tampered release.
+
+### go install
+
+Requires Go 1.23+:
+
+```sh
+go install github.com/LouisParkin/Perch/cmd/perch@latest
+```
+
+This installs `perch` into `$(go env GOBIN)`, or `$(go env GOPATH)/bin` when `GOBIN` is unset.
+
+### Build from source
+
+From a checkout, with Go 1.23+:
 
 ```sh
 go build -o perch ./cmd/perch
 ```
+
+## Run the walking skeleton
+
+Requires Linux, a `perch` binary (see [Install](#install)), Git, Claude Code
+**2.1.332 or a later 2.1 patch release**, and either an Anthropic API key or an
+authenticated AWS profile with Bedrock access. 2.1.332 and 2.1.333 are verified; later
+2.1 patch releases are accepted in good faith, so Claude Code's auto-updates don't stop
+Perch. Other minor or major versions fail startup validation until their compatibility
+has been checked.
 
 Create `~/.config/perch/config.toml` (or `$XDG_CONFIG_HOME/perch/config.toml`):
 
@@ -61,8 +102,9 @@ Then set up the machine:
 `perch init` reports one line per step and exits non-zero if any step fails:
 
 - **Claude Code**: if `claude` is not on `PATH`, Perch installs 2.1.333 with
-  Anthropic's official installer (into `~/.local/bin`). An installed version other than
-  2.1.332 or 2.1.333 is reported, never changed; run `claude install 2.1.333` to switch.
+  Anthropic's official installer (into `~/.local/bin`). A later 2.1 patch release is
+  accepted and reported as not verified. Any other version is reported, never changed;
+  run `claude install 2.1.333` to switch.
 - **Skills**: Perch downloads [LouisParkin/skills](https://github.com/LouisParkin/skills)
   at commit `255351f0a1d3a3a1b6fcf87200c1110f5e8c5777` into
   `~/.local/share/perch/skills/<commit>/` (or under `$XDG_DATA_HOME`), with its licence.
@@ -76,6 +118,19 @@ Then set up the machine:
   STS proves the profile authenticates, not that it may invoke the configured model.
 - **Local endpoint**: measures the configured Local endpoint's **Tier** (below), or
   reports `not configured; Tier cloud-only.`
+- **Project**: run from inside your Project's git repository (elsewhere this step is
+  skipped). Perch writes `docs/agents/issue-tracker.md` (local markdown under `.scratch/`),
+  `docs/agents/triage-labels.md` and `docs/agents/domain.md` from the pinned Skills'
+  setup templates, keeping any that already exist, and puts an `## Agent skills` block
+  in `CLAUDE.md`, else `AGENTS.md` (creating `AGENTS.md` if neither exists), replacing an
+  existing block in place. It detects test, build and lint commands (`go.mod`,
+  `package.json` scripts, `Makefile` targets) and asks you to confirm each: Enter accepts
+  the offered value, any other text replaces it, and `-` clears it. A test command is
+  required. They are saved to `.perch.toml`; once it has a test command, Perch keeps it
+  and stops asking. It adds `.perch/` to `.gitignore` unless Git already ignores it,
+  then lists the files it changed and asks before committing exactly those files, so
+  anything else you staged stays out. If you decline, it prints the `git add` and
+  `git commit` commands to run; `perch feature` needs these files committed.
 
 ### External Local endpoint and Tier
 
@@ -118,14 +173,17 @@ mid-Run, is unavailable: nothing more is sent to it and the Run uses `fast`. The
 shows Local calls and tokens, and the Cloud spend they avoided at `workhorse` prices.
 
 Rerunning `perch init` skips finished work and resumes after an interruption;
-credentials are checked on every run because they expire. `perch init` does not yet
-write the machine config or set up the Project.
+credentials are checked on every run because they expire. A Project that is already
+set up is reported as such, with no questions and no commit. `perch init` does not yet
+write the machine config.
 
-In your **Project**, commit `.perch/` to `.gitignore` and a `.perch.toml`:
+The committed Project config looks like this:
 
 ```toml
 [commands]
 test = "go test ./..."
+build = "go build ./..."
+lint = "go vet ./..."
 ```
 
 Test commands belong to the committed Project config, not machine config.
@@ -195,6 +253,40 @@ report lists each Ticket's outcome and the Escalation history.
 An Attempt that changes nothing while the tests pass pauses the Run and asks whether to
 `mark done` (an empty Checkpoint), `another attempt` or `escalate`.
 
+The review Stage then runs `code-review` twice against the diff since the plan
+Checkpoint, once per axis: Standards on `fast` and Spec on `frontier`. Each run may
+only read the worktree, run `git diff`, `git log` and `git show`, and write its findings
+to `.scratch/<slug>/review-standards.md` or `review-spec.md`. Both files must be
+non-empty regular files (at most 64 KiB); a missing file, or any other change, fails the
+Stage without a review Checkpoint. Otherwise Perch commits them with
+`Perch-Checkpoint: review`.
+
+The fix Stage then makes one pass over both findings files on `workhorse`, with the
+same command limits as implement. Perch runs the tests itself: green commits
+`Perch-Checkpoint: fix`, even when nothing changed. Red tests, a runner failure, the
+deadline or edited findings stop the Run with the worktree back at the review
+Checkpoint; fix is never retried or escalated.
+
+The deliver Stage then has `pr` write the pull request description on `fast` to
+`.scratch/<slug>/pr.md`: a `# <title>` line, then the body. Like review, the call may
+only read the worktree, run read-only git and write that one file. Perch shows
+`git diff --stat` since the Run's base commit and the description, then waits:
+`/approve` pushes, `/quit` stops with nothing pushed, and anything else is not
+understood. On approval Perch pushes `perch/<slug>` to the Project's `origin` remote
+(never forced), and the Forge ensures a draft PR exists for it: in production
+`gh pr list`/`gh pr create --draft` against origin's GitHub repository, using the `gh`
+already authenticated on the machine, so a second delivery reuses the open PR. Only
+then does Perch commit `pr.md` with `Perch-Checkpoint: deliver` and a `Perch-PR: <url>`
+trailer, and push that Checkpoint. A failed push or `gh` call is shown and can be
+retried with `/approve`. A Forge PR already open for the branch counts only when it comes
+from origin's repository, not a fork. The PR targets the branch the Run started from,
+recorded as a `Perch-Base:` trailer on the start Checkpoint. Because the pushed branch
+carries that branch's whole history, a Run starts only on a branch whose base commit
+`origin/<branch>` already contains (as last fetched); an unpushed or ahead-of-origin
+branch, or a detached `HEAD`, is refused with the `git push` to run first. So the
+pushed commits and the PR's diff are only the Run's Checkpoints. A Project without an
+`origin` remote is refused before the Run starts.
+
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured
 Cloud model, including any secrets you enter. Do not include credentials you do
@@ -225,7 +317,11 @@ Clock and Stage runner adapters. `TestFeatureReplaysRecordedLiveGrillAndSpec`
 replays the recorded Bedrock grill and spec turns (including a Spec change
 request) and their incremental worktree patches from `testdata/fixtures/spec-live/`,
 checking each turn's recorded Stage. `testdata/fixtures/spec/` contains explicitly
-synthetic edge-case Spec fixtures. Entry-point checks cover repeated revisions,
+synthetic edge-case Spec fixtures. `testdata/fixtures/review/` holds hand-written, recorded-style
+review and fix turns (redacted `system/init` and `result` events, findings and a fix patch), and
+`testdata/fixtures/deliver/` the PR-text turn and its `pr.md`. Each test Project has a bare
+repository as `origin`, and a recording fake Forge stands in for GitHub; the `gh` adapter's
+contract test runs a fake `gh` on `PATH`. Entry-point checks cover repeated revisions,
 invalid artifacts, approval, privacy and interruption. Smaller synthetic fixtures cover edge cases.
 Real-runner contract tests launch a local process replaying the recorded Bedrock
 turns. Ordinary tests make no Cloud calls.
@@ -234,7 +330,8 @@ The grill-and-spec live acceptance check uses a disposable clone of
 `LouisParkin/perch-demo-api`, the real Stage runner and Console (including an editor
 answer), and scripted developer input. It verifies committed glossary/ADR edits
 and an approved Spec after a change request.
-It does not push to the demo repository. Run it explicitly with a valid AWS profile:
+It does not push to the demo repository: the clone's `origin` is replaced by a local
+bare repository and the check answers `/quit` at deliver. Run it explicitly with a valid AWS profile:
 
 ```sh
 PERCH_LIVE=1 \
