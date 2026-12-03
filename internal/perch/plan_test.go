@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
@@ -97,6 +98,17 @@ type planRunner struct {
 	attempts      []attempt
 	implements    []perch.StageRequest
 	beforeAttempt func(perch.StageRequest, int)
+
+	// reviewRuns and fixRun script those Stages; without them the review
+	// fixtures answer.
+	reviewRuns  map[string]attempt
+	fixRun      *attempt
+	reviews     []perch.StageRequest
+	reviewHeads []string
+	// reviewBudgets is the time each review run had before its deadline, or 0.
+	reviewBudgets []time.Duration
+	beforeReview  func(perch.StageRequest)
+	fixes         []perch.StageRequest
 }
 
 func newPlanRunner(t *testing.T, tickets map[string]string, ratings ...string) *planRunner {
@@ -122,6 +134,10 @@ func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (per
 			Usage: perch.Usage{Input: 40, Output: 20}, Transcript: []byte(`{"type":"result"}`)}, nil
 	case "implement":
 		return r.implement(request)
+	case "review-standards", "review-spec":
+		return r.review(ctx, request)
+	case "fix":
+		return r.fix(request)
 	case "rate":
 		r.rates = append(r.rates, request)
 		if len(r.rates) > len(r.ratings) {
@@ -134,14 +150,15 @@ func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (per
 }
 
 func (r *planRunner) Continue(ctx context.Context, request perch.StageRequest, session, answer string) (perch.Turn, error) {
-	if request.Stage == "plan" || request.Stage == "rate" || request.Stage == "implement" {
+	if request.Stage != "grill" && request.Stage != "spec" {
 		return perch.Turn{}, fmt.Errorf("%s must not be continued", request.Stage)
 	}
 	return r.spec.Continue(ctx, request, session, answer)
 }
 
-// fixturePlanTurn answers the plan, rate and implement Stages for tests about
-// earlier Stages: one Ticket, rated easy, implemented by a no-op Attempt.
+// fixturePlanTurn answers the Stages after spec for tests about earlier
+// Stages: one Ticket, rated easy, implemented by a no-op Attempt, then the
+// review and fix fixtures.
 func fixturePlanTurn(t *testing.T, request perch.StageRequest) (perch.Turn, bool) {
 	t.Helper()
 	switch request.Stage {
@@ -157,6 +174,8 @@ func fixturePlanTurn(t *testing.T, request perch.StageRequest) (perch.Turn, bool
 	case "implement":
 		write(t, filepath.Join(request.Directory, filepath.Base(request.ConfigDirectory)+".go"), "package fixture\n")
 		return perch.Turn{Text: "Done.", SessionID: "implement-fixture-session", Done: true, Transcript: []byte(`{"type":"result"}`)}, true
+	case "review-standards", "review-spec", "fix":
+		return replayReviewFixture(t, request), true
 	}
 	return perch.Turn{}, false
 }
