@@ -40,6 +40,22 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 		t.Fatalf("clone public demo Project: %v: %s", err, output)
 	}
 	sourceCommit := git(t, project, "rev-parse", "HEAD")
+	// Keep the Run's own redacted transcripts and state, so a failed live Run
+	// can be diagnosed after the temporary Project is gone.
+	t.Cleanup(func() {
+		runs := filepath.Join(project, ".perch", "runs")
+		_ = filepath.WalkDir(runs, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !(strings.HasSuffix(path, ".jsonl") || strings.HasSuffix(path, "state.json")) {
+				return err
+			}
+			rel, _ := filepath.Rel(runs, path)
+			if data, err := os.ReadFile(path); err == nil {
+				_ = os.MkdirAll(filepath.Dir(filepath.Join(capture, "run", rel)), 0700)
+				_ = os.WriteFile(filepath.Join(capture, "run", rel), data, 0600)
+			}
+			return nil
+		})
+	})
 	deliver := os.Getenv("PERCH_LIVE_DELIVER") == "1"
 	var forge perch.Forge = &recordingForge{t: t}
 	if deliver {
