@@ -114,8 +114,36 @@ func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 			events[0]["claude_code_version"] = "2.1.333"
 			return events
 		}, ""},
+		{"unverified patch release", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1.334"
+			return events
+		}, ""},
+		{"distant patch release", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1.1000"
+			return events
+		}, ""},
 		{"unsupported version", func(events []map[string]any) []map[string]any {
 			events[0]["claude_code_version"] = "99.0.0"
+			return events
+		}, "unsupported Claude Code version"},
+		{"newer minor version", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.2.0"
+			return events
+		}, "unsupported Claude Code version"},
+		{"newer major version", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "3.0.0"
+			return events
+		}, "unsupported Claude Code version"},
+		{"older patch release", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1.331"
+			return events
+		}, "unsupported Claude Code version"},
+		{"pre-release", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1.334-beta.1"
+			return events
+		}, "unsupported Claude Code version"},
+		{"malformed version", func(events []map[string]any) []map[string]any {
+			events[0]["claude_code_version"] = "2.1"
 			return events
 		}, "unsupported Claude Code version"},
 		{"missing plugin", func(events []map[string]any) []map[string]any {
@@ -405,5 +433,147 @@ func TestClaudeRunnerLetsImplementRunOnlyTheProjectsCommands(t *testing.T) {
 	}
 	if slices.Contains(strings.Split(denied, ","), "Bash") {
 		t.Fatalf("implement must not deny all of Bash: %s", denied)
+	}
+}
+
+func TestClaudeRunnerConfiguresTheReviewStages(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	for _, tt := range []struct{ stage, axis, other string }{
+		{"review-standards", "Standards", "Spec axis"},
+		{"review-spec", "Spec", "Standards axis"},
+	} {
+		t.Run(tt.stage, func(t *testing.T) {
+			runner, req := newClaudeProcess(t)
+			req.Stage = tt.stage
+			req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-haiku-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+			write(t, filepath.Join(req.Directory, "response.jsonl"), read(t, "../../testdata/fixtures/review/"+tt.stage+".jsonl"))
+
+			if _, err := runner.Start(context.Background(), req); err != nil {
+				t.Fatalf("the recorded %s fixture was rejected: %v", tt.stage, err)
+			}
+
+			args := processRecord(t, req.Directory).Args
+			steering := argument(args, "--append-system-prompt")
+			for _, want := range []string{"mattpocock-skills:code-review", tt.axis + " axis", "Do not spawn sub-agents", "Do not edit code"} {
+				if !strings.Contains(steering, want) {
+					t.Errorf("%s steering lacks %q:\n%s", tt.stage, want, steering)
+				}
+			}
+			if strings.Contains(steering, "only its "+tt.other) {
+				t.Errorf("%s steered to the other axis", tt.stage)
+			}
+			dir := filepath.ToSlash(req.Directory)
+			findings := "Edit(/" + dir + "/.scratch/" + filepath.Base(req.Directory) + "/" + tt.stage + ".md)"
+			allowed := strings.Split(argument(args, "--allowedTools"), ",")
+			var bash []string
+			for _, rule := range allowed {
+				if strings.HasPrefix(rule, "Bash") {
+					bash = append(bash, rule)
+				}
+				if strings.HasPrefix(rule, "Edit(") && rule != findings {
+					t.Errorf("%s may edit more than its findings: %s", tt.stage, rule)
+				}
+			}
+			if !slices.Contains(allowed, findings) || !slices.Contains(allowed, "Skill") {
+				t.Errorf("%s may not write its findings with the Skill: %q", tt.stage, allowed)
+			}
+			if got := strings.Join(bash, ","); got != "Bash(git diff:*),Bash(git log:*),Bash(git show:*)" {
+				t.Errorf("%s Bash beyond read-only git: %s", tt.stage, got)
+			}
+			denied := argument(args, "--disallowedTools")
+			for _, want := range []string{"Task", "Agent", "WebFetch", "Bash(git commit:*)", "Bash(git push:*)"} {
+				if !slices.Contains(strings.Split(denied, ","), want) {
+					t.Errorf("%s --disallowedTools lacks %q: %s", tt.stage, want, denied)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeRunnerGivesFixTheImplementPermissionsWithoutASkill(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	runner, req := newClaudeProcess(t)
+	req.Stage = "fix"
+	req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-sonnet-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+	req.AllowedCommands = []string{"go test ./..."}
+	write(t, filepath.Join(req.Directory, "response.jsonl"), read(t, "../../testdata/fixtures/review/fix.jsonl"))
+
+	if _, err := runner.Start(context.Background(), req); err != nil {
+		t.Fatalf("the recorded fix fixture was rejected: %v", err)
+	}
+
+	args := processRecord(t, req.Directory).Args
+	steering := argument(args, "--append-system-prompt")
+	for _, want := range []string{"review findings", "Leave the findings files", "Do not commit"} {
+		if !strings.Contains(steering, want) {
+			t.Errorf("fix steering lacks %q:\n%s", want, steering)
+		}
+	}
+	if !strings.Contains(argument(args, "--tools"), "Bash") || !strings.Contains(argument(args, "--allowedTools"), "Bash(go test ./...)") {
+		t.Fatalf("fix may not run the Project's commands: %q", args)
+	}
+	for _, flag := range []string{"--tools", "--allowedTools"} {
+		if slices.Contains(strings.Split(argument(args, flag), ","), "Skill") {
+			t.Errorf("fix %s allows a Skill: %s", flag, argument(args, flag))
+		}
+	}
+	denied := strings.Split(argument(args, "--disallowedTools"), ",")
+	for _, want := range []string{"Bash(git commit:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)", "Agent"} {
+		if !slices.Contains(denied, want) {
+			t.Errorf("fix --disallowedTools lacks %q", want)
+		}
+	}
+}
+
+func TestClaudeRunnerLetsTheDeliverCallWriteOnlyThePRDescription(t *testing.T) {
+	t.Setenv("PERCH_CONTRACT_KEY", "sk-ant-contract-private-value")
+	runner, req := newClaudeProcess(t)
+	req.Stage = "deliver"
+	req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-haiku-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+	fixture := read(t, "../../testdata/fixtures/deliver/deliver.jsonl")
+	write(t, filepath.Join(req.Directory, "response.jsonl"), fixture)
+
+	if _, err := runner.Start(context.Background(), req); err != nil {
+		t.Fatalf("the recorded deliver fixture was rejected: %v", err)
+	}
+
+	args := processRecord(t, req.Directory).Args
+	steering := argument(args, "--append-system-prompt")
+	for _, want := range []string{"mattpocock-skills:pr", "AGENTS.md", "Do not spawn sub-agents", "pr.md", "Do not commit, push,\nrun gh"} {
+		if !strings.Contains(steering, want) {
+			t.Errorf("deliver steering lacks %q:\n%s", want, steering)
+		}
+	}
+	dir := filepath.ToSlash(req.Directory)
+	description := "Edit(/" + dir + "/.scratch/" + filepath.Base(req.Directory) + "/pr.md)"
+	allowed := strings.Split(argument(args, "--allowedTools"), ",")
+	var bash []string
+	for _, rule := range allowed {
+		if strings.HasPrefix(rule, "Bash") {
+			bash = append(bash, rule)
+		}
+		if strings.HasPrefix(rule, "Edit(") && rule != description {
+			t.Errorf("deliver may edit more than pr.md: %s", rule)
+		}
+	}
+	if !slices.Contains(allowed, description) || !slices.Contains(allowed, "Skill") {
+		t.Errorf("deliver may not write pr.md with the Skill: %q", allowed)
+	}
+	if got := strings.Join(bash, ","); got != "Bash(git diff:*),Bash(git log:*),Bash(git show:*)" {
+		t.Errorf("deliver Bash beyond read-only git: %s", got)
+	}
+	denied := strings.Split(argument(args, "--disallowedTools"), ",")
+	for _, want := range []string{"Agent", "WebFetch", "Bash(git commit:*)", "Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)"} {
+		if !slices.Contains(denied, want) {
+			t.Errorf("deliver --disallowedTools lacks %q", want)
+		}
+	}
+
+	runner, req = newClaudeProcess(t)
+	req.Stage = "deliver"
+	req.Cloud = perch.CloudSlotConfig{Auth: "api-key", Model: "claude-haiku-5-5", APIKeyEnv: "PERCH_CONTRACT_KEY"}
+	write(t, filepath.Join(req.Directory, "response.jsonl"), strings.Replace(fixture, `"mattpocock-skills:pr",`, "", 1))
+	if _, err := runner.Start(context.Background(), req); err == nil || !strings.Contains(err.Error(), "mattpocock-skills:pr") {
+		t.Fatalf("want a missing pr Skill rejected, got %v", err)
 	}
 }

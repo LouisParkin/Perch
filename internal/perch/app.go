@@ -17,12 +17,16 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			err = fmt.Errorf("%s", redact(err.Error()))
 		}
 	}()
-	if len(args) == 1 && args[0] == "init" {
+	if len(args) >= 1 && args[0] == "init" && (len(args) == 1 || (len(args) == 2 && args[1] == "--remeasure")) {
 		config, configErr := loadConfig(options.ConfigFile)
 		if configErr == nil {
-			redact = redactor(config.Cloud.APIKeyEnv)
+			configErr = openLocal(&config, options)
 		}
-		return initMachine(ctx, options, config, configErr, redact)
+		if configErr == nil {
+			redact = config.redactor()
+			defer func() { err = errors.Join(err, closeLocal(ctx, config)) }()
+		}
+		return initMachine(ctx, options, config, configErr, len(args) == 2, redact)
 	}
 	if len(args) == 1 && args[0] == bedrockCheckCommand {
 		return checkBedrockHere(ctx)
@@ -30,16 +34,20 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	feature := len(args) == 2 && args[0] == "feature" && strings.TrimSpace(args[1]) != ""
 	resume := len(args) >= 1 && len(args) <= 2 && args[0] == "resume"
 	if !feature && !resume {
-		return fmt.Errorf("usage: perch init | perch feature \"<description>\" | perch resume [<run>]")
+		return fmt.Errorf("usage: perch init [--remeasure] | perch feature \"<description>\" | perch resume [<run>]")
 	}
-	if options.Runner == nil || options.Terminal == nil || options.Clock == nil {
-		return fmt.Errorf("Stage runner, Terminal and Clock are required")
+	if options.Runner == nil || options.Terminal == nil || options.Forge == nil || options.Clock == nil {
+		return fmt.Errorf("Stage runner, Terminal, Forge and Clock are required")
 	}
 	config, err := loadConfig(options.ConfigFile)
 	if err != nil {
 		return err
 	}
-	redact = redactor(config.Cloud.APIKeyEnv)
+	if err := openLocal(&config, options); err != nil {
+		return err
+	}
+	redact = config.redactor()
+	defer func() { err = errors.Join(err, closeLocal(ctx, config)) }()
 	if err := config.requireSlots(); err != nil {
 		return err
 	}
@@ -81,6 +89,14 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 		defer unlock()
+	}
+	// A resumed Run keeps its Tier snapshot; one that lost state.json takes a new one.
+	if state.Tier == "" {
+		snapshot, err := snapshotTier(ctx, config, options, redact)
+		if err != nil {
+			return err
+		}
+		state.Tier, state.Local = snapshot.Tier, snapshot.Local
 	}
 	if err := saveState(stateFile, state, redact); err != nil {
 		return err
@@ -136,7 +152,47 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err := implementStage(ctx, config, request, options, runDir, &state, done, redact); err != nil {
 		return err
 	}
-	return options.Terminal.Show("Later Stages are not implemented yet.\n")
+	for _, stage := range []struct {
+		name string
+		run  func(context.Context, machineConfig, StageRequest, Options, string, *runState, func(string) string) error
+	}{{"review", reviewStage}, {"fix", fixStage}, {"deliver", deliverStage}} {
+		if done[stage.name] {
+			continue
+		}
+		if err := stage.run(ctx, config, request, options, runDir, &state, redact); err != nil {
+			return err
+		}
+	}
+	return options.Terminal.Show(localSummary(config, state))
+}
+
+// snapshotTier starts a Run's state with the Local endpoint's Tier, measured
+// now if the endpoint changed since perch init.
+func snapshotTier(ctx context.Context, config machineConfig, options Options, redact func(string) string) (runState, error) {
+	state := runState{Tier: tierCloudOnly}
+	if config.Local == nil {
+		return state, nil
+	}
+	// A measured managed colibri starts when a Local call first needs it.
+	if saved, ok := loadMeasurement(); ok && saved.Managed && config.Local.managed != nil {
+		saved.URL, saved.Tier = "", config.Local.Thresholds.tier(saved)
+		state.Tier, state.Local = saved.Tier, &localSnapshot{localMeasurement: saved}
+		config.Local.managed.measured = &saved
+		return state, options.Terminal.Show(redact("Local endpoint: " + saved.String() + "\n"))
+	}
+	acquired, err := acquireLocal(ctx, config.Local, options.Clock, false)
+	if err != nil {
+		return state, err
+	}
+	if acquired.Unavailable != nil {
+		return state, options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus(config.Local) + "; this Run uses the cloud-only Tier.\n"))
+	}
+	measured := acquired.localMeasurement
+	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
+	if config.Local.managed != nil {
+		config.Local.managed.measured = &measured
+	}
+	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
 }
 
 // startRun creates a new Run: its directory, lock, worktree and start
@@ -155,7 +211,12 @@ func startRun(ctx context.Context, options Options, run featureRun, project stri
 			return nil, err
 		}
 	}
-	if err := preflight(ctx, project, base); err != nil {
+	head, err := gitCommand(ctx, project, "symbolic-ref", "--quiet", "HEAD")
+	baseBranch, onBranch := strings.CutPrefix(head, "refs/heads/")
+	if err != nil || !onBranch {
+		return nil, fmt.Errorf("start a Run on a branch: deliver opens the pull request into the branch the Run started from")
+	}
+	if err := preflight(ctx, project, base, baseBranch); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(run.runDir), 0700); err != nil {
@@ -177,7 +238,7 @@ func startRun(ctx context.Context, options Options, run featureRun, project stri
 		unlock()
 		return nil, err
 	}
-	if err := checkpoint(ctx, run.worktree, "start", "Perch-Description: "+string(description)); err != nil {
+	if err := checkpoint(ctx, run.worktree, "start", "Perch-Description: "+string(description), "Perch-Base: "+baseBranch); err != nil {
 		unlock()
 		return nil, err
 	}

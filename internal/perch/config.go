@@ -3,10 +3,12 @@ package perch
 import (
 	"bytes"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -17,7 +19,9 @@ var bedrockModel = regexp.MustCompile(`^(?:(?:us|eu|apac|global|us-gov)\.)?anthr
 var bedrockProfile = regexp.MustCompile(`^arn:(?:aws|aws-us-gov|aws-cn):bedrock:[a-z0-9-]+:[0-9]{12}:(?:application-inference-profile|inference-profile)/[A-Za-z0-9._:-]+$`)
 
 type commands struct {
-	Test string `toml:"test"`
+	Test  string `toml:"test,omitempty"`
+	Build string `toml:"build,omitempty"`
+	Lint  string `toml:"lint,omitempty"`
 }
 
 type machineConfig struct {
@@ -29,10 +33,46 @@ type machineConfig struct {
 	} `toml:"cloud"`
 	Slots map[string]struct {
 		Model string `toml:"model"`
+		// Prices are USD per million tokens.
+		InputPrice  float64 `toml:"input_price"`
+		OutputPrice float64 `toml:"output_price"`
 	} `toml:"slots"`
 	Skills struct {
 		Directory string `toml:"directory"`
 	} `toml:"skills"`
+	// Local is nil when no Local endpoint is configured: the cloud-only Tier.
+	Local *localConfig `toml:"local"`
+}
+
+type localConfig struct {
+	Mode       string         `toml:"mode"`
+	URL        string         `toml:"url"`
+	APIKeyEnv  string         `toml:"api_key_env"`
+	TimeBudget duration       `toml:"time_budget"`
+	Thresholds tierThresholds `toml:"thresholds"`
+
+	// token is the managed colibri's API key, from machine state.
+	token   string
+	managed *managedColibri
+}
+
+// tierThresholds are the Spec's Tier conditions; zero means the default.
+type tierThresholds struct {
+	LightDecode float64 `toml:"light_min_decode"`
+	FullPrefill float64 `toml:"full_min_prefill"`
+	FullDecode  float64 `toml:"full_min_decode"`
+	FullContext int     `toml:"full_min_context"`
+}
+
+type duration struct{ time.Duration }
+
+func (d *duration) UnmarshalText(text []byte) error {
+	value, err := time.ParseDuration(string(text))
+	if err != nil {
+		return err
+	}
+	d.Duration = value
+	return nil
 }
 
 func loadConfig(path string) (machineConfig, error) {
@@ -66,6 +106,12 @@ func loadConfig(path string) (machineConfig, error) {
 		if !valid || model != settings.Model {
 			return config, fmt.Errorf("slots.%s.model must be an exact model ID or inference-profile ARN, not an alias", slot)
 		}
+		if settings.InputPrice < 0 || settings.OutputPrice < 0 {
+			return config, fmt.Errorf("slots.%s prices must not be negative", slot)
+		}
+	}
+	if err := config.Local.validate(); err != nil {
+		return config, err
 	}
 	switch config.Cloud.Auth {
 	case "api-key":
@@ -101,12 +147,12 @@ func loadConfig(path string) (machineConfig, error) {
 	return config, nil
 }
 
-// slot is the Cloud slot's configuration; a slot without its own model uses
-// the frontier model.
 // apiKeySlotDefaults are the Spec's slot defaults. Bedrock model IDs depend
 // on the region's inference profiles, so Bedrock must configure every slot.
 var apiKeySlotDefaults = map[string]string{"workhorse": "claude-sonnet-5-5", "fast": "claude-haiku-5-5"}
 
+// slot is the Cloud slot's configuration: its own model, else the API-key
+// default for workhorse and fast, else the frontier model.
 func (c machineConfig) slot(name string) CloudSlotConfig {
 	slot := c.frontier()
 	if model := c.Slots[name].Model; model != "" {
@@ -138,4 +184,68 @@ func (c machineConfig) frontier() CloudSlotConfig {
 		Auth: c.Cloud.Auth, Model: c.Slots["frontier"].Model,
 		APIKeyEnv: c.Cloud.APIKeyEnv, Profile: c.Cloud.Profile, Region: c.Cloud.Region,
 	}
+}
+
+func (l *localConfig) validate() error {
+	if l == nil {
+		return nil
+	}
+	switch l.Mode {
+	case "external":
+		endpoint, err := url.Parse(l.URL)
+		if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" ||
+			endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+			return fmt.Errorf("local.url must be an http or https URL without credentials, such as http://gpu-box:8000")
+		}
+		l.URL = strings.TrimSuffix(l.URL, "/")
+		if l.APIKeyEnv != "" && !environmentName.MatchString(l.APIKeyEnv) {
+			return fmt.Errorf("local.api_key_env must be an environment variable name")
+		}
+	case "", "managed":
+		// colibri reports its URL, and Perch gives it its own API token.
+		if l.URL != "" || l.APIKeyEnv != "" {
+			return fmt.Errorf("local.url and local.api_key_env are for local.mode = \"external\"; the managed colibri needs neither")
+		}
+		l.Mode = "managed"
+	default:
+		return fmt.Errorf("local.mode must be managed or external")
+	}
+	if l.TimeBudget.Duration < 0 {
+		return fmt.Errorf("local.time_budget must not be negative")
+	}
+	if l.TimeBudget.Duration == 0 {
+		l.TimeBudget.Duration = 60 * time.Second
+	}
+	t := &l.Thresholds
+	if t.LightDecode < 0 || t.FullPrefill < 0 || t.FullDecode < 0 || t.FullContext < 0 {
+		return fmt.Errorf("local.thresholds must not be negative")
+	}
+	if t.LightDecode == 0 {
+		t.LightDecode = 5
+	}
+	if t.FullPrefill == 0 {
+		t.FullPrefill = 1000
+	}
+	if t.FullDecode == 0 {
+		t.FullDecode = 30
+	}
+	if t.FullContext == 0 {
+		t.FullContext = 64 << 10
+	}
+	return nil
+}
+
+// redactor scrubs the configured credentials and key-like strings.
+func (c machineConfig) redactor() func(string) string {
+	names := []string{c.Cloud.APIKeyEnv}
+	var secrets []string
+	if c.Local != nil {
+		if c.Local.APIKeyEnv != "" {
+			names = append(names, c.Local.APIKeyEnv)
+		}
+		if c.Local.token != "" {
+			secrets = append(secrets, c.Local.token)
+		}
+	}
+	return redactorWith(secrets, names...)
 }
