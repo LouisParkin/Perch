@@ -183,7 +183,7 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 	metadata, err := json.MarshalIndent(map[string]any{
 		"description": "add per-client rate limiting", "answers": []string{answer, "/approve", revision, "/approve", "/approve", "(interrupted, resumed)", strings.TrimSpace(approval)},
 		"source_repo": "LouisParkin/perch-demo-api", "source_commit": sourceCommit,
-		"model": model, "turns": runner.calls, "output": output.String(),
+		"model": regexp.MustCompile(`:[0-9]{12}:`).ReplaceAllString(model, ":000000000000:"), "turns": runner.calls, "output": output.String(),
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)

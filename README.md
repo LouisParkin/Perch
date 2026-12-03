@@ -483,24 +483,42 @@ gh release view v2.2.0 --repo LouisParkin/colibri --json assets \
 
 The digests must be the SHA256s pinned in `internal/perch/colibri_install.go`.
 
-The grill-and-spec live acceptance check uses a disposable clone of
-`LouisParkin/perch-demo-api`, the real Stage runner and Console (including an editor
-answer), and scripted developer input. It verifies committed glossary/ADR edits
-and an approved Spec after a change request.
-It does not push to the demo repository: the clone's `origin` is replaced by a local
-bare repository and the check answers `/quit` at deliver. Run it explicitly with a valid AWS profile:
+The live end-to-end check runs a real Run on a disposable clone of
+`LouisParkin/perch-demo-api`, with the real Stage runner, Console and scripted
+developer input, including an editor answer and a Spec change request. It interrupts
+the Run as the first implement Attempt starts, resumes it with `perch resume`, and
+finishes implement, review, fix and deliver. It checks every Stage's Checkpoint and
+the run report.
+
+By default nothing is pushed: `origin` is a local bare repository and the check answers
+`/quit` at deliver. With `PERCH_LIVE_DELIVER=1` it pushes a throwaway
+`perch-live-<time>` base branch, holding the setup commit, to the demo repository over
+SSH, and the Run opens a real draft PR into that branch. `main` is never touched. Close
+the PR and delete both branches afterwards.
 
 ```sh
 PERCH_LIVE=1 \
+PERCH_LIVE_DELIVER=1 \
 PERCH_LIVE_SKILLS=/absolute/path/to/pinned/skills \
-PERCH_LIVE_MODEL=eu.anthropic.claude-opus-5-5 \
+PERCH_LIVE_MODEL=<frontier model ID or inference-profile ARN> \
+PERCH_LIVE_WORKHORSE_MODEL=<workhorse model> \
+PERCH_LIVE_FAST_MODEL=<fast model> \
+PERCH_LIVE_CAP=5 \
 PERCH_LIVE_CAPTURE=/absolute/path/to/a-new-recording-directory \
-go test ./internal/perch -run '^TestLiveFeatureGrillAndSpec$' -count=1 -v
+go test ./internal/perch -run '^TestLiveFeatureEndToEnd$' -count=1 -timeout 80m -v
 ```
 
-This makes paid Cloud calls and has a six-minute timeout. The capture directory
-must not exist. Captures retain redacted `system/init` and `result` events plus
-incremental design patches and Stage labels; upstream Skill text and tool bodies are omitted.
+This makes paid Cloud calls, about $1.80 at list prices for the demo feature, and takes
+about eight minutes. The capture directory must not exist. It receives:
+- redacted `system/init` and `result` events per call, with account IDs zeroed;
+- incremental worktree patches and Stage labels;
+- `recording.json`;
+- the Run's own redacted transcripts and `state.json` under `run/`, for diagnosis. These
+  keep model ARNs, so don't commit them as fixtures.
+
+**Pin-bump gate:** bumping the pinned Skills or colibri requires a passing live check
+first (ADR-0004), because steering is advisory and only a real Run shows whether
+upstream changes still meet Perch's Stage checks.
 
 ## Planned full Workflow
 
