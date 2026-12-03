@@ -18,14 +18,28 @@ var sensitiveField = regexp.MustCompile(`(?i)^` + credentialNames + `$`)
 
 type redaction struct{ secrets []string }
 
+// credentialEnv reports whether the environment variable key holds a
+// credential by its name.
+func credentialEnv(key string) bool {
+	upper := strings.ToUpper(key)
+	for _, mark := range []string{"TOKEN", "SECRET", "PASSWORD", "ACCESS_KEY"} {
+		if strings.Contains(upper, mark) {
+			return true
+		}
+	}
+	return strings.HasSuffix(upper, "_KEY")
+}
+
 func redactor(credentialEnvs ...string) func(string) string {
-	var secrets []string
+	return redactorWith(nil, credentialEnvs...)
+}
+
+// redactorWith also scrubs secrets that are not in the environment.
+func redactorWith(secrets []string, credentialEnvs ...string) func(string) string {
+	secrets = slices.Clone(secrets)
 	for _, entry := range os.Environ() {
 		key, value, _ := strings.Cut(entry, "=")
-		upper := strings.ToUpper(key)
-		if value != "" && (slices.Contains(credentialEnvs, key) || strings.Contains(upper, "TOKEN") ||
-			strings.Contains(upper, "SECRET") || strings.Contains(upper, "PASSWORD") ||
-			strings.HasSuffix(upper, "_KEY")) {
+		if value != "" && (slices.Contains(credentialEnvs, key) || credentialEnv(key)) {
 			secrets = append(secrets, value)
 		}
 	}

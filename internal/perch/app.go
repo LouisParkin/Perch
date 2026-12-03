@@ -20,7 +20,11 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if len(args) >= 1 && args[0] == "init" && (len(args) == 1 || (len(args) == 2 && args[1] == "--remeasure")) {
 		config, configErr := loadConfig(options.ConfigFile)
 		if configErr == nil {
+			configErr = openLocal(&config, options)
+		}
+		if configErr == nil {
 			redact = config.redactor()
+			defer func() { err = errors.Join(err, closeLocal(ctx, config)) }()
 		}
 		return initMachine(ctx, options, config, configErr, len(args) == 2, redact)
 	}
@@ -37,7 +41,11 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := openLocal(&config, options); err != nil {
+		return err
+	}
 	redact = config.redactor()
+	defer func() { err = errors.Join(err, closeLocal(ctx, config)) }()
 	if err := config.requireSlots(); err != nil {
 		return err
 	}
@@ -168,15 +176,26 @@ func snapshotTier(ctx context.Context, config machineConfig, options Options, re
 	if config.Local == nil {
 		return state, nil
 	}
+	// A measured managed colibri starts when a Local call first needs it.
+	if saved, ok := loadMeasurement(); ok && saved.Managed && config.Local.managed != nil {
+		saved.URL, saved.Tier = "", config.Local.Thresholds.tier(saved)
+		state.Tier, state.Local = saved.Tier, &localSnapshot{localMeasurement: saved}
+		config.Local.managed.measured = &saved
+		return state, options.Terminal.Show(redact("Local endpoint: " + saved.String() + "\n"))
+	}
 	acquired, err := acquireLocal(ctx, config.Local, options.Clock, false)
 	if err != nil {
 		return state, err
 	}
 	if acquired.Unavailable != nil {
-		return state, options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus() + "; this Run uses the cloud-only Tier.\n"))
+		return state, options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus(config.Local) + "; this Run uses the cloud-only Tier.\n"))
 	}
-	state.Tier, state.Local = acquired.Tier, &localSnapshot{localMeasurement: acquired.localMeasurement}
-	return state, options.Terminal.Show(redact("Local endpoint: " + acquired.String() + "\n"))
+	measured := acquired.localMeasurement
+	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
+	if config.Local.managed != nil {
+		config.Local.managed.measured = &measured
+	}
+	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
 }
 
 func specPath(worktree string) string {

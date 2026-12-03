@@ -727,6 +727,7 @@ type machineFixture struct {
 	downloadTimeout time.Duration
 	sts             *stsServer
 	clock           perch.Clock
+	colibri         perch.Colibri
 	// directory is where perch init runs; outside any git repository unless
 	// a test sets it, so machine tests never set up a Project.
 	directory string
@@ -781,7 +782,7 @@ func (m *machineFixture) init(flags ...string) error {
 		clock = m.clock
 	}
 	return perch.Execute(context.Background(), append([]string{"init"}, flags...), perch.Options{
-		Directory: m.directory, ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: clock,
+		Directory: m.directory, ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: clock, Colibri: m.colibri,
 		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url, DownloadTimeout: m.downloadTimeout,
 	})
 }

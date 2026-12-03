@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -50,12 +51,30 @@ var localClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Reques
 // localMeasurement is what Tier measurement found. It is kept in machine
 // state (never the config file) and snapshotted into each Run's state.json.
 type localMeasurement struct {
-	URL     string  `json:"url"`
+	URL string `json:"url"`
+	// Managed measurements belong to the managed colibri whatever port it
+	// is on; external ones to their URL.
+	Managed bool    `json:"managed,omitempty"`
 	Model   string  `json:"model"`
 	Context int     `json:"context_length"`
 	Prefill float64 `json:"prefill_tokens_per_second"`
 	Decode  float64 `json:"decode_tokens_per_second"`
 	Tier    string  `json:"tier"`
+}
+
+// localState is the machine state file: the last measurement, the managed
+// colibri's API token, and the colibri Perch has running.
+type localState struct {
+	localMeasurement
+	Token   string         `json:"token,omitempty"`
+	Running *managedRecord `json:"running,omitempty"`
+}
+
+// managedRecord is a colibri Perch started, and the Perch process that owns it.
+type managedRecord struct {
+	URL   string `json:"url"`
+	PID   int    `json:"pid"`
+	Owner int    `json:"owner_pid"`
 }
 
 func (t tierThresholds) tier(m localMeasurement) string {
@@ -69,13 +88,24 @@ func (t tierThresholds) tier(m localMeasurement) string {
 	}
 }
 
-func (m localMeasurement) String() string {
-	context := "an unreported context"
+// served is the model and context, as "<model> with a <n>-token context".
+func (m localMeasurement) served() string {
 	if m.Context > 0 {
-		context = fmt.Sprintf("a %d-token context", m.Context)
+		return fmt.Sprintf("%s with a %d-token context", m.Model, m.Context)
 	}
-	return fmt.Sprintf("%s serves %s with %s; prefill %.0f tok/s, decode %.1f tok/s: Tier %s.",
-		m.URL, m.Model, context, m.Prefill, m.Decode, m.Tier)
+	return m.Model + " with an unreported context"
+}
+
+func (m localMeasurement) String() string {
+	where := m.URL
+	switch {
+	case m.Managed && m.URL == "":
+		where = "managed colibri (started when needed)"
+	case m.Managed:
+		where = "managed colibri at " + m.URL
+	}
+	return fmt.Sprintf("%s serves %s; prefill %.0f tok/s, decode %.1f tok/s: Tier %s.",
+		where, m.served(), m.Prefill, m.Decode, m.Tier)
 }
 
 func localStatePath() (string, error) {
@@ -89,36 +119,97 @@ func localStatePath() (string, error) {
 	return filepath.Join(home, ".local", "state", "perch", "local-endpoint.json"), nil
 }
 
-func loadMeasurement() (localMeasurement, bool) {
-	var m localMeasurement
+// corruptStateError is a machine state file that is not valid JSON; the next
+// update replaces it.
+type corruptStateError struct{ error }
+
+func loadLocalState() (localState, error) {
+	var state localState
 	path, err := localStatePath()
 	if err != nil {
-		return m, false
+		return state, err
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(data, &m) != nil {
-		return m, false
+	if os.IsNotExist(err) {
+		return state, nil
 	}
-	return m, true
+	if err != nil {
+		return state, fmt.Errorf("unreadable machine state %s: %w", path, err)
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return localState{}, corruptStateError{fmt.Errorf("unreadable machine state %s: %w", path, err)}
+	}
+	return state, nil
+}
+
+// lockLocalState takes the machine state lock, which serialises updates
+// across Perch processes and goroutines, until unlock.
+func lockLocalState() (unlock func(), err error) {
+	path, err := localStatePath()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return func() { file.Close() }, nil
+}
+
+func updateLocalState(update func(*localState)) error {
+	unlock, err := lockLocalState()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return updateLockedLocalState(update)
+}
+
+// updateLockedLocalState needs the lockLocalState lock.
+func updateLockedLocalState(update func(*localState)) error {
+	state, err := loadLocalState()
+	if err != nil && !errors.As(err, new(corruptStateError)) {
+		return err
+	}
+	update(&state)
+	path, err := localStatePath()
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	_, err = temp.Write(data)
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), path)
+}
+
+// loadMeasurement needs no lock: updates replace the file atomically.
+func loadMeasurement() (localMeasurement, bool) {
+	state, err := loadLocalState()
+	return state.localMeasurement, err == nil && state.Tier != ""
 }
 
 func saveMeasurement(m localMeasurement) error {
-	path, err := localStatePath()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(temp, path)
+	return updateLocalState(func(state *localState) { state.localMeasurement = m })
 }
 
 // localAcquisition is the endpoint's measured Tier, or why it is unavailable
@@ -130,8 +221,8 @@ type localAcquisition struct {
 	Unavailable error
 }
 
-func (a localAcquisition) unavailableStatus() string {
-	return fmt.Sprintf("%s is unavailable (%v)", a.URL, a.Unavailable)
+func (a localAcquisition) unavailableStatus(config *localConfig) string {
+	return fmt.Sprintf("%s is unavailable (%v)", config.name(), a.Unavailable)
 }
 
 // acquireLocal runs the identity check and returns the endpoint's measured
@@ -149,15 +240,25 @@ func acquireLocal(ctx context.Context, config *localConfig, clock Clock, remeasu
 }
 
 func measureLocal(ctx context.Context, config *localConfig, clock Clock, remeasure bool) localAcquisition {
+	managed := config.managed != nil
 	unavailable := func(err error) localAcquisition {
-		return localAcquisition{localMeasurement: localMeasurement{URL: config.URL, Tier: tierCloudOnly}, Unavailable: err}
+		return localAcquisition{localMeasurement: localMeasurement{URL: config.URL, Managed: managed, Tier: tierCloudOnly}, Unavailable: err}
+	}
+	if managed {
+		release, err := config.managed.use(ctx)
+		if err != nil {
+			return unavailable(err)
+		}
+		defer release()
 	}
 	model, contextLength, err := identify(ctx, config)
 	if err != nil {
 		return unavailable(err)
 	}
-	m := localMeasurement{URL: config.URL, Model: model, Context: contextLength}
-	if saved, ok := loadMeasurement(); ok && !remeasure && saved.URL == m.URL && saved.Model == m.Model && saved.Context == m.Context {
+	m := localMeasurement{URL: config.URL, Managed: managed, Model: model, Context: contextLength}
+	if saved, ok := loadMeasurement(); ok && !remeasure && saved.Managed == managed && (managed || saved.URL == m.URL) &&
+		saved.Model == m.Model && saved.Context == m.Context {
+		saved.URL = m.URL
 		saved.Tier = config.Thresholds.tier(saved)
 		return localAcquisition{localMeasurement: saved}
 	}
@@ -178,7 +279,10 @@ func localRequest(ctx context.Context, config *localConfig, method, path string,
 	if body != nil {
 		request.Header.Set("content-type", "application/json")
 	}
-	if config.APIKeyEnv != "" {
+	switch {
+	case config.token != "":
+		request.Header.Set("x-api-key", config.token)
+	case config.APIKeyEnv != "":
 		request.Header.Set("x-api-key", os.Getenv(config.APIKeyEnv))
 	}
 	return localClient.Do(request)
