@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -148,7 +149,7 @@ func runProjectTests(ctx context.Context, worktree, test string, deadline time.D
 
 // implementStage implements each Ticket test-first, one at a time, climbing
 // the Escalation ladder when an Attempt fails (#8, ADR-0005).
-func implementStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
+func implementStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, done map[string]bool, redact func(string) string) error {
 	claude := filepath.Dir(request.ConfigDirectory)
 	worktree := request.Directory
 	stateFile := filepath.Join(runDir, "state.json")
@@ -174,68 +175,97 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	var outcomes []string
 	attempts := 0
 	for _, ticket := range tickets {
+		if done["implement/"+ticket.number] {
+			continue
+		}
 		base, err := gitCommand(ctx, worktree, "rev-parse", "HEAD")
 		if err != nil {
 			return err
 		}
 		slot, atSlot, total := route("implement", state.Tier, ticket.rating, false), 0, 0
+		for _, f := range state.Escalations {
+			if f.Ticket == ticket.number {
+				total++
+			}
+		}
+		// A resumed Run continues at the saved position, so the strikes taken
+		// before the interruption still count.
+		if p := state.Position; p != nil && p.Ticket == ticket.number {
+			slot, atSlot = p.Slot, p.Attempt-1
+		}
+		if e := state.Exhausted; e != nil && e.Ticket == ticket.number {
+			if err := askExhausted(ctx, options, stateFile, state, redact, worktree); err != nil {
+				return err
+			}
+			slot, atSlot = e.Slot, e.Attempt
+		}
 		for {
-			atSlot++
-			total++
-			attempts++
-			state.Position = &attemptPosition{Ticket: ticket.number, Slot: slot, Attempt: atSlot}
-			if err := saveState(stateFile, *state, redact); err != nil {
-				return err
-			}
-			if err := resetToCheckpoint(ctx, worktree, base); err != nil {
-				return err
-			}
-			attempt := request
-			attempt.Stage, attempt.Slot, attempt.Cloud = "implement", slot, config.slot(slot)
-			attempt.ConfigDirectory = filepath.Join(claude, fmt.Sprintf("implement-%s-%d", ticket.number, total))
-			attempt.AllowedCommands = allowed
-			attempt.Prompt = implementPrompt(worktree, ticket, test, slot)
-			attemptCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
-			turn, runErr := options.Runner.Start(attemptCtx, attempt)
-			expired := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
-			cancel()
-			if usage[slot] == nil {
-				usage[slot] = &Usage{}
-			}
-			usage[slot].add(turn.Usage)
-			calls[slot]++
-			if err := recordTurn(runDir, fmt.Sprintf("implement-%s-%03d", ticket.number, total), turn, state, redact); err != nil {
-				return err
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			reason, refused := "", false
-			switch {
-			case expired:
-				reason = fmt.Sprintf("deadline of %s exceeded", attemptDeadline)
-			case runErr != nil:
-				reason = "the Stage runner failed: " + redact(runErr.Error())
-			case !turn.Done:
-				reason = "incomplete turn"
-			}
-			if reason == "" {
-				if why, ok := refusal(turn.Text); ok {
-					reason, refused = "Refusal: "+redact(why), true
-				} else if passed, expired := runProjectTests(ctx, worktree, test, testDeadline); expired {
-					reason = fmt.Sprintf("tests exceeded the deadline of %s when Perch ran them", testDeadline)
-				} else if !passed {
-					reason = "tests failed when Perch ran them"
+			reason, refused, unchanged := "", false, false
+			pause := state.Pause
+			if pause != nil && pause.Ticket == ticket.number {
+				slot, atSlot, unchanged = pause.Slot, pause.Attempt, true
+			} else {
+				pause = nil
+				atSlot++
+				total++
+				attempts++
+				state.Position = &attemptPosition{Ticket: ticket.number, Slot: slot, Attempt: atSlot}
+				if err := saveState(stateFile, *state, redact); err != nil {
+					return err
+				}
+				if err := resetToCheckpoint(ctx, worktree, base); err != nil {
+					return err
+				}
+				attempt := request
+				attempt.Stage, attempt.Slot, attempt.Cloud = "implement", slot, config.slot(slot)
+				attempt.ConfigDirectory = filepath.Join(claude, fmt.Sprintf("implement-%s-%d", ticket.number, total))
+				attempt.AllowedCommands = allowed
+				attempt.Prompt = implementPrompt(worktree, ticket, test, slot)
+				attemptCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
+				turn, runErr := options.Runner.Start(attemptCtx, attempt)
+				expired := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
+				cancel()
+				if usage[slot] == nil {
+					usage[slot] = &Usage{}
+				}
+				usage[slot].add(turn.Usage)
+				calls[slot]++
+				if err := recordTurn(runDir, fmt.Sprintf("implement-%s-%03d", ticket.number, total), turn, state, redact); err != nil {
+					return err
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				switch {
+				case expired:
+					reason = fmt.Sprintf("deadline of %s exceeded", attemptDeadline)
+				case runErr != nil:
+					reason = "the Stage runner failed: " + redact(runErr.Error())
+				case !turn.Done:
+					reason = "incomplete turn"
+				}
+				if reason == "" {
+					if why, ok := refusal(turn.Text); ok {
+						reason, refused = "Refusal: "+redact(why), true
+					} else if passed, expired := runProjectTests(ctx, worktree, test, testDeadline); expired {
+						reason = fmt.Sprintf("tests exceeded the deadline of %s when Perch ran them", testDeadline)
+					} else if !passed {
+						reason = "tests failed when Perch ran them"
+					}
+				}
+				if reason == "" {
+					if unchanged, err = unchangedSince(ctx, worktree, base); err != nil {
+						return err
+					}
 				}
 			}
 			passed := "passed"
 			if reason == "" {
-				unchanged, err := unchangedSince(ctx, worktree, base)
-				if err != nil {
-					return err
-				}
 				if unchanged {
-					choice, err := askUnchanged(ctx, options, stateFile, state, redact, unchangedPause{Ticket: ticket.number, Slot: slot, Attempt: atSlot})
+					if pause == nil {
+						pause = &unchangedPause{Ticket: ticket.number, Slot: slot, Attempt: atSlot}
+					}
+					choice, err := askUnchanged(ctx, options, stateFile, state, redact, *pause)
 					if err != nil {
 						return err
 					}
@@ -277,6 +307,10 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				failure.Next = next
 			}
 			state.Escalations = append(state.Escalations, failure)
+			if next == "" {
+				state.Position = nil
+				state.Exhausted = &attemptPosition{Ticket: ticket.number, Slot: slot, Attempt: failure.Attempt}
+			}
 			if err := saveState(stateFile, *state, redact); err != nil {
 				return err
 			}
@@ -284,8 +318,10 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				if err := resetToCheckpoint(ctx, worktree, base); err != nil {
 					return err
 				}
-				return fmt.Errorf("implement: Ticket %s failed twice on frontier (%s); the Run is paused at the Ticket's base Checkpoint in %s\n%s",
-					ticket.number, reason, worktree, escalationHistory(state.Escalations))
+				if err := askExhausted(ctx, options, stateFile, state, redact, worktree); err != nil {
+					return err
+				}
+				next, atSlot = slot, failure.Attempt
 			}
 			slot = next
 		}
@@ -315,6 +351,45 @@ func askUnchanged(ctx context.Context, options Options, stateFile string, state 
 	question := fmt.Sprintf("Ticket %s: %s Attempt %d changed nothing and the tests pass.\nChoose %s.\n",
 		pause.Ticket, pause.Slot, pause.Attempt, strings.Join(choices, ", "))
 	state.Pause = &pause
+	choice, err := askSaved(ctx, options, stateFile, state, redact, question, choices...)
+	if err != nil {
+		return "", fmt.Errorf("implement: the Run is paused on Ticket %s, which changed nothing: %w", pause.Ticket, err)
+	}
+	state.Pause = nil
+	return choice, saveState(stateFile, *state, redact)
+}
+
+// askExhausted pauses the Run on a Ticket that failed at the top of the
+// Escalation ladder. Only the developer's another attempt clears the pause.
+func askExhausted(ctx context.Context, options Options, stateFile string, state *runState, redact func(string) string, worktree string) error {
+	e := *state.Exhausted
+	var reason string
+	for _, f := range state.Escalations {
+		if f.Ticket == e.Ticket {
+			reason = f.Reason
+		}
+	}
+	how := "twice"
+	if e.Attempt > 2 {
+		how = "again"
+	}
+	paused := fmt.Sprintf("Ticket %s failed %s on %s (%s); the Run is paused at the Ticket's base Checkpoint in %s",
+		e.Ticket, how, e.Slot, reason, worktree)
+	history := escalationHistory(state.Escalations)
+	choice, err := askSaved(ctx, options, stateFile, state, redact, paused+"\n"+history+"Choose another attempt or stop.\n", "another attempt", "stop")
+	if err != nil {
+		return fmt.Errorf("implement: %s: %w\n%s", paused, err, history)
+	}
+	if choice == "stop" {
+		return fmt.Errorf("implement: %s\n%s", paused, history)
+	}
+	state.Exhausted = nil
+	return saveState(stateFile, *state, redact)
+}
+
+// askSaved asks a pause's question until the answer is one of the choices,
+// saving each question before waiting and each answer before going on.
+func askSaved(ctx context.Context, options Options, stateFile string, state *runState, redact func(string) string, question string, choices ...string) (string, error) {
 	for {
 		state.Dialogue = append(state.Dialogue, exchange{Stage: "implement", Question: question})
 		if err := saveState(stateFile, *state, redact); err != nil {
@@ -325,18 +400,14 @@ func askUnchanged(ctx context.Context, options Options, stateFile string, state 
 		}
 		answer, err := options.Terminal.Answer(ctx)
 		if err != nil {
-			return "", fmt.Errorf("implement: the Run is paused on Ticket %s, which changed nothing: %w", pause.Ticket, err)
+			return "", err
 		}
 		state.Dialogue[len(state.Dialogue)-1].Answer = answer
-		answer = strings.TrimSpace(answer)
-		for _, choice := range choices {
-			if answer == choice {
-				state.Pause = nil
-				return choice, saveState(stateFile, *state, redact)
-			}
-		}
 		if err := saveState(stateFile, *state, redact); err != nil {
 			return "", err
+		}
+		if answer = strings.TrimSpace(answer); slices.Contains(choices, answer) {
+			return answer, nil
 		}
 		if err := options.Terminal.Show(fmt.Sprintf("Not understood: %q.\n", answer)); err != nil {
 			return "", err

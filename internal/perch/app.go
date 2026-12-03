@@ -31,8 +31,10 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if len(args) == 1 && args[0] == bedrockCheckCommand {
 		return checkBedrockHere(ctx)
 	}
-	if len(args) != 2 || args[0] != "feature" || strings.TrimSpace(args[1]) == "" {
-		return fmt.Errorf("usage: perch init [--remeasure] | perch feature \"<description>\"")
+	feature := len(args) == 2 && args[0] == "feature" && strings.TrimSpace(args[1]) != ""
+	resume := len(args) >= 1 && len(args) <= 2 && args[0] == "resume"
+	if !feature && !resume {
+		return fmt.Errorf("usage: perch init [--remeasure] | perch feature \"<description>\" | perch resume [<run>]")
 	}
 	if options.Runner == nil || options.Terminal == nil || options.Forge == nil || options.Clock == nil {
 		return fmt.Errorf("Stage runner, Terminal, Forge and Clock are required")
@@ -53,20 +55,6 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
-	base, err := gitCommand(ctx, project, "rev-parse", "HEAD")
-	if err != nil {
-		return err
-	}
-	head, err := gitCommand(ctx, project, "symbolic-ref", "--quiet", "HEAD")
-	baseBranch, onBranch := strings.CutPrefix(head, "refs/heads/")
-	if err != nil || !onBranch {
-		return fmt.Errorf("start a Run on a branch: deliver opens the pull request into the branch the Run started from")
-	}
-	redactedDescription := redact(args[1])
-	slug := strings.Trim(slugSeparators.ReplaceAllString(strings.ToLower(redactedDescription), "-"), "-")
-	if slug == "" || len(slug) > 80 {
-		return fmt.Errorf("feature description must yield a slug of 1-80 ASCII letters, digits or hyphens")
-	}
 	for _, path := range []string{".perch", ".perch/runs", ".perch/worktrees"} {
 		info, err := os.Lstat(filepath.Join(project, path))
 		if err == nil && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
@@ -76,52 +64,57 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	existing, err := gitCommand(ctx, project, "branch", "--list", "perch/"+slug)
+	var run featureRun
+	if feature {
+		run, err = openFeature(ctx, options, project, args[1], redact)
+	} else {
+		run, err = findRun(ctx, project, args[1:])
+	}
 	if err != nil {
 		return err
 	}
-	if existing != "" {
-		return fmt.Errorf("branch perch/%s already exists; choose a different feature description (resume is not available yet)", slug)
+	var unlock func()
+	state := runState{}
+	stateFile := filepath.Join(run.runDir, "state.json")
+	if run.resumed {
+		if unlock, err = lockRun(run.runDir); err != nil {
+			return err
+		}
+		defer unlock()
+		if state, err = resumeState(ctx, options, run, project); err != nil {
+			return err
+		}
+	} else {
+		if unlock, err = startRun(ctx, options, run, project, redact); err != nil {
+			return err
+		}
+		defer unlock()
 	}
-	dirty, err := gitCommand(ctx, project, "status", "--porcelain")
-	if err != nil {
-		return err
-	}
-	if dirty != "" {
-		if err := options.Terminal.Show("Warning: uncommitted changes are not included; using the base commit.\n"); err != nil {
+	// A resumed Run keeps its Tier snapshot; one that lost state.json takes a new one.
+	if state.Tier == "" {
+		snapshot, err := snapshotTier(ctx, config, options, redact)
+		if err != nil {
+			return err
+		}
+		state.Tier, state.Local = snapshot.Tier, snapshot.Local
+	} else if state.Local != nil && state.Local.Unavailable == "" && config.Local == nil {
+		state.Local.Unavailable = "the machine config no longer has a Local endpoint"
+		if err := options.Terminal.Show("Local endpoint: " + state.Local.Unavailable + "; this Run uses the cloud-only Tier.\n"); err != nil {
+			return err
+		}
+	} else if state.Local != nil && state.Local.Unavailable == "" && config.Local != nil {
+		if err := checkResumedSnapshot(ctx, config, state.Local, options, redact); err != nil {
 			return err
 		}
 	}
-	if err := preflight(ctx, project, base, baseBranch); err != nil {
-		return err
-	}
-	runDir := filepath.Join(project, ".perch", "runs", slug)
-	if err := os.MkdirAll(filepath.Dir(runDir), 0700); err != nil {
-		return err
-	}
-	if err := os.Mkdir(runDir, 0700); err != nil {
-		return fmt.Errorf("create Run (choose a different feature description for an existing Run): %w", err)
-	}
-	worktree := filepath.Join(project, ".perch", "worktrees", slug)
-	if _, err := gitCommand(ctx, project, "worktree", "add", "-b", "perch/"+slug, worktree, base); err != nil {
-		return err
-	}
-	description, err := json.Marshal(redactedDescription)
-	if err != nil {
-		return err
-	}
-	if err := checkpoint(ctx, worktree, "start", "Perch-Description: "+string(description), "Perch-Base: "+baseBranch); err != nil {
-		return err
-	}
-	state, err := snapshotTier(ctx, config, options, redact)
-	if err != nil {
-		return err
-	}
-	stateFile := filepath.Join(runDir, "state.json")
 	if err := saveState(stateFile, state, redact); err != nil {
 		return err
 	}
-	claudeDirectory := filepath.Join(runDir, "claude")
+	claudeDirectory := filepath.Join(run.runDir, "claude")
+	// A crashed Run may have left unredacted Claude session files behind.
+	if err := os.RemoveAll(claudeDirectory); err != nil {
+		return err
+	}
 	if err := os.Mkdir(claudeDirectory, 0700); err != nil {
 		return err
 	}
@@ -132,39 +125,52 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			err = errors.Join(err, fmt.Errorf("remove private Claude session files: %w", cleanup))
 		}
 	}()
+	done, _, err := runCheckpoints(ctx, run.worktree, "HEAD")
+	if err != nil {
+		return err
+	}
+	worktree, runDir := run.worktree, run.runDir
 	request := StageRequest{
 		Stage: "grill", Directory: worktree, ConfigDirectory: filepath.Join(claudeDirectory, "grill"),
 		SkillsDirectory: config.Skills.Directory, Slot: "frontier", Cloud: config.frontier(),
-		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + args[1],
+		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(state, "grill"),
 	}
-	if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
-		return err
+	if !done["grill"] {
+		if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
+			return err
+		}
 	}
-	dialogue, err := json.MarshalIndent(state.Dialogue, "", "  ")
+	dialogue, err := json.MarshalIndent(answered(state, "grill"), "", "  ")
 	if err != nil {
 		return err
 	}
 	request.Stage = "spec"
 	request.ConfigDirectory = filepath.Join(claudeDirectory, "spec")
 	request.Prompt = fmt.Sprintf("Use /mattpocock-skills:to-spec to write %s with a Test seams section.\nFeature:\n%s\n\nApproved grill questions and answers:\n%s",
-		specPath(worktree), args[1], dialogue)
-	if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
+		specPath(worktree), run.description, dialogue) + answersSoFar(state, "spec")
+	if !done["spec"] {
+		if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
+			return err
+		}
+	}
+	if !done["plan"] {
+		if err := planStage(ctx, config, request, options, runDir, &state, redact); err != nil {
+			return err
+		}
+	}
+	if err := implementStage(ctx, config, request, options, runDir, &state, done, redact); err != nil {
 		return err
 	}
-	if err := planStage(ctx, config, request, options, runDir, &state, redact); err != nil {
-		return err
-	}
-	if err := implementStage(ctx, config, request, options, runDir, &state, redact); err != nil {
-		return err
-	}
-	if err := reviewStage(ctx, config, request, options, runDir, &state, redact); err != nil {
-		return err
-	}
-	if err := fixStage(ctx, config, request, options, runDir, &state, redact); err != nil {
-		return err
-	}
-	if err := deliverStage(ctx, config, request, options, runDir, &state, redact); err != nil {
-		return err
+	for _, stage := range []struct {
+		name string
+		run  func(context.Context, machineConfig, StageRequest, Options, string, *runState, func(string) string) error
+	}{{"review", reviewStage}, {"fix", fixStage}, {"deliver", deliverStage}} {
+		if done[stage.name] {
+			continue
+		}
+		if err := stage.run(ctx, config, request, options, runDir, &state, redact); err != nil {
+			return err
+		}
 	}
 	return options.Terminal.Show(localSummary(config, state))
 }
@@ -196,6 +202,88 @@ func snapshotTier(ctx context.Context, config machineConfig, options Options, re
 		config.Local.managed.measured = &measured
 	}
 	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
+}
+
+// startRun creates a new Run: its directory, lock, worktree and start
+// Checkpoint carrying the redacted description as the Run's identity.
+func startRun(ctx context.Context, options Options, run featureRun, project string, redact func(string) string) (func(), error) {
+	base, err := gitCommand(ctx, project, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	dirty, err := gitCommand(ctx, project, "status", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	if dirty != "" {
+		if err := options.Terminal.Show("Warning: uncommitted changes are not included; using the base commit.\n"); err != nil {
+			return nil, err
+		}
+	}
+	head, err := gitCommand(ctx, project, "symbolic-ref", "--quiet", "HEAD")
+	baseBranch, onBranch := strings.CutPrefix(head, "refs/heads/")
+	if err != nil || !onBranch {
+		return nil, fmt.Errorf("start a Run on a branch: deliver opens the pull request into the branch the Run started from")
+	}
+	if err := preflight(ctx, project, base, baseBranch); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(run.runDir), 0700); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(run.runDir, 0700); err != nil {
+		return nil, fmt.Errorf("create Run (choose a different feature description for an existing Run): %w", err)
+	}
+	unlock, err := lockRun(run.runDir)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := gitCommand(ctx, project, "worktree", "add", "-b", "perch/"+run.slug, run.worktree, base); err != nil {
+		unlock()
+		return nil, err
+	}
+	description, err := json.Marshal(redact(run.description))
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	if err := checkpoint(ctx, run.worktree, "start", "Perch-Description: "+string(description), "Perch-Base: "+baseBranch); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+// resumeState restores an interrupted Run: the worktree from the branch, the
+// ledger from state.json when it survived, and the developer's say over
+// anything Perch didn't checkpoint.
+func resumeState(ctx context.Context, options Options, run featureRun, project string) (runState, error) {
+	if _, err := os.Stat(run.worktree); os.IsNotExist(err) {
+		if _, err := gitCommand(ctx, project, "worktree", "prune"); err != nil {
+			return runState{}, err
+		}
+		if _, err := gitCommand(ctx, project, "worktree", "add", run.worktree, "perch/"+run.slug); err != nil {
+			return runState{}, err
+		}
+	}
+	state := runState{}
+	data, err := os.ReadFile(filepath.Join(run.runDir, "state.json"))
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &state); err != nil {
+			return runState{}, fmt.Errorf("resume: read state.json: %w", err)
+		}
+	case os.IsNotExist(err):
+		if err := options.Terminal.Show("state.json is missing; the report loses earlier detail, but no progress is lost.\n"); err != nil {
+			return runState{}, err
+		}
+	default:
+		return runState{}, err
+	}
+	if err := options.Terminal.Show(fmt.Sprintf("Resuming Run perch/%s.\n", run.slug)); err != nil {
+		return runState{}, err
+	}
+	return state, reconcileWorktree(ctx, options, run.worktree)
 }
 
 func specPath(worktree string) string {
@@ -290,4 +378,26 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 		}
 		turn, turnErr = options.Runner.Continue(ctx, request, turn.SessionID, answer)
 	}
+}
+
+// checkResumedSnapshot keeps a resumed Run on the Local model it measured.
+// The managed colibri compares what it serves before every Local call; an
+// external endpoint is checked once here.
+func checkResumedSnapshot(ctx context.Context, config machineConfig, snapshot *localSnapshot, options Options, redact func(string) string) error {
+	if managed := config.Local.managed; managed != nil {
+		measured := snapshot.localMeasurement
+		managed.measured = &measured
+		return nil
+	}
+	model, contextLength, err := identify(ctx, config.Local)
+	switch {
+	case err != nil:
+		snapshot.Unavailable = redact(err.Error())
+	case model != snapshot.Model || contextLength != snapshot.Context:
+		snapshot.Unavailable = fmt.Sprintf("%s now serves %s with a %d-token context, not the measured %s with a %d-token context",
+			config.Local.name(), model, contextLength, snapshot.Model, snapshot.Context)
+	default:
+		return nil
+	}
+	return options.Terminal.Show(redact(fmt.Sprintf("Local endpoint became unavailable (%s); this Run uses the cloud-only Tier.\n", snapshot.Unavailable)))
 }
