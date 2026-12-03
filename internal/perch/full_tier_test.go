@@ -216,7 +216,7 @@ func TestFeatureRetriesAFailedLocalTicketSplitOnceOnWorkhorse(t *testing.T) {
 	}
 	out := run.terminal.output.String()
 	for _, want := range []string{"plan: local qwen3-coder-30b, 1 call,", "plan: workhorse, 1 call,",
-		`Escalation: plan on the Local model: plan: Ticket 01-limiter.md must start with the heading "# 01: <title>"; retried on workhorse`} {
+		`Escalation: plan on the Local model: plan: Ticket 01-limiter.md must start with the heading "# 01: <title>"; escalated to workhorse`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
 		}
@@ -294,7 +294,7 @@ func TestFeatureRetriesAFailedLocalStandardsSkillOnceOnFast(t *testing.T) {
 	}
 	out := run.terminal.output.String()
 	for _, want := range []string{"review-standards: local qwen3-coder-30b, 1 call,", "review-standards: fast, 1 call,",
-		"Escalation: review-standards on the Local model: review-standards: " + findings + " must have findings under a Markdown heading named 'Standards'; retried on fast"} {
+		"Escalation: review-standards on the Local model: review-standards: " + findings + " must have findings under a Markdown heading named 'Standards'; escalated to fast"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
 		}
@@ -342,7 +342,7 @@ func TestFeatureRunsLocalAgentStagesPastTheSpendingCap(t *testing.T) {
 	tickets, _ := oneTicket("")
 	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
 	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n"+
-		"[slots.frontier]\nmodel = \"claude-opus-5-5\"\ninput_price = 10\n[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\n"+
+		"[slots.frontier]\nmodel = \"claude-opus-5-5\"\ninput_price = 10\noutput_price = 50\n[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\n"+
 		"[slots.fast]\nmodel = \"claude-haiku-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 	clock := &steppedClock{now: time.Unix(100, 0)}
 	endpoint := newColibri(t, clock)

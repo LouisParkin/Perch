@@ -31,6 +31,11 @@ type managedColibri struct {
 	colibri Colibri
 	clock   Clock
 	config  *localConfig
+	// unusable is why this invocation cannot use the managed colibri.
+	unusable error
+	// measured is the Run's snapshot; a colibri serving another model or
+	// context must not be routed to on its Tier.
+	measured *localMeasurement
 
 	mu      sync.Mutex
 	server  *ColibriServer
@@ -39,11 +44,14 @@ type managedColibri struct {
 }
 
 // openLocal stops a colibri a crashed Perch left running, then prepares the
-// managed Local endpoint when the config uses it.
+// managed Local endpoint when the config uses it. Machine state problems are
+// warnings: they must not stop Runs, least of all cloud-only ones.
 func openLocal(config *machineConfig, options Options) error {
 	if options.Colibri != nil {
-		if err := stopOrphan(options.Colibri); err != nil {
-			return err
+		if problem := stopOrphan(options.Colibri); problem != nil && options.Terminal != nil {
+			if err := options.Terminal.Show("Warning: " + problem.Error() + "\n"); err != nil {
+				return err
+			}
 		}
 	}
 	if config.Local == nil || config.Local.Mode != "managed" {
@@ -57,7 +65,7 @@ func openLocal(config *machineConfig, options Options) error {
 func stopOrphan(colibri Colibri) error {
 	state, err := loadLocalState()
 	if err != nil {
-		return fmt.Errorf("machine state: %w", err)
+		return fmt.Errorf("ignoring the %w", err)
 	}
 	orphan := state.Running
 	if orphan == nil || (orphan.Owner != os.Getpid() && processAlive(orphan.Owner)) {
@@ -66,9 +74,12 @@ func stopOrphan(colibri Colibri) error {
 	ctx, cancel := context.WithTimeout(context.Background(), colibriStopTimeout)
 	defer cancel()
 	if err := colibri.Stop(ctx, ColibriServer{PID: orphan.PID, URL: orphan.URL}); err != nil {
-		return fmt.Errorf("stop the colibri (pid %d) a crashed Perch left running: %w", orphan.PID, err)
+		return fmt.Errorf("could not stop the colibri (pid %d) a crashed Perch left running: %w", orphan.PID, err)
 	}
-	return updateLocalState(func(state *localState) { state.Running = nil })
+	if err := updateLocalState(func(state *localState) { state.Running = nil }); err != nil {
+		return fmt.Errorf("machine state: %w", err)
+	}
+	return nil
 }
 
 func processAlive(pid int) bool {
@@ -112,20 +123,24 @@ func openManaged(config *localConfig, colibri Colibri, clock Clock) error {
 		}
 		token = state.Token
 	})
-	if err != nil {
-		return fmt.Errorf("machine state: %w", err)
-	}
-	config.token = token
 	if clock == nil {
 		clock = WallClock{}
 	}
 	config.managed = &managedColibri{colibri: colibri, clock: clock, config: config}
+	if err != nil {
+		config.managed.unusable = fmt.Errorf("machine state: %w", err)
+		return nil
+	}
+	config.token = token
 	return nil
 }
 
 // use starts colibri unless it is running, and points the config at the URL
 // colibri reports. release ends the use.
 func (m *managedColibri) use(ctx context.Context) (release func(), err error) {
+	if m.unusable != nil {
+		return nil, m.unusable
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.server == nil {
@@ -136,7 +151,20 @@ func (m *managedColibri) use(ctx context.Context) (release func(), err error) {
 		m.server = &server
 		m.config.URL = server.URL
 		go m.watch(server.PID)
-		if _, _, err := identify(ctx, m.config); err != nil {
+		model, contextLength, err := identify(ctx, m.config)
+		if served := (localMeasurement{Model: model, Context: contextLength}); err == nil && m.measured != nil &&
+			(model != m.measured.Model || contextLength != m.measured.Context) {
+			err = fmt.Errorf("managed colibri now serves %s, not the measured %s; the next Run or perch init measures it again",
+				served.served(), m.measured.served())
+			if forget := updateLocalState(func(state *localState) {
+				if state.Managed {
+					state.localMeasurement = localMeasurement{}
+				}
+			}); forget != nil {
+				err = errors.Join(err, fmt.Errorf("machine state: %w", forget))
+			}
+		}
+		if err != nil {
 			return nil, errors.Join(err, m.stopLocked(context.WithoutCancel(ctx)))
 		}
 	}
@@ -170,6 +198,27 @@ func (m *managedColibri) watch(pid int) {
 }
 
 func (m *managedColibri) start(ctx context.Context) (ColibriServer, error) {
+	server, err := m.claim(ctx)
+	if err != nil {
+		return server, err
+	}
+	ready, err := m.waitReady(ctx, server)
+	if err != nil {
+		m.server = &server
+		return server, errors.Join(err, m.stopNow(ctx))
+	}
+	return ready, nil
+}
+
+// claim starts colibri and records it as this Perch's. The machine state
+// lock keeps another Perch from claiming the same start between Status and
+// the record.
+func (m *managedColibri) claim(ctx context.Context) (ColibriServer, error) {
+	unlock, err := lockLocalState()
+	if err != nil {
+		return ColibriServer{}, fmt.Errorf("machine state: %w", err)
+	}
+	defer unlock()
 	// `coli start` reports a running server instead of starting one; Perch
 	// must not use or stop a colibri the developer runs.
 	server, err := m.colibri.Status(ctx)
@@ -184,17 +233,12 @@ func (m *managedColibri) start(ctx context.Context) (ColibriServer, error) {
 	if err != nil {
 		return server, fmt.Errorf("start colibri: %w", err)
 	}
-	if err := updateLocalState(func(state *localState) {
+	if err := updateLockedLocalState(func(state *localState) {
 		state.Running = &managedRecord{URL: server.URL, PID: server.PID, Owner: os.Getpid()}
 	}); err != nil {
 		return server, fmt.Errorf("machine state: %w", err)
 	}
-	ready, err := m.waitReady(ctx, server)
-	if err != nil {
-		m.server = &server
-		return server, errors.Join(err, m.stopNow(ctx))
-	}
-	return ready, nil
+	return server, nil
 }
 
 func (m *managedColibri) waitReady(ctx context.Context, server ColibriServer) (ColibriServer, error) {
