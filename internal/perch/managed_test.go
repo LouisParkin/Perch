@@ -477,8 +477,14 @@ func TestFeatureStartsTheMeasuredManagedColibriOnlyWhenALocalCallNeedsIt(t *test
 		t.Fatalf("want colibri started for the second Run's ratings, got %d starts", len(m.colibri.started))
 	}
 	second := m.colibri.started[1].calls()
-	if rated := ratings(second); len(rated) != 2 || len(second) != 2 {
-		t.Fatalf("want only the two ratings on the second colibri, no new benchmark; got %d calls", len(second))
+	if rated := ratings(second); len(rated) != 2 {
+		t.Fatalf("want the two ratings on the second colibri, got %d of %d calls", len(rated), len(second))
+	}
+	// The prefill benchmark asks for a single output token; short calls ask for more.
+	for _, call := range second {
+		if call.MaxTokens == 1 {
+			t.Fatal("the second colibri was benchmarked again")
+		}
 	}
 	if out := m.terminal.output.String(); !strings.Contains(out, "Local endpoint: managed colibri (started when needed) serves qwen36-35b with a 65536-token context; prefill 160 tok/s, decode 8.0 tok/s: Tier light.") {
 		t.Fatalf("missing the measured Tier:\n%s", out)

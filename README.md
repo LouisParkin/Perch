@@ -7,8 +7,8 @@ Perch is a CLI that runs end-to-end software development Workflows on your Proje
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials,
 > and the Tier of the Local endpoint, external or a managed colibri) and the Project, and
 > `perch feature` runs the whole Workflow: **grill, spec, plan, implement, review, fix and
-> deliver**, ending in a draft PR, within a spending cap, with Ticket ratings on the Local
-> model on the light and full Tiers; `perch resume` continues an interrupted Run.
+> deliver**, ending in a draft PR, within a spending cap, with Ticket ratings, the Standards
+> review and the PR text as Local short calls; `perch resume` continues an interrupted Run.
 > Installing colibri and Local implement are not implemented yet.
 
 ## Install
@@ -185,12 +185,25 @@ measurement is saved in `~/.local/state/perch/local-endpoint.json` (or under
 `$XDG_STATE_HOME`), never in the config, and is repeated when the external URL or the
 served model changes (for the managed colibri, checked at `perch init`), or on
 `perch init --remeasure`. Each Run snapshots the Tier into its
-`state.json`. On the light and full Tiers each Ticket rating is a Local short call when
-its prompt fits the time budget × measured prefill speed (estimated at 3 characters per
-token plus 25%), otherwise it goes to `fast`; an unparseable or late Local rating is
-retried once on `fast`. An endpoint that fails the identity check, or stops answering
-mid-Run, is unavailable: nothing more is sent to it and the Run uses `fast`. The report
-shows Local calls and tokens, and the Cloud spend they avoided at `workhorse` prices.
+`state.json`. A Perch-built prompt goes to the Local model as a short call only when it
+fits the time budget × measured prefill speed (estimated at 3 characters per token plus
+25%), and is never split; otherwise it goes to `fast`. The short calls are:
+
+- **Ticket ratings**, on the light and full Tiers.
+- **The Standards review axis**, on the light Tier: one prompt with the Project's
+  `AGENTS.md`, `CLAUDE.md`, `CODING_STANDARDS.md` and `CONTRIBUTING.md`, the smell
+  baseline and the whole diff since the plan Checkpoint. Perch writes the reply under
+  the `## Standards` heading. On the full Tier the Spec's Local Skill run needs a Local
+  agentic runner, so the code-review Skill stays on `fast` for now.
+- **The PR text**, on the light and full Tiers: one prompt with the diff stat, the
+  Ticket titles, the Spec's Problem Statement and Solution, and the `pr` Skill's template.
+  Perch writes the reply to `pr.md`.
+
+A Local reply that fails its check (malformed or late) is retried once on `fast`, with the
+Skill run for review and deliver, and the report shows the Escalation. An endpoint that
+fails the identity check, or stops answering mid-Run, is unavailable: nothing more is sent
+to it and the Run uses `fast`. Local calls bypass the spending cap. The report shows Local
+calls and tokens, and the Cloud spend they avoided at `workhorse` prices.
 
 Rerunning `perch init` skips finished work and resumes after an interruption;
 credentials are checked on every run because they expire. A Project that is already
@@ -273,7 +286,8 @@ An Attempt that changes nothing while the tests pass pauses the Run and asks whe
 `mark done` (an empty Checkpoint), `another attempt` or `escalate`.
 
 The review Stage then runs `code-review` twice against the diff since the plan
-Checkpoint, once per axis: Standards on `fast` and Spec on `frontier`. Each run may
+Checkpoint, once per axis: Standards on `fast` (or a Local short call; see above) and
+Spec on `frontier`. Each run may
 only read the worktree, run `git diff`, `git log` and `git show`, and write its findings
 to `.scratch/<slug>/review-standards.md` or `review-spec.md`. Both files must be
 non-empty regular files (at most 64 KiB); a missing file, or any other change, fails the
@@ -286,8 +300,8 @@ same command limits as implement. Perch runs the tests itself: green commits
 deadline or edited findings stop the Run with the worktree back at the review
 Checkpoint; fix is never retried or escalated.
 
-The deliver Stage then has `pr` write the pull request description on `fast` to
-`.scratch/<slug>/pr.md`: a `# <title>` line, then the body. Like review, the call may
+The deliver Stage then has `pr` write the pull request description on `fast` (or a Local
+short call writes it; see above) to `.scratch/<slug>/pr.md`: a `# <title>` line, then the body. Like review, the call may
 only read the worktree, run read-only git and write that one file. Perch shows
 `git diff --stat` since the Run's base commit and the description, then waits:
 `/approve` pushes, `/quit` stops with nothing pushed, and anything else is not
@@ -366,7 +380,8 @@ backstop reaches it, the Run pauses and asks you to `raise <USD>` the cap for th
 or `stop`; `perch resume` asks again. An Attempt stopped by the cap is not an Escalation
 strike; it reruns from the Ticket's Checkpoint. A Stage other than implement that the
 backstop stops reruns on `perch resume`. The end-of-Run report lists, per Stage
-and slot: calls, tokens in (including cache) and out, the cache share, Escalations,
+and slot: calls, tokens in (including cache) and out, the cache share, Escalations
+(counted on the slot that failed, or for a Local short call on the slot it escalated to),
 Cloud cost and duration, then the total Cloud cost and the avoided-spend estimate.
 
 Grill and spec have only file and Skill tools: shell execution, sub-agents, MCP and web tools

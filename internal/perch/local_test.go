@@ -145,12 +145,17 @@ func (c *colibri) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			output = len(text)/4 + 1
 		}
+		stop := "end_turn"
+		if output >= body.MaxTokens {
+			stop, output = "max_tokens", body.MaxTokens
+			text = text[:min(len(text), 4*body.MaxTokens)]
+		}
 		seconds := float64(input)/c.prefill + float64(output)/c.decode
 		c.clock.Advance(time.Duration(seconds*float64(time.Second)) + extra)
 		json.NewEncoder(w).Encode(map[string]any{
 			"id": "msg_fixture", "type": "message", "role": "assistant", "model": c.model,
 			"content":     []any{map[string]any{"type": "text", "text": text}},
-			"stop_reason": "end_turn", "usage": map[string]any{"input_tokens": input, "output_tokens": output},
+			"stop_reason": stop, "usage": map[string]any{"input_tokens": input, "output_tokens": output},
 		})
 	default:
 		http.NotFound(w, r)
@@ -390,12 +395,23 @@ type localRun struct {
 
 // newLocalProject is a Project whose machine config prices the workhorse
 // slot and points at a fake external Local endpoint.
+// skillsFixture holds the sections of the pinned Skills that Local short
+// calls read.
+func skillsFixture(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs("../../testdata/fixtures/skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func newLocalProject(t *testing.T, extra string) (string, string, *colibri, *steppedClock) {
 	t.Helper()
 	project, config := newPlanProject(t)
 	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n"+
 		"[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\ninput_price = 3\noutput_price = 15\n"+
-		"[slots.fast]\nmodel = \"claude-haiku-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+		"[slots.fast]\nmodel = \"claude-haiku-5-5\"\n"+fmt.Sprintf("[skills]\ndirectory = %q\n", skillsFixture(t)))
 	clock := &steppedClock{now: time.Unix(100, 0)}
 	endpoint := newColibri(t, clock)
 	useLocal(t, config, endpoint.url, extra)
@@ -405,7 +421,7 @@ func newLocalProject(t *testing.T, extra string) (string, string, *colibri, *ste
 func runLocalFeature(t *testing.T, extra string, tickets map[string]string, cloudRatings []string, reply func(string) (string, time.Duration, int)) localRun {
 	t.Helper()
 	project, config, endpoint, clock := newLocalProject(t, extra)
-	endpoint.reply = reply
+	endpoint.reply = localReplies{rate: reply}.reply
 	return runFeature(t, project, config, endpoint, clock, tickets, cloudRatings)
 }
 
@@ -466,12 +482,19 @@ func TestFeatureRatesTicketsWithLocalShortCallsOnTheLightTier(t *testing.T) {
 		input += len(call.Prompt) / 4
 	}
 	output = (len("easy: one module")/4 + 1) + (len("hard: touches concurrency")/4 + 1)
+	// The Standards findings and the PR text are Local short calls too.
+	runInput, runOutput := input, output+(len("## Standards\n\n"+localFindings)/4+1)+(len(localPR)/4+1)
+	for _, kind := range []string{standardsPrompt, prPrompt} {
+		for _, call := range localCalls(run.endpoint.calls(), kind) {
+			runInput += len(call.Prompt) / 4
+		}
+	}
 	out := run.terminal.output.String()
 	for _, want := range []string{
 		"Local endpoint: " + run.endpoint.url + " serves qwen36-35b with a 65536-token context; prefill 160 tok/s, decode 8.0 tok/s: Tier light.",
 		fmt.Sprintf("rate: local qwen36-35b, 2 calls, %d input tokens, %d output tokens", input, output),
-		fmt.Sprintf("Local endpoint: 2 calls, %d input tokens, %d output tokens.", input, output),
-		fmt.Sprintf("Avoided spend: $%.4f (Local tokens at workhorse rates)", float64(input)*3/1e6+float64(output)*15/1e6),
+		fmt.Sprintf("Local endpoint: 4 calls, %d input tokens, %d output tokens.", runInput, runOutput),
+		fmt.Sprintf("Avoided spend: $%.4f (Local tokens at workhorse rates)", float64(runInput)*3/1e6+float64(runOutput)*15/1e6),
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
@@ -519,7 +542,7 @@ func TestFeatureSendsARatingThatDoesNotFitToFast(t *testing.T) {
 			if tt.context != 0 {
 				endpoint.context = tt.context
 			}
-			endpoint.reply = rateByTitle
+			endpoint.reply = localReplies{rate: rateByTitle}.reply
 			run := runFeature(t, project, config, endpoint, clock, tickets, []string{"medium: several files"})
 
 			if run.err != nil {
@@ -564,6 +587,8 @@ func TestFeatureEscalatesAFailedLocalRatingOnceToFast(t *testing.T) {
 			"hard: concurrency", "**Rating:** hard — concurrency", "deadline of 1m16s exceeded", true},
 		{"unparseable on fast too", func(string) (string, time.Duration, int) { return "No idea.", 0, 0 },
 			"Still no idea.", "**Rating:** medium — unparseable rating, treated as medium", "failed check: No idea.", true},
+		{"cut off at max_tokens", func(string) (string, time.Duration, int) { return "easy: " + strings.Repeat("one module ", 100), 0, 0 },
+			"easy: small", "**Rating:** easy — small", "reply cut off at the 128-token limit", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tickets, _ := oneTicket("")
@@ -585,6 +610,9 @@ func TestFeatureEscalatesAFailedLocalRatingOnceToFast(t *testing.T) {
 			want := "Escalation: rate Ticket 01 on the Local model: " + tt.reason + "; escalated to fast"
 			if !strings.Contains(out, want) || !strings.Contains(out, "rate: local qwen36-35b, 1 call,") || !strings.Contains(out, "rate: fast, 1 call,") {
 				t.Fatalf("report lacks %q or the per-route calls:\n%s", want, out)
+			}
+			if !regexp.MustCompile(`(?m)^rate  fast  1 call  .*  1 Escalation  `).MatchString(out) {
+				t.Errorf("the run report's rate row lacks the Escalation:\n%s", out)
 			}
 			runDir := filepath.Join(run.project, ".perch/runs/add-rate-limiting")
 			var state struct {

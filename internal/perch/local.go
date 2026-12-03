@@ -331,7 +331,9 @@ func identify(ctx context.Context, config *localConfig) (string, int, error) {
 
 // localReply is one /v1/messages exchange.
 type localReply struct {
-	Text       string
+	Text string
+	// Truncated is a reply cut off at max_tokens.
+	Truncated  bool
 	Usage      Usage
 	Transcript []byte
 }
@@ -380,7 +382,8 @@ func message(ctx context.Context, config *localConfig, model, prompt string, max
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
-		Usage struct {
+		StopReason string `json:"stop_reason"`
+		Usage      struct {
 			Input  int64 `json:"input_tokens"`
 			Output int64 `json:"output_tokens"`
 		} `json:"usage"`
@@ -395,6 +398,7 @@ func message(ctx context.Context, config *localConfig, model, prompt string, max
 		}
 	}
 	reply.Text = strings.Join(text, "")
+	reply.Truncated = parsed.StopReason == "max_tokens"
 	reply.Usage = Usage{Input: parsed.Usage.Input, Output: parsed.Usage.Output}
 	return reply, nil
 }
