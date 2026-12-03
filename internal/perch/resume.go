@@ -14,13 +14,13 @@ import (
 // featureRun identifies one Run: its branch perch/<slug>, worktree and Run
 // directory, and the description the model sees.
 type featureRun struct {
-	project, slug, worktree, runDir string
-	description                     string
-	resumed                         bool
+	slug, worktree, runDir string
+	description            string
+	resumed                bool
 }
 
 func newFeatureRun(project, slug, description string, resumed bool) featureRun {
-	return featureRun{project: project, slug: slug, description: description, resumed: resumed,
+	return featureRun{slug: slug, description: description, resumed: resumed,
 		worktree: filepath.Join(project, ".perch", "worktrees", slug),
 		runDir:   filepath.Join(project, ".perch", "runs", slug)}
 }
@@ -236,18 +236,24 @@ func reconcileWorktree(ctx context.Context, options Options, worktree string) er
 // answersSoFar is appended to a rerun interactive Stage's prompt so the
 // developer isn't asked again what they already answered.
 func answersSoFar(state runState, stage string) string {
-	var answered []exchange
-	for _, e := range state.Dialogue {
-		if e.Stage == stage && e.Answer != "" {
-			answered = append(answered, e)
-		}
-	}
-	if len(answered) == 0 {
+	answers := answered(state, stage)
+	if len(answers) == 0 {
 		return ""
 	}
-	data, err := json.MarshalIndent(answered, "", "  ")
+	data, err := json.MarshalIndent(answers, "", "  ")
 	if err != nil {
 		return ""
 	}
 	return "\n\nThe Run was interrupted. Answers so far:\n" + string(data)
+}
+
+// answered lists the Stage's questions that have an answer, in order.
+func answered(state runState, stage string) []exchange {
+	var answers []exchange
+	for _, e := range state.Dialogue {
+		if e.Stage == stage && e.Answer != "" {
+			answers = append(answers, e)
+		}
+	}
+	return answers
 }

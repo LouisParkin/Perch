@@ -28,7 +28,8 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		return checkBedrockHere(ctx)
 	}
 	feature := len(args) == 2 && args[0] == "feature" && strings.TrimSpace(args[1]) != ""
-	if !feature && !(args0(args) == "resume" && len(args) <= 2) {
+	resume := len(args) >= 1 && len(args) <= 2 && args[0] == "resume"
+	if !feature && !resume {
 		return fmt.Errorf("usage: perch init | perch feature \"<description>\" | perch resume [<run>]")
 	}
 	if options.Runner == nil || options.Terminal == nil || options.Clock == nil {
@@ -114,13 +115,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	var grilled []exchange
-	for _, e := range state.Dialogue {
-		if e.Stage == "grill" {
-			grilled = append(grilled, e)
-		}
-	}
-	dialogue, err := json.MarshalIndent(grilled, "", "  ")
+	dialogue, err := json.MarshalIndent(answered(state, "grill"), "", "  ")
 	if err != nil {
 		return err
 	}
@@ -142,13 +137,6 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		return err
 	}
 	return options.Terminal.Show("Later Stages are not implemented yet.\n")
-}
-
-func args0(args []string) string {
-	if len(args) == 0 {
-		return ""
-	}
-	return args[0]
 }
 
 // startRun creates a new Run: its directory, lock, worktree and start
