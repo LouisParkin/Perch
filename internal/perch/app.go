@@ -97,6 +97,10 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 		state.Tier, state.Local = snapshot.Tier, snapshot.Local
+	} else if state.Local != nil && state.Local.Unavailable == "" && config.Local != nil {
+		if err := checkResumedSnapshot(ctx, config, state.Local, options, redact); err != nil {
+			return err
+		}
 	}
 	if err := saveState(stateFile, state, redact); err != nil {
 		return err
@@ -369,4 +373,26 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 		}
 		turn, turnErr = options.Runner.Continue(ctx, request, turn.SessionID, answer)
 	}
+}
+
+// checkResumedSnapshot keeps a resumed Run on the Local model it measured.
+// The managed colibri compares what it serves before every Local call; an
+// external endpoint is checked once here.
+func checkResumedSnapshot(ctx context.Context, config machineConfig, snapshot *localSnapshot, options Options, redact func(string) string) error {
+	if managed := config.Local.managed; managed != nil {
+		measured := snapshot.localMeasurement
+		managed.measured = &measured
+		return nil
+	}
+	model, contextLength, err := identify(ctx, config.Local)
+	switch {
+	case err != nil:
+		snapshot.Unavailable = redact(err.Error())
+	case model != snapshot.Model || contextLength != snapshot.Context:
+		snapshot.Unavailable = fmt.Sprintf("%s now serves %s with a %d-token context, not the measured %s with a %d-token context",
+			config.Local.name(), model, contextLength, snapshot.Model, snapshot.Context)
+	default:
+		return nil
+	}
+	return options.Terminal.Show(redact(fmt.Sprintf("Local endpoint became unavailable (%s); this Run uses the cloud-only Tier.\n", snapshot.Unavailable)))
 }
