@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -36,6 +35,18 @@ func initMachine(ctx context.Context, options Options, config machineConfig, con
 				return "", err
 			}
 			return status + ".", nil
+		}},
+		{"Project", func(ctx context.Context, options Options) (string, error) {
+			skills := config.Skills.Directory
+			if !filepath.IsAbs(skills) {
+				// A machine config that failed to load has no Skills default
+				// yet; the Project needs only the Skills, not credentials.
+				var err error
+				if skills, err = skillsDirectory(pinnedSkills); err != nil {
+					return "", err
+				}
+			}
+			return setUpProject(ctx, options, skills)
 		}},
 	}
 	var failures []error
@@ -79,10 +90,14 @@ func ensureClaudeCode(ctx context.Context, options Options) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !slices.Contains(testedClaudeVersions, version) {
+	supported, verified := claudeVersionSupport(version)
+	if !supported {
 		return "", fmt.Errorf("Claude Code %s is installed, but this Perch release supports %s; "+
 			"run `claude install %s` to switch versions (Perch does not change an existing installation)",
 			version, supportedClaudeVersions(), installClaudeVersion)
+	}
+	if !verified {
+		return fmt.Sprintf("%s, supported as a %s patch release; not verified with this Perch release.", version, claudeVersionLine()), nil
 	}
 	return fmt.Sprintf("%s, supported.", version), nil
 }

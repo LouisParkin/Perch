@@ -67,13 +67,11 @@ func preflight(ctx context.Context, project, base string) (err error) {
 		{dir, "base commit"},
 		{project, "developer checkout"},
 	} {
-		if _, err := gitCommand(ctx, checkout.directory, "check-ignore", "--quiet", ".perch/"); err != nil {
+		if err := ignoresRunState(ctx, checkout.directory); err != nil {
 			return fmt.Errorf("the %s must ignore .perch/ before starting a Run: %w", checkout.name, err)
 		}
 	}
-	var config struct {
-		Commands commands `toml:"commands"`
-	}
+	var config projectConfig
 	data, err := os.ReadFile(filepath.Join(dir, ".perch.toml"))
 	if err == nil {
 		if err := toml.Unmarshal(data, &config); err != nil {
@@ -94,6 +92,12 @@ func preflight(ctx context.Context, project, base string) (err error) {
 		return fmt.Errorf("Project tests failed on base commit %s: %w\n%s", base, err, output)
 	}
 	return nil
+}
+
+// ignoresRunState fails unless git in dir ignores the .perch/ Run state.
+func ignoresRunState(ctx context.Context, dir string) error {
+	_, err := gitCommand(ctx, dir, "check-ignore", "--quiet", ".perch/")
+	return err
 }
 
 func checkpoint(ctx context.Context, worktree, stage string, trailers ...string) error {
