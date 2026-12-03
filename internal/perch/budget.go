@@ -145,11 +145,11 @@ func (b *budgetRunner) check(ctx context.Context) error {
 }
 
 func (b *budgetRunner) charge(stage, slot string, usage Usage, elapsed time.Duration) {
-	price := b.config.Slots[slot]
-	cost := (float64(usage.Input)*price.InputPrice +
-		float64(usage.CacheCreation)*price.InputPrice*cacheWriteFactor +
-		float64(usage.CacheRead)*price.InputPrice*cacheReadFactor +
-		float64(usage.Output)*price.OutputPrice) / 1e6
+	price, _ := b.config.price(slot)
+	cost := (float64(usage.Input)*price.input +
+		float64(usage.CacheCreation)*price.input*cacheWriteFactor +
+		float64(usage.CacheRead)*price.input*cacheReadFactor +
+		float64(usage.Output)*price.output) / 1e6
 	b.state.Cost += cost
 	for i := range b.state.Ledger {
 		if e := &b.state.Ledger[i]; e.Stage == stage && e.Slot == slot {

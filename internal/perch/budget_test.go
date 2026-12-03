@@ -2,21 +2,24 @@ package perch_test
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
-// pricedSession prices only workhorse, so the cap is reached during implement:
-// plan costs $0.06 and each implement Attempt $0.15 (see planRunner usage).
+// pricedSession prices every slot at $1000 per million tokens, so a token
+// costs $0.001: grill, spec, plan and rate cost $0.161 together, and each
+// implement Attempt $0.15 (see planRunner and the spec fixtures' usage).
 func pricedSession(t *testing.T, cap string) session {
 	s := newSession(t)
+	const price = "input_price = 1000.0\noutput_price = 1000.0\n"
 	write(t, s.config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n"+
 		"[budget]\ncap = "+cap+"\n"+
-		"[slots.frontier]\nmodel = \"claude-opus-5-5\"\n"+
-		"[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\ninput_price = 1000.0\noutput_price = 1000.0\n"+
-		"[slots.fast]\nmodel = \"claude-haiku-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+		"[slots.frontier]\nmodel = \"claude-opus-5-5\"\n"+price+
+		"[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\n"+price+
+		"[slots.fast]\nmodel = \"claude-haiku-5-5\"\n"+price+"[skills]\ndirectory = \"/fixture/skills\"\n")
 	return s
 }
 
@@ -30,11 +33,11 @@ func TestFeaturePausesAtTheSpendingCapWithoutAStrikeAndResumes(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "spending cap") {
 		t.Fatalf("want the Run paused at the spending cap, got %v", err)
 	}
-	if !strings.Contains(terminal.output.String(), "Spending cap of $0.20 reached: $0.21 spent") {
+	if !strings.Contains(terminal.output.String(), "Spending cap of $0.20 reached: $0.31 spent") {
 		t.Fatalf("the developer was not asked at the cap:\n%s", terminal.output.String())
 	}
-	if got := first.implements[0].MaxBudgetUSD; got < 0.139 || got > 0.141 {
-		t.Fatalf("want --max-budget-usd at the remaining $0.14, got %v", got)
+	if got := first.implements[0].MaxBudgetUSD; got < 0.0389 || got > 0.0391 {
+		t.Fatalf("want --max-budget-usd at the remaining $0.039, got %v", got)
 	}
 
 	second := newPlanRunner(t, tickets, ratings...)
@@ -57,7 +60,7 @@ func TestFeaturePausesAtTheSpendingCapWithoutAStrikeAndResumes(t *testing.T) {
 	for _, want := range []string{
 		"Run report:",
 		"implement  workhorse  2 calls  200 in  100 out  cache 0%  0 Escalations  $0.30",
-		"Cloud cost: $0.36",
+		"Cloud cost: $0.46",
 		"Avoided spend: $0.00",
 	} {
 		if !strings.Contains(output, want) {
@@ -82,5 +85,58 @@ func TestFeatureReportsCacheShareAndPricesCacheReads(t *testing.T) {
 	// 100 input + 300 cache reads at 0.1× + 50 output, at $1000 per million.
 	if !strings.Contains(terminal.output.String(), "implement  workhorse  1 call  400 in  50 out  cache 75%  0 Escalations  $0.18") {
 		t.Fatalf("report lacks the cache share or cache pricing:\n%s", terminal.output.String())
+	}
+}
+
+func TestFeatureRejectsAnUnpricedCloudSlotUpFront(t *testing.T) {
+	for _, tt := range []struct{ name, config, want, unwanted string }{
+		{"api-key with a non-default model", "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n" +
+			"[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[slots.workhorse]\nmodel = \"claude-sonnet-4-5\"\n",
+			"slots.workhorse.input_price and slots.workhorse.output_price", "slots.frontier"},
+		{"Bedrock", "[cloud]\nauth = \"bedrock\"\nregion = \"eu-west-1\"\n" +
+			"[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\ninput_price = 4.0\noutput_price = 20.0\n" +
+			"[slots.workhorse]\nmodel = \"eu.anthropic.claude-sonnet-5-5\"\ninput_price = 2.0\n" +
+			"[slots.fast]\nmodel = \"eu.anthropic.claude-haiku-5-5\"\n",
+			"slots.workhorse.output_price, slots.fast.input_price and slots.fast.output_price", "slots.frontier"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSession(t)
+			write(t, s.config, tt.config+"[skills]\ndirectory = \"/fixture/skills\"\n")
+			runner := newPlanRunner(t, nil)
+
+			_, err := s.execute(context.Background(), runner, throughPlan, "feature", "Add rate limiting")
+
+			if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), tt.unwanted) {
+				t.Fatalf("want a config error naming %s, got %v", tt.want, err)
+			}
+			if _, err := os.Stat(s.worktree()); !os.IsNotExist(err) {
+				t.Fatal("the Run started before the config error")
+			}
+		})
+	}
+}
+
+func TestFeaturePricesTheDefaultModelsAtListPrices(t *testing.T) {
+	s := newSession(t)
+	runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
+	runner.rateUsage = &perch.Usage{Input: 1_000_000, Output: 200_000}
+	million := &perch.Usage{Input: 1_000_000, Output: 100_000}
+	workhorse, frontier := green("limiter.go"), green("handler.go")
+	workhorse.usage, frontier.usage = million, million
+	runner.attempts = []attempt{workhorse, frontier}
+
+	terminal, err := s.execute(context.Background(), runner, throughPlan, "feature", "Add rate limiting")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"rate  fast  2 calls  2000000 in  400000 out  cache 0%  0 Escalations  $0.40",
+		"implement  workhorse  1 call  1000000 in  100000 out  cache 0%  0 Escalations  $3.00",
+		"implement  frontier  1 call  1000000 in  100000 out  cache 0%  0 Escalations  $6.00",
+	} {
+		if !strings.Contains(terminal.output.String(), want) {
+			t.Errorf("report lacks %q:\n%s", want, terminal.output.String())
+		}
 	}
 }

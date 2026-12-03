@@ -151,7 +151,7 @@ report lists each Ticket's outcome and the Escalation history.
 An Attempt that changes nothing while the tests pass pauses the Run and asks whether to
 `mark done` (an empty Checkpoint), `another attempt` or `escalate`.
 
-**Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
+**Cloud calls cost money.** Perch pauses at the spending cap (see below).
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured
 Cloud model, including any secrets you enter. Do not include credentials you do
 not want to disclose to that Provider. Redaction protects Perch's saved Run
@@ -180,18 +180,28 @@ asked again. Losing `state.json` loses report detail, never progress.
 ### Spending cap and cost report
 
 Perch prices every Cloud call itself, as token usage × the slot's configured price, and
-keeps the ledger in the Run. Set each slot's prices from your Provider's price list, in
-USD per million tokens; an unpriced slot counts as $0. Cache writes are priced at 1.25×
-and cache reads at 0.1× the input price.
+keeps the ledger in the Run. Prices are USD per million tokens. With `auth = "api-key"`,
+the default models have built-in Anthropic list prices:
+
+| Model | Input | Output |
+| --- | --- | --- |
+| `claude-opus-5-5` | 4.00 | 20.00 |
+| `claude-sonnet-5-5` | 2.00 | 10.00 |
+| `claude-haiku-5-5` | 0.10 | 0.50 |
+
+Any other model, including every Bedrock model ID or inference-profile ARN, needs
+`input_price` and `output_price` from your Provider's price list; `perch feature` refuses
+to start while a slot is unpriced. Configured prices win over the built-in ones. Cache
+writes are priced at 1.25× and cache reads at 0.1× the input price.
 
 ```toml
 [budget]
 cap = 10.0 # USD per Run; the default is 10
 
 [slots.workhorse]
-model = "claude-sonnet-5-5"
-input_price = 0.0  # from your price list
-output_price = 0.0
+model = "eu.anthropic.claude-sonnet-5-5"
+input_price = 2.0  # from your price list
+output_price = 10.0
 ```
 
 A committed `.perch.toml` may set its own `[budget] cap`, which wins over the machine
