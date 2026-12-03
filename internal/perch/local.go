@@ -212,48 +212,62 @@ func saveMeasurement(m localMeasurement) error {
 	return updateLocalState(func(state *localState) { state.localMeasurement = m })
 }
 
-// acquireLocal runs the identity check and returns the endpoint's measured
-// Tier, measuring and saving it when the endpoint is new, has changed, or
-// remeasure is set. An unavailable endpoint (the cloud-only Tier, with
-// nothing sent to it beyond the identity check) is reported through
-// unavailable; err is a failure to save the measurement.
-func acquireLocal(ctx context.Context, config *localConfig, clock Clock, remeasure bool) (m localMeasurement, fresh bool, unavailable, err error) {
-	m, fresh, unavailable = measureLocal(ctx, config, clock, remeasure)
-	if unavailable == nil && fresh {
-		if err := saveMeasurement(m); err != nil {
-			return m, fresh, nil, fmt.Errorf("save the measured Tier: %w", err)
-		}
-	}
-	return m, fresh, unavailable, nil
+// localAcquisition is the endpoint's measured Tier, or why it is unavailable
+// (the cloud-only Tier, with nothing sent to it beyond the identity check).
+type localAcquisition struct {
+	localMeasurement
+	// Fresh says the Tier was measured now rather than loaded.
+	Fresh       bool
+	Unavailable error
 }
 
-func measureLocal(ctx context.Context, config *localConfig, clock Clock, remeasure bool) (localMeasurement, bool, error) {
+func (a localAcquisition) unavailableStatus(config *localConfig) string {
+	return fmt.Sprintf("%s is unavailable (%v)", config.name(), a.Unavailable)
+}
+
+// acquireLocal runs the identity check and returns the endpoint's measured
+// Tier, measuring and saving it when the endpoint is new, has changed, or
+// remeasure is set. An unavailable endpoint is not an error; err is a
+// failure to save the measurement.
+func acquireLocal(ctx context.Context, config *localConfig, clock Clock, remeasure bool) (localAcquisition, error) {
+	a := measureLocal(ctx, config, clock, remeasure)
+	if a.Unavailable == nil && a.Fresh {
+		if err := saveMeasurement(a.localMeasurement); err != nil {
+			return a, fmt.Errorf("save the measured Tier: %w", err)
+		}
+	}
+	return a, nil
+}
+
+func measureLocal(ctx context.Context, config *localConfig, clock Clock, remeasure bool) localAcquisition {
 	managed := config.managed != nil
+	unavailable := func(err error) localAcquisition {
+		return localAcquisition{localMeasurement: localMeasurement{URL: config.URL, Managed: managed, Tier: tierCloudOnly}, Unavailable: err}
+	}
 	if managed {
 		release, err := config.managed.use(ctx)
 		if err != nil {
-			return localMeasurement{Managed: true, Tier: tierCloudOnly}, false, err
+			return unavailable(err)
 		}
 		defer release()
 	}
-	m := localMeasurement{URL: config.URL, Managed: managed, Tier: tierCloudOnly}
 	model, contextLength, err := identify(ctx, config)
 	if err != nil {
-		return m, false, err
+		return unavailable(err)
 	}
-	m.Model, m.Context = model, contextLength
+	m := localMeasurement{URL: config.URL, Managed: managed, Model: model, Context: contextLength}
 	if saved, ok := loadMeasurement(); ok && !remeasure && saved.Managed == managed && (managed || saved.URL == m.URL) &&
 		saved.Model == m.Model && saved.Context == m.Context {
 		saved.URL = m.URL
 		saved.Tier = config.Thresholds.tier(saved)
-		return saved, false, nil
+		return localAcquisition{localMeasurement: saved}
 	}
 	m.Prefill, m.Decode, err = benchmark(ctx, config, model, clock)
 	if err != nil {
-		return localMeasurement{URL: config.URL, Managed: managed, Tier: tierCloudOnly}, false, err
+		return unavailable(err)
 	}
 	m.Tier = config.Thresholds.tier(m)
-	return m, true, nil
+	return localAcquisition{localMeasurement: m, Fresh: true}
 }
 
 func localRequest(ctx context.Context, config *localConfig, method, path string, body []byte) (*http.Response, error) {
@@ -322,8 +336,8 @@ type localReply struct {
 	Transcript []byte
 }
 
-// errLocalUnavailable marks a call the endpoint did not answer, as opposed
-// to one it answered badly.
+// errLocalUnavailable marks a call the endpoint did not answer or failed
+// with a 5xx, as opposed to one it answered badly or rejected.
 var errLocalUnavailable = errors.New("Local endpoint unavailable")
 
 func message(ctx context.Context, config *localConfig, model, prompt string, maxTokens int) (localReply, error) {
@@ -353,8 +367,13 @@ func message(ctx context.Context, config *localConfig, model, prompt string, max
 		}
 		return reply, fmt.Errorf("%w: %v", errLocalUnavailable, err)
 	}
-	if response.StatusCode != http.StatusOK {
+	switch {
+	case response.StatusCode >= 500:
 		return reply, fmt.Errorf("%w: /v1/messages answered %s", errLocalUnavailable, response.Status)
+	case response.StatusCode != http.StatusOK:
+		// A 4xx (such as a prompt over the context) rejects this call, not
+		// the endpoint.
+		return reply, fmt.Errorf("/v1/messages answered %s", response.Status)
 	}
 	var parsed struct {
 		Content []struct {
