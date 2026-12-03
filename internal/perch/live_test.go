@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,8 +17,11 @@ import (
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
-// This paid acceptance check runs every Stage and stops at deliver, without pushing.
-func TestLiveFeatureGrillAndSpec(t *testing.T) {
+// This paid acceptance check runs every Stage, is interrupted before implement
+// and resumed. With PERCH_LIVE_DELIVER=1 it pushes a throwaway base branch and
+// the Run to LouisParkin/perch-demo-api and opens a real draft PR; otherwise it
+// delivers to a local bare remote and stops at the deliver approval.
+func TestLiveFeatureEndToEnd(t *testing.T) {
 	if os.Getenv("PERCH_LIVE") != "1" {
 		t.Skip("set PERCH_LIVE=1 to make paid Bedrock calls")
 	}
@@ -37,10 +41,18 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 		t.Fatalf("clone public demo Project: %v: %s", err, output)
 	}
 	sourceCommit := git(t, project, "rev-parse", "HEAD")
-	// Never push to the demo repository, even if deliver is approved.
-	remote := filepath.Join(t.TempDir(), "remote.git")
-	git(t, project, "init", "-q", "--bare", remote)
-	git(t, project, "remote", "set-url", "origin", remote)
+	deliver := os.Getenv("PERCH_LIVE_DELIVER") == "1"
+	var forge perch.Forge = &recordingForge{t: t}
+	if deliver {
+		// A throwaway base branch keeps the demo repository's main untouched.
+		git(t, project, "remote", "set-url", "origin", "git@github.com:LouisParkin/perch-demo-api.git")
+		git(t, project, "checkout", "-q", "-b", fmt.Sprintf("perch-live-%d", time.Now().Unix()))
+		forge = &perch.GitHubForge{}
+	} else {
+		remote := filepath.Join(t.TempDir(), "remote.git")
+		git(t, project, "init", "-q", "--bare", remote)
+		git(t, project, "remote", "set-url", "origin", remote)
+	}
 	git(t, project, "config", "user.name", "Perch Acceptance")
 	git(t, project, "config", "user.email", "perch@example.invalid")
 	ignore := filepath.Join(project, ".gitignore")
@@ -53,7 +65,7 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	git(t, project, "add", ".gitignore", ".perch.toml")
 	git(t, project, "commit", "-qm", "Configure disposable acceptance Project")
 	// A Run refuses to start unless its base commit is on origin's base branch.
-	git(t, project, "push", "-q", "origin", "HEAD")
+	git(t, project, "push", "-q", "-u", "origin", "HEAD")
 	base := git(t, project, "rev-parse", "HEAD")
 
 	config := filepath.Join(t.TempDir(), "config.toml")
@@ -84,21 +96,50 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	var output strings.Builder
 	runner := &liveRecorder{t: t, runner: &perch.ClaudeRunner{}, capture: capture, tree: base + "^{tree}", base: base}
 	const revision = "Make the HTTP test seams explicitly cover independent client limits, Retry-After, and rejected requests not incrementing Visits. Retain the agreed scope."
-	forge := &recordingForge{t: t}
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Minute)
 	defer cancel()
-	err = perch.Execute(ctx, []string{"feature", "add per-client rate limiting"}, perch.Options{
+	// The deliberate interruption: the Run is cancelled as its first implement
+	// Attempt starts, like a Ctrl-C, and a new perch process resumes it.
+	first, interrupt := context.WithCancel(ctx)
+	runner.interrupt = interrupt
+	err = perch.Execute(first, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n/quit\n"), &output, editor), Clock: perch.WallClock{},
+		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &output, editor), Clock: perch.WallClock{},
 		Forge: forge,
 	})
-	if err == nil || !strings.Contains(err.Error(), "deliver stopped without approval") {
-		t.Fatalf("live Run did not stop at deliver: %v\n%s", err, output.String())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("live Run was not interrupted at implement: %v\n%s", err, output.String())
 	}
-	if len(forge.calls) != 0 || git(t, project, "ls-remote", "origin", "refs/heads/perch/*") != "" {
-		t.Fatal("live Run delivered without approval")
+	approval := "/quit\n"
+	if deliver {
+		approval = "/approve\n"
 	}
+	err = perch.Execute(ctx, []string{"resume"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner,
+		Terminal: perch.NewConsole(strings.NewReader(approval), &output, editor), Clock: perch.WallClock{},
+		Forge: forge,
+	})
 	t.Log(output.String())
+	if deliver {
+		if err != nil {
+			t.Fatalf("live Run did not deliver: %v", err)
+		}
+		if !regexp.MustCompile(`https://github\.com/LouisParkin/perch-demo-api/pull/\d+`).MatchString(output.String()) {
+			t.Fatal("live Run reported no draft PR")
+		}
+	} else {
+		if err == nil || !strings.Contains(err.Error(), "deliver stopped without approval") {
+			t.Fatalf("live Run did not stop at deliver: %v", err)
+		}
+		if git(t, project, "ls-remote", "origin", "refs/heads/perch/*") != "" {
+			t.Fatal("live Run delivered without approval")
+		}
+	}
+	for _, want := range []string{"Resuming Run perch/add-per-client-rate-limiting", "Run report:", "Cloud cost: $", "Avoided spend: $"} {
+		if !strings.Contains(output.String(), want) && (deliver || want == "Resuming Run perch/add-per-client-rate-limiting") {
+			t.Fatalf("live Run output lacks %q", want)
+		}
+	}
 	if got := git(t, project, "rev-parse", "HEAD"); got != base {
 		t.Fatal("live Run changed the developer checkout")
 	}
@@ -110,7 +151,11 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if !strings.Contains(changed, "GLOSSARY.md") || !strings.Contains(changed, "docs/adr/") {
 		t.Fatalf("live grill did not record both design artifacts: %s", changed)
 	}
-	for _, stage := range []string{"grill", "spec", "plan"} {
+	stages := []string{"grill", "spec", "plan", "implement/01", "review", "fix"}
+	if deliver {
+		stages = append(stages, "deliver")
+	}
+	for _, stage := range stages {
 		if !strings.Contains(git(t, worktree, "log", "--format=%B"), "Perch-Checkpoint: "+stage) {
 			t.Fatalf("live %s was not checkpointed", stage)
 		}
@@ -120,7 +165,7 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 		t.Fatal("live revised Spec was not shown and committed")
 	}
 	metadata, err := json.MarshalIndent(map[string]any{
-		"description": "add per-client rate limiting", "answers": []string{answer, "/approve", revision, "/approve", "/approve"},
+		"description": "add per-client rate limiting", "answers": []string{answer, "/approve", revision, "/approve", "/approve", "(interrupted, resumed)", strings.TrimSpace(approval)},
 		"source_repo": "LouisParkin/perch-demo-api", "source_commit": sourceCommit,
 		"model": model, "turns": runner.calls, "output": output.String(),
 	}, "", "  ")
@@ -131,15 +176,22 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 }
 
 type liveRecorder struct {
-	t       *testing.T
-	runner  perch.StageRunner
-	capture string
-	tree    string
-	base    string
-	calls   int
+	t      *testing.T
+	runner perch.StageRunner
+	// interrupt, when set, cancels the Run as the first implement Attempt starts.
+	interrupt func()
+	capture   string
+	tree      string
+	base      string
+	calls     int
 }
 
 func (r *liveRecorder) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
+	if request.Stage == "implement" && r.interrupt != nil {
+		r.interrupt()
+		r.interrupt = nil
+		return perch.Turn{}, context.Canceled
+	}
 	turn, err := r.runner.Start(ctx, request)
 	r.record(request, turn)
 	return turn, err
