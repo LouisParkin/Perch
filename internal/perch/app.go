@@ -32,7 +32,8 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		return checkBedrockHere(ctx)
 	}
 	feature := len(args) == 2 && args[0] == "feature" && strings.TrimSpace(args[1]) != ""
-	if !feature && !(args0(args) == "resume" && len(args) <= 2) {
+	resume := len(args) >= 1 && len(args) <= 2 && args[0] == "resume"
+	if !feature && !resume {
 		return fmt.Errorf("usage: perch init [--remeasure] | perch feature \"<description>\" | perch resume [<run>]")
 	}
 	if options.Runner == nil || options.Terminal == nil || options.Forge == nil || options.Clock == nil {
@@ -48,6 +49,9 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	redact = config.redactor()
 	defer func() { err = errors.Join(err, closeLocal(ctx, config)) }()
 	if err := config.requireSlots(); err != nil {
+		return err
+	}
+	if err := config.requirePrices(); err != nil {
 		return err
 	}
 	project, err := gitCommand(ctx, options.Directory, "rev-parse", "--show-toplevel")
@@ -120,8 +124,8 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		return err
 	}
 	options.Runner = &budgetRunner{inner: options.Runner, config: config, cap: cap, state: &state,
-		options: options, stateFile: stateFile, redact: redact}
-	done, err := completedCheckpoints(ctx, run.worktree)
+		clock: options.Clock, terminal: options.Terminal, stateFile: stateFile, redact: redact}
+	done, _, err := runCheckpoints(ctx, run.worktree, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -136,13 +140,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	var grilled []exchange
-	for _, e := range state.Dialogue {
-		if e.Stage == "grill" {
-			grilled = append(grilled, e)
-		}
-	}
-	dialogue, err := json.MarshalIndent(grilled, "", "  ")
+	dialogue, err := json.MarshalIndent(answered(state, "grill"), "", "  ")
 	if err != nil {
 		return err
 	}
@@ -160,7 +158,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	if err := implementStage(ctx, config, request, options, runDir, &state, redact); err != nil {
+	if err := implementStage(ctx, config, request, options, runDir, &state, done, redact); err != nil {
 		return err
 	}
 	for _, stage := range []struct {
@@ -175,13 +173,6 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		}
 	}
 	return options.Terminal.Show(localSummary(config, state) + runReport(config, state))
-}
-
-func args0(args []string) string {
-	if len(args) == 0 {
-		return ""
-	}
-	return args[0]
 }
 
 // startRun creates a new Run: its directory, lock, worktree and start
@@ -200,7 +191,12 @@ func startRun(ctx context.Context, options Options, run featureRun, project stri
 			return nil, err
 		}
 	}
-	if err := preflight(ctx, project, base); err != nil {
+	head, err := gitCommand(ctx, project, "symbolic-ref", "--quiet", "HEAD")
+	baseBranch, onBranch := strings.CutPrefix(head, "refs/heads/")
+	if err != nil || !onBranch {
+		return nil, fmt.Errorf("start a Run on a branch: deliver opens the pull request into the branch the Run started from")
+	}
+	if err := preflight(ctx, project, base, baseBranch); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(run.runDir), 0700); err != nil {
@@ -222,7 +218,7 @@ func startRun(ctx context.Context, options Options, run featureRun, project stri
 		unlock()
 		return nil, err
 	}
-	if err := checkpoint(ctx, run.worktree, "start", "Perch-Description: "+string(description)); err != nil {
+	if err := checkpoint(ctx, run.worktree, "start", "Perch-Description: "+string(description), "Perch-Base: "+baseBranch); err != nil {
 		unlock()
 		return nil, err
 	}
@@ -366,15 +362,20 @@ func snapshotTier(ctx context.Context, config machineConfig, options Options, re
 	if saved, ok := loadMeasurement(); ok && saved.Managed && config.Local.managed != nil {
 		saved.URL, saved.Tier = "", config.Local.Thresholds.tier(saved)
 		state.Tier, state.Local = saved.Tier, &localSnapshot{localMeasurement: saved}
+		config.Local.managed.measured = &saved
 		return state, options.Terminal.Show(redact("Local endpoint: " + saved.String() + "\n"))
 	}
-	measured, _, unavailable, err := acquireLocal(ctx, config.Local, options.Clock, false)
+	acquired, err := acquireLocal(ctx, config.Local, options.Clock, false)
 	if err != nil {
 		return state, err
 	}
-	if unavailable != nil {
-		return state, options.Terminal.Show(redact(fmt.Sprintf("Local endpoint: %s is unavailable (%v); this Run uses the cloud-only Tier.\n", config.Local.name(), unavailable)))
+	if acquired.Unavailable != nil {
+		return state, options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus(config.Local) + "; this Run uses the cloud-only Tier.\n"))
 	}
+	measured := acquired.localMeasurement
 	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
+	if config.Local.managed != nil {
+		config.Local.managed.measured = &measured
+	}
 	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
 }

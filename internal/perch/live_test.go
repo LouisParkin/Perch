@@ -52,6 +52,8 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	write(t, filepath.Join(project, ".perch.toml"), "[commands]\ntest = \"go test ./...\"\n")
 	git(t, project, "add", ".gitignore", ".perch.toml")
 	git(t, project, "commit", "-qm", "Configure disposable acceptance Project")
+	// A Run refuses to start unless its base commit is on origin's base branch.
+	git(t, project, "push", "-q", "origin", "HEAD")
 	base := git(t, project, "rev-parse", "HEAD")
 
 	config := filepath.Join(t.TempDir(), "config.toml")
@@ -93,7 +95,7 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "deliver stopped without approval") {
 		t.Fatalf("live Run did not stop at deliver: %v\n%s", err, output.String())
 	}
-	if len(forge.calls) != 0 || git(t, project, "ls-remote", "origin") != "" {
+	if len(forge.calls) != 0 || git(t, project, "ls-remote", "origin", "refs/heads/perch/*") != "" {
 		t.Fatal("live Run delivered without approval")
 	}
 	t.Log(output.String())

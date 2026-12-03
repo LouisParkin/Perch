@@ -51,26 +51,14 @@ func splitPR(text string) (title, body string, err error) {
 	return title, body, nil
 }
 
-const prBrief = `Write the pull request description for this branch from the Tickets, the Spec summary and the diff summary below.
-Reply with the description only: the first line is "# <title>", a short title, then a blank line, then the body in this template:
-
-## Summary
-
-<diagram, diff-sketch, or tree>
-
-## Evidence
-
-- **Before:** <output/failing test run>
-  **After:** <output/passing test run>
-
-## Merge Danger
-
-**Door:** <one-way or two-way>
-
-**Blast Radius:** <one-word description>
-
-Skip preambles and keep prose brief. In Summary, show the smallest diff sketch, call tree or file tree that makes the change clear.
-A two-way door is cheap to roll back; destructive or hard-to-reverse changes are one-way doors.`
+// The rest of a Local PR-text prompt is the pr Skill's own template and
+// guidance (ADR-0004); Perch adds only the inputs and the reply format.
+const (
+	prBrief = `Write the pull request description for this branch from the Tickets, the Spec summary and the diff summary below,
+with the pr Skill's template and guidance below. You cannot read files or run commands.`
+	prReplyFormat = `Reply with the description only: the first line is "# <title>", a short title, then a blank line, then the body
+in the template.`
+)
 
 // prMaxTokens bounds a Local PR description.
 const prMaxTokens = 1024
@@ -111,42 +99,43 @@ func specSummary(spec string) string {
 // sends the PR text to the Local model; done is false when it belongs to the
 // pr Skill on fast.
 func prOnLocal(ctx context.Context, short *shortCalls, worktree, base string) (bool, error) {
-	if short.tier() == tierCloudOnly {
-		return false, nil
-	}
+	return short.standIn(ctx, func() (shortCall, bool, error) {
+		return prCall(ctx, short.base.SkillsDirectory, worktree, base)
+	}, func(reply string) error {
+		if err := os.WriteFile(filepath.Join(worktree, prPath(worktree)), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
+			return fmt.Errorf("deliver: write pr.md: %w", err)
+		}
+		return nil
+	})
+}
+
+func prCall(ctx context.Context, skills, worktree, base string) (shortCall, bool, error) {
 	stat, err := gitCommand(ctx, worktree, "diff", "--stat", base+"..HEAD")
 	if err != nil {
-		return false, err
+		return shortCall{}, false, err
 	}
 	// The pr Skill on fast reads the branch itself, so it can still describe
 	// a branch whose Tickets or Spec Perch can't read.
 	tickets, err := readTickets(worktree)
 	if err != nil {
-		return false, nil
+		return shortCall{}, false, nil
 	}
 	spec, err := readSpec(worktree)
 	if err != nil {
-		return false, nil
+		return shortCall{}, false, nil
+	}
+	template, guidance, ok := prTemplate(skills)
+	if !ok {
+		return shortCall{}, false, nil
 	}
 	var prompt strings.Builder
-	prompt.WriteString(prBrief + "\n\nTickets:\n")
+	fmt.Fprintf(&prompt, "%s\n\nThe template:\n%s\n\nThe guidance:\n%s\n\nTickets:\n", prBrief, template, guidance)
 	for _, t := range tickets {
 		fmt.Fprintf(&prompt, "- %s: %s\n", t.number, t.title)
 	}
-	fmt.Fprintf(&prompt, "\nSpec summary:\n%s\n\nDiff summary (git diff --stat %s..HEAD):\n%s\n", specSummary(spec), base, stat)
-	call := shortCall{stage: "deliver", name: "deliver-local", prompt: prompt.String(), maxTokens: prMaxTokens,
-		check: func(reply string) bool { _, _, err := splitPR(reply); return err == nil }}
-	if !short.routesLocal(call) {
-		return false, nil
-	}
-	reply, ok, err := short.onLocal(ctx, call)
-	if err != nil || !ok {
-		return false, err
-	}
-	if err := os.WriteFile(filepath.Join(worktree, prPath(worktree)), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
-		return false, fmt.Errorf("deliver: write pr.md: %w", err)
-	}
-	return true, nil
+	fmt.Fprintf(&prompt, "\nSpec summary:\n%s\n\nDiff summary (git diff --stat %s..HEAD):\n%s\n\n%s\n", specSummary(spec), base, stat, prReplyFormat)
+	return shortCall{stage: "deliver", name: "deliver-local", prompt: prompt.String(), maxTokens: prMaxTokens,
+		check: func(reply string) bool { _, _, err := splitPR(reply); return err == nil }}, true, nil
 }
 
 // draftPRText has pr.md written, by a Local short call when the Router
@@ -205,6 +194,13 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 	if err != nil {
 		return err
 	}
+	baseBranch, err := gitCommand(ctx, worktree, "log", "-1", "--format=%(trailers:key=Perch-Base,valueonly)", started)
+	if err != nil {
+		return err
+	}
+	if baseBranch == "" {
+		return fmt.Errorf("deliver: the start Checkpoint records no base branch")
+	}
 	text, report, err := draftPRText(ctx, config, request, options, runDir, state, redact, base)
 	if err != nil {
 		return err
@@ -229,7 +225,7 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 	if err != nil {
 		return err
 	}
-	instructions := fmt.Sprintf("/approve to push %s to %s and open a draft pull request, or /quit to stop with nothing pushed.\n", branch, deliverRemote)
+	instructions := fmt.Sprintf("/approve to push %s to %s and open a draft pull request into %s, or /quit to stop with nothing pushed.\n", branch, deliverRemote, baseBranch)
 	question := fmt.Sprintf("Diff summary (%s..HEAD):\n%s\n\nPull request description (%s):\n%s\n", base, stat, reviewed, text)
 	var pushed, committed bool
 	deliver := func() (string, error) {
@@ -237,7 +233,7 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 			return "", err
 		}
 		pushed = true
-		url, err := options.Forge.EnsureDraftPR(ctx, DraftPR{Directory: worktree, Remote: deliverRemote, Branch: branch,
+		url, err := options.Forge.EnsureDraftPR(ctx, DraftPR{Directory: worktree, Remote: deliverRemote, Branch: branch, Base: baseBranch,
 			Title: redact(title), Body: redact(body)})
 		if err != nil {
 			return "", fmt.Errorf("ensure a draft pull request: %w", err)

@@ -216,7 +216,7 @@ func TestFeatureRetriesAFailedLocalTicketSplitOnceOnWorkhorse(t *testing.T) {
 	}
 	out := run.terminal.output.String()
 	for _, want := range []string{"plan: local qwen3-coder-30b, 1 call,", "plan: workhorse, 1 call,",
-		`Escalation: plan on the Local model: plan: Ticket 01-limiter.md must start with the heading "# 01: <title>"; retried on workhorse`} {
+		`Escalation: plan on the Local model: plan: Ticket 01-limiter.md must start with the heading "# 01: <title>"; escalated to workhorse`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
 		}
@@ -294,7 +294,7 @@ func TestFeatureRetriesAFailedLocalStandardsSkillOnceOnFast(t *testing.T) {
 	}
 	out := run.terminal.output.String()
 	for _, want := range []string{"review-standards: local qwen3-coder-30b, 1 call,", "review-standards: fast, 1 call,",
-		"Escalation: review-standards on the Local model: review-standards: " + findings + " must have findings under a Markdown heading named 'Standards'; retried on fast"} {
+		"Escalation: review-standards on the Local model: review-standards: " + findings + " must have findings under a Markdown heading named 'Standards'; escalated to fast"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
 		}
@@ -342,7 +342,7 @@ func TestFeatureRunsLocalAgentStagesPastTheSpendingCap(t *testing.T) {
 	tickets, _ := oneTicket("")
 	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
 	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n"+
-		"[slots.frontier]\nmodel = \"claude-opus-5-5\"\ninput_price = 10\n[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\n"+
+		"[slots.frontier]\nmodel = \"claude-opus-5-5\"\ninput_price = 10\noutput_price = 50\n[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\n"+
 		"[slots.fast]\nmodel = \"claude-haiku-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 	clock := &steppedClock{now: time.Unix(100, 0)}
 	endpoint := newColibri(t, clock)
@@ -410,21 +410,34 @@ func TestFeatureRoutesTheNextAttemptToWorkhorseWhenTheLocalEndpointStopsBetweenA
 	}
 }
 
-func TestFeatureNotesWhenEasyTicketsRunOnALocalModelOtherThanQwen3Coder(t *testing.T) {
-	tickets, _ := oneTicket("")
-	run := runFullTier(t, tickets, func(r *planRunner, endpoint *colibri) {
+func TestFeatureStartsEasyTicketsOnWorkhorseWhenTheLocalModelIsNotQwen3Coder(t *testing.T) {
+	run := runFullTier(t, twoTickets(), func(r *planRunner, endpoint *colibri) {
 		endpoint.model = "qwen36-35b"
-		r.attempts = []attempt{green("limiter.go")}
+		r.attempts = []attempt{green("limiter.go"), green("handler.go")}
 	})
 
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if got := run.runner.implements; len(got) != 1 || got[0].Slot != "local" || got[0].Local == nil || got[0].Local.Model != "qwen36-35b" {
-		t.Fatalf("want the easy Ticket on the served Local model, got %+v", got)
+	if got := slots(run.runner.implements); got != "workhorse,workhorse" {
+		t.Fatalf("want both easy Tickets to start on workhorse, got %s", got)
+	}
+	for _, request := range run.runner.implements {
+		if request.Local != nil || request.Cloud.Model != "claude-sonnet-5-5" {
+			t.Fatalf("an easy Ticket did not run on the workhorse Cloud slot: %+v", request)
+		}
 	}
 	out := run.terminal.output.String()
-	if strings.Count(out, "The Local endpoint serves Qwen3.6-35B-A3B, not Qwen3-Coder-30B-A3B; easy Tickets run on it.") != 1 {
-		t.Fatalf("want one note that easy Tickets run on another model:\n%s", out)
+	note := "The Local endpoint serves Qwen3.6-35B-A3B, not Qwen3-Coder-30B-A3B; easy Tickets start on workhorse, which is routing, not Escalation.\n"
+	if strings.Count(out, note) != 1 {
+		t.Fatalf("want one note that easy Tickets start on workhorse:\n%s", out)
+	}
+	for _, want := range []string{"Ticket 01: workhorse, passed on Attempt 1", "Ticket 02: workhorse, passed on Attempt 1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q:\n%s", want, out)
+		}
+	}
+	if escalated(out) {
+		t.Fatalf("starting easy Tickets on workhorse was reported as an Escalation:\n%s", out)
 	}
 }

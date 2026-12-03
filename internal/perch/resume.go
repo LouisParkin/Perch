@@ -14,13 +14,13 @@ import (
 // featureRun identifies one Run: its branch perch/<slug>, worktree and Run
 // directory, and the description the model sees.
 type featureRun struct {
-	project, slug, worktree, runDir string
-	description                     string
-	resumed                         bool
+	slug, worktree, runDir string
+	description            string
+	resumed                bool
 }
 
 func newFeatureRun(project, slug, description string, resumed bool) featureRun {
-	return featureRun{project: project, slug: slug, description: description, resumed: resumed,
+	return featureRun{slug: slug, description: description, resumed: resumed,
 		worktree: filepath.Join(project, ".perch", "worktrees", slug),
 		runDir:   filepath.Join(project, ".perch", "runs", slug)}
 }
@@ -40,18 +40,35 @@ func storedDescription(ctx context.Context, project, slug string) (description s
 	if err != nil || branch == "" {
 		return "", false, err
 	}
-	trailers, err := gitCommand(ctx, project, "log", "--format=%(trailers:key=Perch-Description,valueonly)", "perch/"+slug)
+	_, description, err = runCheckpoints(ctx, project, "perch/"+slug)
+	return description, true, err
+}
+
+// runCheckpoints reads the Checkpoints of the Run at ref and the description
+// in its start Checkpoint. It follows first parents back to the nearest start
+// Checkpoint only, because an earlier Run merged into the base carries
+// trailers of its own.
+func runCheckpoints(ctx context.Context, dir, ref string) (done map[string]bool, description string, err error) {
+	out, err := gitCommand(ctx, dir, "log", "--first-parent",
+		"--format=%x1e%(trailers:key=Perch-Checkpoint,valueonly)%x1f%(trailers:key=Perch-Description,valueonly)", ref)
 	if err != nil {
-		return "", true, err
+		return nil, "", err
 	}
-	for _, line := range strings.Split(trailers, "\n") {
-		if strings.TrimSpace(line) != "" {
-			if err := json.Unmarshal([]byte(line), &description); err != nil {
-				return "", true, fmt.Errorf("read the Run identity of perch/%s: %w", slug, err)
+	done = map[string]bool{}
+	for _, commit := range strings.Split(out, "\x1e") {
+		checkpoint, trailer, _ := strings.Cut(commit, "\x1f")
+		if checkpoint = strings.TrimSpace(checkpoint); checkpoint == "" {
+			continue
+		}
+		done[checkpoint] = true
+		if checkpoint == "start" {
+			if err := json.Unmarshal([]byte(strings.TrimSpace(trailer)), &description); err != nil {
+				return nil, "", fmt.Errorf("read the Run identity of %s: %w", ref, err)
 			}
+			break
 		}
 	}
-	return description, true, nil
+	return done, description, nil
 }
 
 // openFeature finds the Run a feature description names. An exact match
@@ -165,21 +182,6 @@ func ask(ctx context.Context, options Options, question string, choices ...strin
 	}
 }
 
-// completedCheckpoints lists the Checkpoints on the Run's branch.
-func completedCheckpoints(ctx context.Context, worktree string) (map[string]bool, error) {
-	out, err := gitCommand(ctx, worktree, "log", "--format=%(trailers:key=Perch-Checkpoint,valueonly)")
-	if err != nil {
-		return nil, err
-	}
-	done := map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			done[line] = true
-		}
-	}
-	return done, nil
-}
-
 // reconcileWorktree asks the developer about anything in the worktree that
 // Perch didn't checkpoint: uncommitted changes, or commits after the last
 // Checkpoint. Nothing is discarded without an answer.
@@ -234,18 +236,24 @@ func reconcileWorktree(ctx context.Context, options Options, worktree string) er
 // answersSoFar is appended to a rerun interactive Stage's prompt so the
 // developer isn't asked again what they already answered.
 func answersSoFar(state runState, stage string) string {
-	var answered []exchange
-	for _, e := range state.Dialogue {
-		if e.Stage == stage && e.Answer != "" {
-			answered = append(answered, e)
-		}
-	}
-	if len(answered) == 0 {
+	answers := answered(state, stage)
+	if len(answers) == 0 {
 		return ""
 	}
-	data, err := json.MarshalIndent(answered, "", "  ")
+	data, err := json.MarshalIndent(answers, "", "  ")
 	if err != nil {
 		return ""
 	}
 	return "\n\nThe Run was interrupted. Answers so far:\n" + string(data)
+}
+
+// answered lists the Stage's questions that have an answer, in order.
+func answered(state runState, stage string) []exchange {
+	var answers []exchange
+	for _, e := range state.Dialogue {
+		if e.Stage == stage && e.Answer != "" {
+			answers = append(answers, e)
+		}
+	}
+	return answers
 }

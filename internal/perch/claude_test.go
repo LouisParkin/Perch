@@ -3,6 +3,7 @@ package perch_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -491,7 +492,7 @@ func TestClaudeRunnerPassesTheRemainingCapAndReportsABudgetStop(t *testing.T) {
 	if got := argument(processRecord(t, req.Directory).Args, "--max-budget-usd"); got != "0.1234" {
 		t.Fatalf("want --max-budget-usd 0.1234, got %q", got)
 	}
-	if err == nil || !strings.Contains(err.Error(), "--max-budget-usd") || !strings.Contains(err.Error(), "spending cap reached") {
+	if !errors.Is(err, perch.ErrBudgetStop) || !strings.Contains(err.Error(), "--max-budget-usd") {
 		t.Fatalf("want a budget stop, got %v", err)
 	}
 }

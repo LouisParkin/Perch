@@ -12,6 +12,7 @@ import (
 
 // fakeGH puts a gh on PATH that keeps one open pull request in state and
 // records each invocation's arguments, one per line, ending with "<end>".
+// A "list" file in state replaces gh pr list's output.
 const fakeGH = `#!/bin/sh
 state="$PERCH_FAKE_GH_STATE"
 for arg in "$@"; do printf '%s\n' "$arg"; done >> "$state/calls"
@@ -20,7 +21,10 @@ echo "GH_PROMPT_DISABLED=$GH_PROMPT_DISABLED" >> "$state/env"
 if [ -e "$state/fail" ]; then cat "$state/fail" >&2; exit 1; fi
 case "$1 $2" in
 "pr list")
-  if [ -e "$state/pr" ]; then printf '[{"url":"%s"}]\n' "$(cat "$state/pr")"; else echo '[]'; fi ;;
+  if [ -e "$state/list" ]; then cat "$state/list"
+  elif [ -e "$state/pr" ]; then
+    printf '[{"headRepositoryOwner":{"id":"O_1","login":"acme"},"isCrossRepository":false,"url":"%s"}]\n' "$(cat "$state/pr")"
+  else echo '[]'; fi ;;
 "pr create")
   cat > "$state/body"
   echo 'https://github.com/acme/widgets/pull/7' > "$state/pr"
@@ -57,7 +61,7 @@ func ghCalls(t *testing.T, state string) [][]string {
 func TestGitHubForgeOpensOneDraftPRPerBranch(t *testing.T) {
 	project, state := newFakeGH(t, "https://x-access-token:ghp_privatevalue@github.com/acme/widgets.git")
 	forge := &perch.GitHubForge{}
-	pr := perch.DraftPR{Directory: project, Remote: "origin", Branch: "perch/add-rate-limiting",
+	pr := perch.DraftPR{Directory: project, Remote: "origin", Branch: "perch/add-rate-limiting", Base: "feat/x",
 		Title: "Rate-limit Visits per client", Body: "## Summary\n\nA limiter.\n"}
 
 	first, err := forge.EnsureDraftPR(context.Background(), pr)
@@ -89,7 +93,7 @@ func TestGitHubForgeOpensOneDraftPRPerBranch(t *testing.T) {
 		t.Fatalf("want exactly one gh pr create, got %q", calls)
 	}
 	create := "\n" + strings.Join(creates[0], "\n") + "\n"
-	for _, want := range []string{"\n--draft\n", "\n--head\nperch/add-rate-limiting\n", "\n--title\nRate-limit Visits per client\n", "\n--body-file\n-\n"} {
+	for _, want := range []string{"\n--draft\n", "\n--head\nperch/add-rate-limiting\n", "\n--base\nfeat/x\n", "\n--title\nRate-limit Visits per client\n", "\n--body-file\n-\n"} {
 		if !strings.Contains(create, want) {
 			t.Errorf("gh pr create lacks %q: %q", strings.TrimSpace(want), creates[0])
 		}
@@ -99,6 +103,44 @@ func TestGitHubForgeOpensOneDraftPRPerBranch(t *testing.T) {
 	}
 	if env := read(t, filepath.Join(state, "env")); strings.Contains(env, "GH_PROMPT_DISABLED=\n") {
 		t.Fatal("gh may prompt on a terminal Perch owns")
+	}
+}
+
+// The Run's branch name is predictable, so a fork can open a pull request from
+// a branch of the same name before Perch does.
+func TestGitHubForgeAcceptsOnlyAPullRequestFromOriginsRepository(t *testing.T) {
+	fork := `{"headRepositoryOwner":{"id":"O_2","login":"mallory"},"isCrossRepository":true,"url":"https://github.com/acme/widgets/pull/3"}`
+	ownFork := `{"headRepositoryOwner":{"id":"O_1","login":"acme"},"isCrossRepository":true,"url":"https://github.com/acme/widgets/pull/4"}`
+	otherOwner := `{"headRepositoryOwner":{"id":"O_2","login":"mallory"},"isCrossRepository":false,"url":"https://github.com/acme/widgets/pull/5"}`
+	own := `{"headRepositoryOwner":{"id":"O_1","login":"Acme"},"isCrossRepository":false,"url":"https://github.com/acme/widgets/pull/6"}`
+	for _, tt := range []struct {
+		name, listed, want string
+	}{
+		{name: "a fork's pull request", listed: fork, want: "https://github.com/acme/widgets/pull/7"},
+		{name: "a pull request from another repository of origin's owner", listed: ownFork, want: "https://github.com/acme/widgets/pull/7"},
+		{name: "a pull request headed by another owner", listed: otherOwner, want: "https://github.com/acme/widgets/pull/7"},
+		{name: "origin's pull request after a fork's", listed: fork + "," + own, want: "https://github.com/acme/widgets/pull/6"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			project, state := newFakeGH(t, "https://github.com/acme/widgets.git")
+			write(t, filepath.Join(state, "list"), "["+tt.listed+"]\n")
+
+			got, err := (&perch.GitHubForge{}).EnsureDraftPR(context.Background(), perch.DraftPR{
+				Directory: project, Remote: "origin", Branch: "perch/x", Base: "main", Title: "T", Body: "B"})
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Fatalf("want %s, got %s", tt.want, got)
+			}
+			list := "\n" + strings.Join(ghCalls(t, state)[0], "\n") + "\n"
+			for _, field := range []string{"headRepositoryOwner", "isCrossRepository"} {
+				if !strings.Contains(list, field) {
+					t.Errorf("gh pr list does not request %s: %q", field, list)
+				}
+			}
+		})
 	}
 }
 

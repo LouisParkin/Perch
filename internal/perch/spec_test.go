@@ -148,6 +148,7 @@ func TestFeatureSpecRefusesApprovalThatHidesARenamedSource(t *testing.T) {
 	write(t, filepath.Join(project, "docs/draft.md"), spec)
 	git(t, project, "add", "docs/draft.md")
 	git(t, project, "commit", "-qm", "Add a draft")
+	git(t, project, "push", "-q", "origin", "HEAD")
 	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
 		if err := os.Remove(filepath.Join(request.Directory, ".scratch/add-rate-limiting/spec.md")); err != nil {
 			t.Fatal(err)
@@ -267,6 +268,7 @@ func TestFeatureSpecCommitsAnIgnoredScratchArtifact(t *testing.T) {
 	write(t, filepath.Join(project, ".gitignore"), ".perch/\n.scratch/\n")
 	git(t, project, "add", ".gitignore")
 	git(t, project, "commit", "-qm", "Ignore scratch files")
+	git(t, project, "push", "-q", "origin", "HEAD")
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
 		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},

@@ -91,9 +91,11 @@ type planRunner struct {
 	tickets map[string]string
 	ratings []string
 	reply   string
-	plans   []perch.StageRequest
-	rates   []perch.StageRequest
-	after   func(perch.StageRequest)
+	// rateUsage overrides each rating call's usage.
+	rateUsage *perch.Usage
+	plans     []perch.StageRequest
+	rates     []perch.StageRequest
+	after     func(perch.StageRequest)
 
 	attempts      []attempt
 	implements    []perch.StageRequest
@@ -151,8 +153,12 @@ func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (per
 		if len(r.rates) > len(r.ratings) {
 			r.t.Fatalf("unexpected rating call %d", len(r.rates))
 		}
+		usage := perch.Usage{Input: 8, Output: 4}
+		if r.rateUsage != nil {
+			usage = *r.rateUsage
+		}
 		return perch.Turn{Text: r.ratings[len(r.rates)-1], SessionID: fmt.Sprintf("rate-%d", len(r.rates)), Done: true,
-			Usage: perch.Usage{Input: 8, Output: 4}, Transcript: []byte(`{"type":"result"}`)}, nil
+			Usage: usage, Transcript: []byte(`{"type":"result"}`)}, nil
 	}
 	return r.spec.Start(ctx, request)
 }
