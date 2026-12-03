@@ -490,11 +490,17 @@ func (m *managedInstall) installModel(ctx context.Context, options Options, conf
 	if base == "" {
 		base = huggingFaceURL
 	}
+	recorded := recordedFiles(dir)
+	// Without the markers, an interrupted run cannot leave them naming files
+	// it has since replaced.
+	for _, marker := range []string{modelMarker, colibriManifest} {
+		if err := os.Remove(filepath.Join(dir, marker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
 	for _, file := range model.Files {
 		dest := filepath.Join(dir, filepath.FromSlash(file.Path))
-		// A file only gets its name once verified, so one already there at its
-		// size is a finished file from an interrupted init.
-		if info, err := os.Lstat(dest); err == nil && info.Mode().IsRegular() && info.Size() == file.Size {
+		if inPlace(dest, file, recorded[file.Path]) {
 			continue
 		}
 		fileURL := strings.TrimSuffix(base, "/") + "/" + model.Repo + "/resolve/" + model.Revision + "/" + escapePath(file.Path)
@@ -561,6 +567,55 @@ func (model LocalModel) installed(dir string) bool {
 	return true
 }
 
+// recordedFiles are the files the last completed install verified, by path.
+func recordedFiles(dir string) map[string]ModelFile {
+	var recorded LocalModel
+	data, err := os.ReadFile(filepath.Join(dir, modelMarker))
+	if err != nil || json.Unmarshal(data, &recorded) != nil {
+		return nil
+	}
+	files := make(map[string]ModelFile, len(recorded.Files))
+	for _, file := range recorded.Files {
+		files[file.Path] = file
+	}
+	return files
+}
+
+// inPlace reports whether dest already holds file: verified against the same
+// pin by the last completed install, or else hashed now, since a file the
+// previous pin verified, or an interrupted init left, can have the size of a
+// different pinned file.
+func inPlace(dest string, file, recorded ModelFile) bool {
+	info, err := os.Lstat(dest)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != file.Size {
+		return false
+	}
+	if recorded == file {
+		return true
+	}
+	in, err := os.Open(dest)
+	if err != nil {
+		return false
+	}
+	defer in.Close()
+	sum, want := pinHash(file)
+	if _, err := io.Copy(sum, in); err != nil {
+		return false
+	}
+	return hex.EncodeToString(sum.Sum(nil)) == want
+}
+
+// pinHash is the hash file is pinned by, ready for its content, and the
+// digest it must reach.
+func pinHash(file ModelFile) (hash.Hash, string) {
+	if file.SHA256 != "" {
+		return sha256.New(), file.SHA256
+	}
+	sum := sha1.New()
+	fmt.Fprintf(sum, "blob %d\x00", file.Size)
+	return sum, file.GitOID
+}
+
 func escapePath(p string) string {
 	parts := strings.Split(p, "/")
 	for i, part := range parts {
@@ -605,15 +660,7 @@ func downloadModelFile(ctx context.Context, fileURL, dest string, file ModelFile
 		return err
 	}
 	defer os.Remove(part)
-	var sum hash.Hash
-	want := file.SHA256
-	if want != "" {
-		sum = sha256.New()
-	} else {
-		want = file.GitOID
-		sum = sha1.New()
-		fmt.Fprintf(sum, "blob %d\x00", file.Size)
-	}
+	sum, want := pinHash(file)
 	body := &idleReader{reader: io.LimitReader(resp.Body, file.Size+1), timer: timer, idle: idle}
 	n, err := io.Copy(io.MultiWriter(out, sum), body)
 	if closeErr := out.Close(); err == nil {

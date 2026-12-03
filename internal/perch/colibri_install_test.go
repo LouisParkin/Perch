@@ -156,8 +156,12 @@ func newModelServer(t *testing.T) *modelServer {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		m.mu.Lock()
 		m.requests = append(m.requests, req.URL.Path)
-		body, ok := m.files[strings.TrimPrefix(req.URL.Path, "/fixture/qwen36/resolve/0123456789abcdef0123456789abcdef01234567/")]
+		revision, file, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/fixture/qwen36/resolve/"), "/")
+		body, ok := m.files[file]
 		m.mu.Unlock()
+		if revision != m.models[0].Revision {
+			ok = false
+		}
 		if !ok {
 			http.NotFound(w, req)
 			return
@@ -167,6 +171,34 @@ func newModelServer(t *testing.T) *modelServer {
 	t.Cleanup(server.Close)
 	m.url = server.URL
 	return m
+}
+
+// bump re-pins the model at a new revision in which path holds body.
+func (m *modelServer) bump(t *testing.T, path, body string) {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.files[path] = body
+	model := &m.models[0]
+	model.Revision = "89abcdef0123456789abcdef0123456789abcdef"
+	for i := range model.Files {
+		if model.Files[i].Path == path {
+			sum := sha256.Sum256([]byte(body))
+			model.Files[i].Size, model.Files[i].SHA256 = int64(len(body)), hex.EncodeToString(sum[:])
+		}
+	}
+}
+
+func (m *modelServer) fetched(path string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, request := range m.requests {
+		if strings.HasSuffix(request, "/"+path) {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *modelServer) count() int {
@@ -359,6 +391,85 @@ func TestInitRerunSkipsTheInstalledEngineModelAndSetup(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("rerun output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestInitRedownloadsAShardThatKeptItsSizeAcrossAPinBump(t *testing.T) {
+	m := newMachine(t)
+	m.useManaged("")
+	m.terminal.answers = []string{"yes"}
+	if err := m.init(); err != nil {
+		t.Fatal(err)
+	}
+	shard := "model-00001.safetensors"
+	requantised := strings.Repeat("EXPERTS ", 2000)
+	m.models.bump(t, shard, requantised)
+
+	m.terminal.answers = []string{"yes"}
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	if got := read(t, filepath.Join(m.colibriData(), "models/qwen36-35b", shard)); got != requantised {
+		t.Fatal("kept the old pin's shard because it has the new pin's size")
+	}
+	if n := m.models.fetched("model-00000.safetensors"); n != 1 {
+		t.Fatalf("an unchanged, recorded shard was downloaded %d times", n)
+	}
+}
+
+func TestInitResumesAnInterruptedModelDownloadKeepingTheFilesThatMatchThePin(t *testing.T) {
+	m := newMachine(t)
+	m.useManaged("")
+	last := "model-00001.safetensors"
+	body := m.models.files[last]
+	delete(m.models.files, last)
+	m.terminal.answers = []string{"yes"}
+	if err := m.init(); err == nil {
+		t.Fatal("init succeeded without the last shard")
+	}
+	m.models.files[last] = body
+
+	m.terminal.answers = []string{"yes"}
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	for _, path := range []string{"config.json", "model-00000.safetensors"} {
+		if n := m.models.fetched(path); n != 1 {
+			t.Errorf("%s, verified before the interruption, was downloaded %d times", path, n)
+		}
+	}
+}
+
+func TestInitDoesNotTrustAnOldPinsRecordAfterAnInterruptedPinBump(t *testing.T) {
+	m := newMachine(t)
+	m.useManaged("")
+	m.terminal.answers = []string{"yes"}
+	if err := m.init(); err != nil {
+		t.Fatal(err)
+	}
+	original := m.models.models[0]
+	original.Files = append([]perch.ModelFile(nil), original.Files...)
+	shard, last := "model-00000.safetensors", "model-00001.safetensors"
+	weights, experts := m.models.files[shard], m.models.files[last]
+	m.models.bump(t, shard, strings.Repeat("WEIGHTS ", 1000))
+	m.models.bump(t, last, strings.Repeat("EXPERTS ", 2000))
+	delete(m.models.files, last)
+	m.terminal.answers = []string{"yes"}
+	if err := m.init(); err == nil {
+		t.Fatal("the bumped install succeeded without its last shard")
+	}
+	m.models.models[0] = original
+	m.models.files[shard], m.models.files[last] = weights, experts
+
+	m.terminal.answers = []string{"yes"}
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	if got := read(t, filepath.Join(m.colibriData(), "models/qwen36-35b", shard)); got != weights {
+		t.Fatal("reported the original pin verified over the interrupted bump's shard")
 	}
 }
 
