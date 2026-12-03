@@ -44,6 +44,7 @@ func hostPlatform(t *testing.T) string {
 type releaseServer struct {
 	pin      perch.ColibriRelease
 	archive  []byte
+	notice   string
 	mu       sync.Mutex
 	requests int
 }
@@ -56,13 +57,17 @@ func newReleaseServer(t *testing.T) *releaseServer {
 		"qwen36":              "fixture engine",
 		"LICENSE":             "Apache fixture licence\n",
 		"shaders/qmatmul.spv": "fixture shader",
-	})}
+	}), notice: "colibri fixture NOTICE\n"}
 	asset := "colibri-v9.9.9-" + platform + ".tar.gz"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.mu.Lock()
 		r.requests++
-		archive := r.archive
+		archive, notice := r.archive, r.notice
 		r.mu.Unlock()
+		if req.URL.Path == "/raw/NOTICE" {
+			w.Write([]byte(notice))
+			return
+		}
 		if req.URL.Path != "/download/v9.9.9/"+asset {
 			http.NotFound(w, req)
 			return
@@ -71,11 +76,13 @@ func newReleaseServer(t *testing.T) *releaseServer {
 	}))
 	t.Cleanup(server.Close)
 	sum := sha256.Sum256(r.archive)
+	noticeSum := sha256.Sum256([]byte(r.notice))
 	source := newColibriSource(t)
 	r.pin = perch.ColibriRelease{
 		URL: server.URL + "/download", Tag: "v9.9.9",
 		Assets:    map[string]string{platform: hex.EncodeToString(sum[:])},
 		SourceURL: source, SourceCommit: git(t, source, "rev-parse", "HEAD"),
+		NoticeURL: server.URL + "/raw/NOTICE", NoticeSHA256: hex.EncodeToString(noticeSum[:]),
 	}
 	return r
 }
@@ -86,6 +93,7 @@ func newColibriSource(t *testing.T) string {
 	repo := t.TempDir()
 	git(t, repo, "init", "-q")
 	write(t, filepath.Join(repo, "LICENSE"), "Apache fixture licence\n")
+	write(t, filepath.Join(repo, "NOTICE"), "colibri fixture NOTICE\n")
 	write(t, filepath.Join(repo, "c/coli"), "#!/bin/sh\necho fixture source coli\n")
 	git(t, repo, "add", "-A")
 	git(t, repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "fixture fork")
@@ -254,9 +262,12 @@ func TestInitInstallsColibriAndTheLocalModelThenPrintsTheTier(t *testing.T) {
 	if !strings.Contains(read(t, filepath.Join(modelDir, ".colibri-download.json")), `"complete": true`) {
 		t.Fatal("coli setup would download the model again: no complete colibri manifest")
 	}
-	coli := filepath.Join(m.colibriData(), "v9.9.9-"+hostPlatform(t), "coli")
-	if info, err := os.Stat(coli); err != nil || info.Mode()&0100 == 0 {
+	engine := filepath.Join(m.colibriData(), "v9.9.9-"+hostPlatform(t))
+	if info, err := os.Stat(filepath.Join(engine, "coli")); err != nil || info.Mode()&0100 == 0 {
 		t.Fatalf("engine not placed as an executable coli: %v", err)
+	}
+	if got := read(t, filepath.Join(engine, "NOTICE")); got != m.release.notice {
+		t.Fatalf("colibri's NOTICE not placed beside its LICENSE: %q", got)
 	}
 	want := "Local endpoint: managed colibri at " + fake.started[0].url + " serves qwen36-35b with a 65536-token context; prefill 160 tok/s, decode 8.0 tok/s: Tier light."
 	if !strings.Contains(out, want) {
@@ -282,6 +293,44 @@ func TestInitAbortsTheEngineInstallOnAChecksumMismatch(t *testing.T) {
 	}
 	if !strings.Contains(m.terminal.output.String(), "Local endpoint: managed colibri is not installed; Tier cloud-only.") {
 		t.Fatalf("missing the cloud-only Tier:\n%s", m.terminal.output.String())
+	}
+}
+
+func TestInitAbortsTheEngineInstallWhenColibrisNoticeDoesNotMatchItsPin(t *testing.T) {
+	m := newMachine(t)
+	fake := m.useManaged("")
+	m.release.notice = "a different NOTICE\n"
+
+	err := m.init()
+
+	if err == nil || !strings.Contains(err.Error(), "NOTICE") || !strings.Contains(err.Error(), "tampered") {
+		t.Fatalf("want a tampered-NOTICE error, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(m.colibriData(), "v9.9.9-"+hostPlatform(t))); statErr == nil {
+		t.Fatal("placed the engine without its pinned NOTICE")
+	}
+	if len(fake.setupCalls()) != 0 || m.models.count() != 0 {
+		t.Fatal("init went on to the model or colibri without the pinned NOTICE")
+	}
+}
+
+func TestInitReinstallsTheEngineWhenColibrisNoticePinChanges(t *testing.T) {
+	m := newMachine(t)
+	m.useManaged("")
+	m.terminal.answers = []string{"yes"}
+	if err := m.init(); err != nil {
+		t.Fatal(err)
+	}
+	m.release.notice = "colibri fixture NOTICE, revised\n"
+	sum := sha256.Sum256([]byte(m.release.notice))
+	m.release.pin.NoticeSHA256 = hex.EncodeToString(sum[:])
+
+	if err := m.init(); err != nil {
+		t.Fatalf("%v\n%s", err, m.terminal.output.String())
+	}
+
+	if got := read(t, filepath.Join(m.colibriData(), "v9.9.9-"+hostPlatform(t), "NOTICE")); got != m.release.notice {
+		t.Fatalf("kept an engine whose NOTICE is not the pinned one: %q", got)
 	}
 }
 
@@ -491,6 +540,9 @@ func TestInitBuildsFromTheForksSourceAfterTheDeveloperAgreesToTheSudoCommand(t *
 	if got := read(t, filepath.Join(source, "c/coli")); !strings.Contains(got, "fixture source coli") {
 		t.Fatalf("fork source not checked out: %q", got)
 	}
+	if got := read(t, filepath.Join(source, "NOTICE")); got != "colibri fixture NOTICE\n" {
+		t.Fatalf("fork source lacks colibri's NOTICE: %q", got)
+	}
 	if len(fake.setupCalls()) != 1 {
 		t.Fatal("coli setup, which builds the engine, did not run")
 	}
@@ -499,6 +551,26 @@ func TestInitBuildsFromTheForksSourceAfterTheDeveloperAgreesToTheSudoCommand(t *
 	}
 	if !strings.Contains(m.terminal.output.String(), "Tier light.") {
 		t.Fatalf("missing the measured Tier:\n%s", m.terminal.output.String())
+	}
+}
+
+func TestInitRefusesASourceBuildFromAForkCommitWithoutColibrisNotice(t *testing.T) {
+	m := newMachine(t)
+	fake := m.useManaged("")
+	m.release.pin.Assets = map[string]string{}
+	source := m.release.pin.SourceURL
+	git(t, source, "rm", "-q", "NOTICE")
+	git(t, source, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "drop NOTICE")
+	m.release.pin.SourceCommit = git(t, source, "rev-parse", "HEAD")
+	m.terminal.answers = []string{"yes", "yes"}
+
+	err := m.init()
+
+	if err == nil || !strings.Contains(err.Error(), "colibri source has no NOTICE file") {
+		t.Fatalf("want the source without NOTICE refused, got %v", err)
+	}
+	if len(fake.setupCalls()) != 0 {
+		t.Fatal("built colibri from a source without its NOTICE")
 	}
 }
 

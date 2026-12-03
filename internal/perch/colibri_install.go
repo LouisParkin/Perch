@@ -37,6 +37,10 @@ type ColibriRelease struct {
 	Assets       map[string]string
 	SourceURL    string
 	SourceCommit string
+	// NoticeURL serves colibri's NOTICE at SourceCommit, which the release
+	// archives lack, and NoticeSHA256 pins it.
+	NoticeURL    string
+	NoticeSHA256 string
 }
 
 // LocalModel is an allowlisted Local model pinned to a repository commit and
@@ -72,6 +76,8 @@ var pinnedColibri = ColibriRelease{
 	},
 	SourceURL:    "https://github.com/LouisParkin/colibri.git",
 	SourceCommit: "e479104ae01bdc40ce81e675299b1d230891b321",
+	NoticeURL:    "https://raw.githubusercontent.com/LouisParkin/colibri/e479104ae01bdc40ce81e675299b1d230891b321/NOTICE",
+	NoticeSHA256: "c8a3ae98b85c30294ac8adeea94360dc25264dea0786a3d1ab0b48a4bc31b001",
 }
 
 const (
@@ -79,6 +85,7 @@ const (
 	huggingFaceURL        = "https://huggingface.co"
 	maxEngineArchiveBytes = 256 << 20
 	maxEngineTreeBytes    = 1 << 30
+	maxNoticeBytes        = 64 << 10
 	engineMarker          = "engine.json"
 	modelMarker           = ".perch-model.json"
 	setupMarker           = "setup.json"
@@ -106,13 +113,14 @@ type engineRecord struct {
 	Tag      string `json:"tag,omitempty"`
 	Platform string `json:"platform,omitempty"`
 	SHA256   string `json:"sha256,omitempty"`
+	Notice   string `json:"notice_sha256,omitempty"`
 	Commit   string `json:"source_commit,omitempty"`
 	Coli     string `json:"coli"`
 }
 
 func (r engineRecord) matches(pin ColibriRelease) bool {
 	if r.Platform != "" {
-		return r.Tag == pin.Tag && r.SHA256 != "" && pin.Assets[r.Platform] == r.SHA256
+		return r.Tag == pin.Tag && r.SHA256 != "" && pin.Assets[r.Platform] == r.SHA256 && r.Notice == pin.NoticeSHA256
 	}
 	return r.Commit != "" && r.Commit == pin.SourceCommit
 }
@@ -319,6 +327,9 @@ func fetchEngineArchive(ctx context.Context, pin ColibriRelease, platform, dir s
 			return engineRecord{}, fmt.Errorf("%s has no %s file", asset, name)
 		}
 	}
+	if err := fetchNotice(downloadCtx, pin, staging, tree); err != nil {
+		return engineRecord{}, err
+	}
 	name := pin.Tag + "-" + platform
 	if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
 		return engineRecord{}, err
@@ -326,7 +337,24 @@ func fetchEngineArchive(ctx context.Context, pin ColibriRelease, platform, dir s
 	if err := os.Rename(tree, filepath.Join(dir, name)); err != nil {
 		return engineRecord{}, err
 	}
-	return engineRecord{Tag: pin.Tag, Platform: platform, SHA256: digest, Coli: name + "/coli"}, nil
+	return engineRecord{Tag: pin.Tag, Platform: platform, SHA256: digest, Notice: pin.NoticeSHA256, Coli: name + "/coli"}, nil
+}
+
+// fetchNotice places colibri's pinned NOTICE beside the archive's LICENSE
+// (ADR-0001).
+func fetchNotice(ctx context.Context, pin ColibriRelease, staging, tree string) error {
+	if !hexSHA256.MatchString(pin.NoticeSHA256) || pin.NoticeURL == "" {
+		return fmt.Errorf("colibri %s's NOTICE is not hash-pinned", pin.Tag)
+	}
+	notice := filepath.Join(staging, "NOTICE")
+	digest, err := download(ctx, pin.NoticeURL, notice, maxNoticeBytes)
+	if err != nil {
+		return fmt.Errorf("download colibri's NOTICE: %w", err)
+	}
+	if digest != pin.NoticeSHA256 {
+		return fmt.Errorf("colibri's NOTICE SHA256 %s does not match the pinned %s; the download was changed or tampered with", digest, pin.NoticeSHA256)
+	}
+	return os.Rename(notice, filepath.Join(tree, "NOTICE"))
 }
 
 // buildFromSource fetches the fork at the pinned commit once the developer
@@ -379,7 +407,7 @@ func (m *managedInstall) buildFromSource(ctx context.Context, options Options, p
 	if head != pin.SourceCommit {
 		return engineRecord{}, "", fmt.Errorf("colibri source is at %s, not the pinned %s", head, pin.SourceCommit)
 	}
-	for _, name := range []string{"c/coli", "LICENSE"} {
+	for _, name := range []string{"c/coli", "LICENSE", "NOTICE"} {
 		if info, err := os.Lstat(filepath.Join(tree, name)); err != nil || !info.Mode().IsRegular() {
 			return engineRecord{}, "", fmt.Errorf("colibri source has no %s file", name)
 		}
