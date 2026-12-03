@@ -3,6 +3,7 @@ package perch_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -62,7 +63,13 @@ func localCalls(calls []colibriMessage, kind string) []colibriMessage {
 // endpoint; setup adjusts the endpoint and commits Project files first.
 func runLocalStages(t *testing.T, extra string, setup func(project string, endpoint *colibri), replies localReplies) localRun {
 	t.Helper()
+	return runLocalStagesWithSkills(t, extra, skillsFixture(t), setup, replies)
+}
+
+func runLocalStagesWithSkills(t *testing.T, extra, skills string, setup func(project string, endpoint *colibri), replies localReplies) localRun {
+	t.Helper()
 	project, config, endpoint, clock := newLocalProject(t, extra)
+	write(t, config, strings.Replace(read(t, config), fmt.Sprintf("directory = %q", skillsFixture(t)), fmt.Sprintf("directory = %q", skills), 1))
 	if setup != nil {
 		setup(project, endpoint)
 	}
@@ -98,9 +105,17 @@ func TestFeatureReviewsTheStandardsAxisWithALocalShortCallOnTheLightTier(t *test
 	}
 	planned := checkpointCommit(t, run.project, "Perch: plan")
 	diff := git(t, run.project, "diff", planned+"..."+checkpointCommit(t, run.project, "Perch: implement/01"))
-	for _, want := range []string{"Name every exported function's error cases.", "Keep handlers thin.", "CONTRIBUTING.md", diff, "Mysterious Name"} {
+	// The smell baseline and the Standards brief come from the pinned code-review Skill.
+	for _, want := range []string{"Name every exported function's error cases.", "Keep handlers thin.", "CONTRIBUTING.md", diff,
+		"**Mysterious Name**: a name that hides what the fixture holds.", "**The repo overrides.**",
+		"Report fixture Standards findings: cite the standard (file + the rule)"} {
 		if !strings.Contains(standards[0].Prompt, want) {
 			t.Errorf("Standards prompt lacks %q:\n%s", want, standards[0].Prompt)
+		}
+	}
+	for _, unwanted := range []string{"Report fixture Spec findings.", "Search the repo for every file"} {
+		if strings.Contains(standards[0].Prompt, unwanted) {
+			t.Errorf("Standards prompt carries %q from outside the smell baseline and the Standards brief:\n%s", unwanted, standards[0].Prompt)
 		}
 	}
 	if strings.Contains(standards[0].Prompt, "Limit each client to 60 requests per minute") {
@@ -164,7 +179,8 @@ func TestFeatureWritesThePRTextWithALocalShortCall(t *testing.T) {
 			start := checkpointCommit(t, run.project, "Perch: start")
 			stat := git(t, run.project, "diff", "--stat", start+"^.."+checkpointCommit(t, run.project, "Perch: fix"))
 			for _, want := range []string{stat, "01: Per-client limiter", "Limit each client to 60 requests per minute on the Visit route.",
-				"## Summary", "## Evidence", "## Merge Danger", "**Door:**", "**Blast Radius:**", `"# <title>"`} {
+				"## Summary", "## Evidence", "## Merge Danger", "**Door:**", "**Blast Radius:** <one-word description of the fixture>",
+				"(fixture guidance)", "Two-way doors are cheap to roll back.", `"# <title>"`} {
 				if !strings.Contains(pr[0].Prompt, want) {
 					t.Errorf("PR-text prompt lacks %q:\n%s", want, pr[0].Prompt)
 				}
@@ -357,5 +373,34 @@ func TestFeatureKeepsReviewAndDeliverOnTheCloudOnlyTier(t *testing.T) {
 	}
 	if strings.Contains(out, ": local ") || escalated(out) {
 		t.Fatalf("the cloud-only Tier used or escalated from the Local model:\n%s", out)
+	}
+}
+
+func TestFeatureRunsTheSkillsOnFastWhenTheirShortCallSectionsAreMissing(t *testing.T) {
+	skills := t.TempDir()
+	write(t, filepath.Join(skills, "skills/engineering/code-review/SKILL.md"), "---\nname: code-review\n---\n\n## Process\n\nReview the diff.\n")
+	write(t, filepath.Join(skills, "skills/engineering/pr/SKILL.md"), "---\nname: pr\n---\n\n## Sections\n\nKeep prose brief.\n")
+	run := runLocalStagesWithSkills(t, "", skills, nil, localReplies{})
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	if n := len(localCalls(run.endpoint.calls(), standardsPrompt)) + len(localCalls(run.endpoint.calls(), prPrompt)); n != 0 {
+		t.Fatalf("sent %d short calls without the Skill sections to the Local model", n)
+	}
+	if got := standardsSlots(run.runner.reviews); got != "fast" {
+		t.Fatalf("want the Standards Skill on fast, got %q", got)
+	}
+	if len(run.runner.delivers) != 1 || run.runner.delivers[0].Slot != "fast" {
+		t.Fatalf("want the pr Skill on fast, got %+v", run.runner.delivers)
+	}
+	out := run.terminal.output.String()
+	for _, want := range []string{"review-standards: fast, 1 call,", "deliver: fast, 1 call,", "rate: local qwen36-35b, 1 call,"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q:\n%s", want, out)
+		}
+	}
+	if escalated(out) {
+		t.Fatalf("a missing Skill section was reported as an Escalation:\n%s", out)
 	}
 }

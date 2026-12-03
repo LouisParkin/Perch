@@ -51,26 +51,14 @@ func splitPR(text string) (title, body string, err error) {
 	return title, body, nil
 }
 
-const prBrief = `Write the pull request description for this branch from the Tickets, the Spec summary and the diff summary below.
-Reply with the description only: the first line is "# <title>", a short title, then a blank line, then the body in this template:
-
-## Summary
-
-<diagram, diff-sketch, or tree>
-
-## Evidence
-
-- **Before:** <output/failing test run>
-  **After:** <output/passing test run>
-
-## Merge Danger
-
-**Door:** <one-way or two-way>
-
-**Blast Radius:** <one-word description>
-
-Skip preambles and keep prose brief. In Summary, show the smallest diff sketch, call tree or file tree that makes the change clear.
-A two-way door is cheap to roll back; destructive or hard-to-reverse changes are one-way doors.`
+// The rest of a Local PR-text prompt is the pr Skill's own template and
+// guidance (ADR-0004); Perch adds only the inputs and the reply format.
+const (
+	prBrief = `Write the pull request description for this branch from the Tickets, the Spec summary and the diff summary below,
+with the pr Skill's template and guidance below. You cannot read files or run commands.`
+	prReplyFormat = `Reply with the description only: the first line is "# <title>", a short title, then a blank line, then the body
+in the template.`
+)
 
 // prMaxTokens bounds a Local PR description.
 const prMaxTokens = 1024
@@ -128,12 +116,16 @@ func prOnLocal(ctx context.Context, short *shortCalls, worktree, base string) (b
 	if err != nil {
 		return false, nil
 	}
+	template, guidance, ok := prTemplate(short.base.SkillsDirectory)
+	if !ok {
+		return false, nil
+	}
 	var prompt strings.Builder
-	prompt.WriteString(prBrief + "\n\nTickets:\n")
+	fmt.Fprintf(&prompt, "%s\n\nThe template:\n%s\n\nThe guidance:\n%s\n\nTickets:\n", prBrief, template, guidance)
 	for _, t := range tickets {
 		fmt.Fprintf(&prompt, "- %s: %s\n", t.number, t.title)
 	}
-	fmt.Fprintf(&prompt, "\nSpec summary:\n%s\n\nDiff summary (git diff --stat %s..HEAD):\n%s\n", specSummary(spec), base, stat)
+	fmt.Fprintf(&prompt, "\nSpec summary:\n%s\n\nDiff summary (git diff --stat %s..HEAD):\n%s\n\n%s\n", specSummary(spec), base, stat, prReplyFormat)
 	call := shortCall{stage: "deliver", name: "deliver-local", prompt: prompt.String(), maxTokens: prMaxTokens,
 		check: func(reply string) bool { _, _, err := splitPR(reply); return err == nil }}
 	if !short.routesLocal(call) {

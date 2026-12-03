@@ -395,12 +395,23 @@ type localRun struct {
 
 // newLocalProject is a Project whose machine config prices the workhorse
 // slot and points at a fake external Local endpoint.
+// skillsFixture holds the sections of the pinned Skills that Local short
+// calls read.
+func skillsFixture(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs("../../testdata/fixtures/skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func newLocalProject(t *testing.T, extra string) (string, string, *colibri, *steppedClock) {
 	t.Helper()
 	project, config := newPlanProject(t)
 	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n"+
 		"[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\ninput_price = 3\noutput_price = 15\n"+
-		"[slots.fast]\nmodel = \"claude-haiku-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+		"[slots.fast]\nmodel = \"claude-haiku-5-5\"\n"+fmt.Sprintf("[skills]\ndirectory = %q\n", skillsFixture(t)))
 	clock := &steppedClock{now: time.Unix(100, 0)}
 	endpoint := newColibri(t, clock)
 	useLocal(t, config, endpoint.url, extra)

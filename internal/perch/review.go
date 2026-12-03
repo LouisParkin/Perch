@@ -52,14 +52,15 @@ func readFindings(worktree string, axis reviewAxis) error {
 // as the code-review Skill looks for them.
 var standardsFiles = []string{"AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "CONTRIBUTING.md"}
 
-const standardsBrief = `Review this diff on the Standards axis only: does the code follow the Project's documented coding standards below?
-Also flag these code smells as judgement calls, never as hard violations; a documented Project standard overrides them:
-Mysterious Name, Duplicated Code, Feature Envy, Data Clumps, Primitive Obsession, Repeated Switches, Shotgun Surgery,
-Divergent Change, Speculative Generality, Message Chains, Middle Man, Refused Bequest.
-Do not review whether the diff implements its Spec. Cite the standard (file and rule) for each violation, mark each smell
-"(Judgement call: smell baseline.)", and skip anything tooling enforces.
-Reply with the findings only, under 400 words: a numbered Markdown list, or exactly "No findings.", then one line with
-the number of findings and the worst one.`
+// The rest of a Local Standards prompt is the code-review Skill's own text
+// (ADR-0004); Perch adds only the axis and the reply format.
+const (
+	standardsBrief = `Review this diff on the Standards axis only: does the code follow the Project's documented coding standards below?
+Do not review whether the diff implements its Spec. You are the code-review Skill's Standards reviewer and cannot read files:
+its brief and smell baseline, the Project's standards and the diff are below.`
+	standardsReplyFormat = `Reply with the findings only: a numbered Markdown list, or exactly "No findings.", then one line with the number of
+findings and the worst one.`
+)
 
 // standardsMaxTokens bounds a Local Standards reply of about 400 words.
 const standardsMaxTokens = 1024
@@ -88,8 +89,12 @@ func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned 
 	if err != nil {
 		return false, err
 	}
+	baseline, brief, ok := codeReviewStandards(short.base.SkillsDirectory)
+	if !ok {
+		return false, nil
+	}
 	var prompt strings.Builder
-	prompt.WriteString(standardsBrief + "\n\nThe Project's standards:\n")
+	fmt.Fprintf(&prompt, "%s\n\nThe brief:\n%s\n\nThe smell baseline:\n%s\n\nThe Project's standards:\n", standardsBrief, brief, baseline)
 	documented := false
 	for _, name := range standardsFiles {
 		info, err := os.Lstat(filepath.Join(worktree, name))
@@ -107,7 +112,7 @@ func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned 
 	if !documented {
 		prompt.WriteString("None documented; use the smells only.\n")
 	}
-	fmt.Fprintf(&prompt, "\nThe diff (git diff %s...HEAD):\n%s\n", planned, diff)
+	fmt.Fprintf(&prompt, "\nThe diff (git diff %s...HEAD):\n%s\n\n%s\n", planned, diff, standardsReplyFormat)
 	call := shortCall{stage: axis.stage, name: axis.stage + "-local", prompt: prompt.String(), maxTokens: standardsMaxTokens,
 		check: func(reply string) bool { _, ok := standardsFindings(reply); return ok }}
 	if !short.routesLocal(call) {
