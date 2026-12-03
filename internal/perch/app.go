@@ -100,6 +100,11 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 		state.Tier, state.Local = snapshot.Tier, snapshot.Local
+	} else if state.Local != nil && state.Local.Unavailable == "" && config.Local == nil {
+		state.Local.Unavailable = "the machine config no longer has a Local endpoint"
+		if err := options.Terminal.Show("Local endpoint: " + state.Local.Unavailable + "; this Run uses the cloud-only Tier.\n"); err != nil {
+			return err
+		}
 	} else if state.Local != nil && state.Local.Unavailable == "" && config.Local != nil {
 		if err := checkResumedSnapshot(ctx, config, state.Local, options, redact); err != nil {
 			return err
