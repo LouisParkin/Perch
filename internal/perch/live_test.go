@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -107,7 +106,8 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &output, editor), Clock: perch.WallClock{},
 		Forge: forge,
 	})
-	if !errors.Is(err, context.Canceled) {
+	// Execute returns redacted errors as plain text, so compare the message.
+	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
 		t.Fatalf("live Run was not interrupted at implement: %v\n%s", err, output.String())
 	}
 	approval := "/quit\n"
