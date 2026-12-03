@@ -23,6 +23,11 @@ type runState struct {
 	Position    *attemptPosition `json:"position,omitempty"`
 	Escalations []failedAttempt  `json:"escalations,omitempty"`
 	Pause       *unchangedPause  `json:"pause,omitempty"`
+	// Tier is the snapshot the Run took when it started.
+	Tier       string         `json:"tier"`
+	Local      *localSnapshot `json:"local,omitempty"`
+	LocalCalls int            `json:"local_calls"`
+	LocalUsage Usage          `json:"local_usage"`
 }
 
 type exchange struct {

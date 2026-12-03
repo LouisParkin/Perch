@@ -16,7 +16,7 @@ import (
 // config and configErr are the machine config as Execute loaded it, and redact
 // is the redactor Execute applies to the returned error, so terminal lines and
 // the error are scrubbed alike.
-func initMachine(ctx context.Context, options Options, config machineConfig, configErr error, redact func(string) string) error {
+func initMachine(ctx context.Context, options Options, config machineConfig, configErr error, remeasure bool, redact func(string) string) error {
 	if options.Machine == nil || options.Terminal == nil {
 		return fmt.Errorf("Machine and Terminal are required")
 	}
@@ -35,6 +35,12 @@ func initMachine(ctx context.Context, options Options, config machineConfig, con
 				return "", err
 			}
 			return status + ".", nil
+		}},
+		{"Local endpoint", func(ctx context.Context, options Options) (string, error) {
+			if configErr != nil {
+				return "", configErr
+			}
+			return localStatus(ctx, config, options, remeasure)
 		}},
 		{"Project", func(ctx context.Context, options Options) (string, error) {
 			skills := config.Skills.Directory
@@ -140,4 +146,27 @@ func installSkills(ctx context.Context, options Options) (string, error) {
 		status = "downloaded and verified"
 	}
 	return fmt.Sprintf("%s@%s %s in %s.", skillsRepository, pin.Commit[:7], status, dir), nil
+}
+
+// localStatus measures the configured Local endpoint's Tier. An unavailable
+// endpoint is not a failure: Perch works on the cloud-only Tier.
+func localStatus(ctx context.Context, config machineConfig, options Options, remeasure bool) (string, error) {
+	if config.Local == nil {
+		return "not configured; Tier cloud-only.", nil
+	}
+	var clock Clock = WallClock{}
+	if options.Clock != nil {
+		clock = options.Clock
+	}
+	acquired, err := acquireLocal(ctx, config.Local, clock, remeasure)
+	if err != nil {
+		return "", err
+	}
+	if acquired.Unavailable != nil {
+		return acquired.unavailableStatus() + "; Tier cloud-only.", nil
+	}
+	if !acquired.Fresh {
+		return acquired.String() + " Measured earlier; run perch init --remeasure to measure again.", nil
+	}
+	return acquired.String(), nil
 }

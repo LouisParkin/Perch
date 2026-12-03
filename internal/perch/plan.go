@@ -97,8 +97,18 @@ func readTickets(worktree string) ([]planTicket, error) {
 	return tickets, nil
 }
 
+// ratingMaxTokens bounds a Local rating reply: one line.
+const ratingMaxTokens = 128
+
 // parseRating reads a rating reply; anything unreadable counts as medium.
 func parseRating(reply string) (string, string) {
+	if rating, reason, ok := readRating(reply); ok {
+		return rating, reason
+	}
+	return "medium", "unparseable rating, treated as medium"
+}
+
+func readRating(reply string) (string, string, bool) {
 	for _, line := range strings.Split(reply, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -111,9 +121,9 @@ func parseRating(reply string) (string, string) {
 		if reason == "" {
 			reason = "no reason given"
 		}
-		return strings.ToLower(match[1]), reason
+		return strings.ToLower(match[1]), reason, true
 	}
-	return "medium", "unparseable rating, treated as medium"
+	return "", "", false
 }
 
 // writeRating records the rating in the Ticket file, after its Blocked by
@@ -177,28 +187,22 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 	if err != nil {
 		return err
 	}
-	var rateUsage Usage
-	rateStart := options.Clock.Now()
+	short := newShortCalls(config, options, request, runDir, state, redact)
 	for i := range tickets {
-		rate := request
-		rate.Stage, rate.Slot, rate.Cloud = "rate", "fast", config.slot("fast")
-		rate.ConfigDirectory = filepath.Join(claude, "rate-"+tickets[i].number)
-		rate.Prompt = ratingRubric + "\n\nThe approved Spec, for the risks it flags:\n" + spec +
-			"\n\nTicket " + tickets[i].file + ":\n" + tickets[i].content
-		reply, err := options.Runner.Start(ctx, rate)
-		rateUsage.add(reply.Usage)
-		if recordErr := recordTurn(runDir, "rate-"+tickets[i].number, reply, state, redact); recordErr != nil {
-			return recordErr
-		}
+		reply, err := short.call(ctx, shortCall{
+			stage: "rate", name: "rate-" + tickets[i].number, ticket: tickets[i].number,
+			prompt: ratingRubric + "\n\nThe approved Spec, for the risks it flags:\n" + spec +
+				"\n\nTicket " + tickets[i].file + ":\n" + tickets[i].content,
+			maxTokens: ratingMaxTokens, check: func(reply string) bool { _, _, ok := readRating(reply); return ok },
+		})
 		if err != nil {
 			return fmt.Errorf("plan: rate Ticket %s: %w", tickets[i].number, err)
 		}
-		tickets[i].rating, tickets[i].reason = parseRating(reply.Text)
+		tickets[i].rating, tickets[i].reason = parseRating(reply)
 		if err := writeRating(request.Directory, &tickets[i]); err != nil {
 			return err
 		}
 	}
-	rateElapsed := options.Clock.Now().Sub(rateStart)
 	stateFile := filepath.Join(runDir, "state.json")
 	for {
 		shown := planTable(tickets)
@@ -220,7 +224,7 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 		answer = strings.TrimSpace(answer)
 		switch {
 		case answer == "/approve":
-			return checkpointPlan(ctx, request, options, tickets, planUsage, rateUsage, start, rateElapsed)
+			return checkpointPlan(ctx, request, options, tickets, planUsage, short.report("rate"), start)
 		case answer == "/quit":
 			return fmt.Errorf("plan stopped without approval; work is kept at %s", request.Directory)
 		}
@@ -244,7 +248,7 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 	}
 }
 
-func checkpointPlan(ctx context.Context, request StageRequest, options Options, shown []planTicket, planUsage, rateUsage Usage, start time.Time, rateElapsed time.Duration) error {
+func checkpointPlan(ctx context.Context, request StageRequest, options Options, shown []planTicket, planUsage Usage, rateReport string, start time.Time) error {
 	current, err := readTickets(request.Directory)
 	if err != nil {
 		return err
@@ -299,7 +303,7 @@ func checkpointPlan(ctx context.Context, request StageRequest, options Options, 
 	}
 	elapsed := options.Clock.Now().Sub(start)
 	return options.Terminal.Show(stageReport("plan", "workhorse", 1, planUsage, elapsed) +
-		stageReport("rate", "fast", len(current), rateUsage, rateElapsed) +
+		rateReport +
 		fmt.Sprintf("Checkpoint: perch/%s (plan).\n", filepath.Base(request.Directory)))
 }
 

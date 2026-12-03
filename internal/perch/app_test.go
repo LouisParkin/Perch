@@ -597,6 +597,7 @@ func newProject(t *testing.T, testCommand string) (string, string) {
 	config := filepath.Join(root, "config.toml")
 	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 	t.Setenv("PERCH_TEST_API_KEY", "sk-ant-test-private-value")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
 	return project, config
 }
 

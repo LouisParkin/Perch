@@ -4,10 +4,11 @@
 
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
-> **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials) and
-> `perch feature` runs the whole cloud-only Workflow: **grill, spec, plan, implement, review,
-> fix and deliver**, ending in a draft PR. `perch init` also sets up the Project. Local models,
-> resume and spending caps are not implemented yet.
+> **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials,
+> and the Tier of an external Local endpoint) and the Project, and `perch feature` runs the
+> whole Workflow: **grill, spec, plan, implement, review, fix and deliver**, ending in a draft
+> PR, with Ticket ratings on the Local model on the light and full Tiers. Managed colibri,
+> Local implement, resume and spending caps are not implemented yet.
 
 ## Install
 
@@ -83,10 +84,10 @@ region = "eu-west-1"
 
 Set `slots.frontier.model` to the exact model ID or inference-profile ARN available
 to that profile. grill and spec run on `frontier`; plan splits the Spec on `workhorse`
-and rates each Ticket on `fast`, with the Spec in view so its risks count. With an API
-key, `workhorse` defaults to `claude-sonnet-5-5` and `fast` to `claude-haiku-5-5`;
-Bedrock must set `[slots.workhorse]` and `[slots.fast]` models too, because Bedrock IDs
-depend on the region's inference profiles. Ambient AWS credentials, endpoint overrides, and parent Claude settings
+and rates each Ticket on `fast` (or on the Local model; see below), with the Spec in view so its
+risks count. With an API key, `workhorse` defaults to `claude-sonnet-5-5` and `fast` to
+`claude-haiku-5-5`; Bedrock must set `[slots.workhorse]` and `[slots.fast]` models too, because
+Bedrock IDs depend on the region's inference profiles. Ambient AWS credentials, endpoint overrides, and parent Claude settings
 are deliberately not inherited.
 With a named profile, `region` may be omitted to use its configured region.
 With only `region`, Perch explicitly selects the AWS `default` profile, never the
@@ -115,6 +116,8 @@ Then set up the machine:
   (and that profile's own SSO or `credential_process` helpers) are used. No model is
   called, so this costs nothing.
   STS proves the profile authenticates, not that it may invoke the configured model.
+- **Local endpoint**: measures the configured Local endpoint's **Tier** (below), or
+  reports `not configured; Tier cloud-only.`
 - **Project**: run from inside your Project's git repository (elsewhere this step is
   skipped). Perch writes `docs/agents/issue-tracker.md` (local markdown under `.scratch/`),
   `docs/agents/triage-labels.md` and `docs/agents/domain.md` from the pinned Skills'
@@ -128,6 +131,46 @@ Then set up the machine:
   then lists the files it changed and asks before committing exactly those files, so
   anything else you staged stays out. If you decline, it prints the `git add` and
   `git commit` commands to run; `perch feature` needs these files committed.
+
+### External Local endpoint and Tier
+
+To let a Local model take short calls, point Perch at a `coli serve` you run yourself
+(on this machine or your LAN). Perch never starts or stops it; managed colibri is not
+available yet.
+
+```toml
+[local]
+mode = "external"
+url = "http://gpu-box:8000"
+api_key_env = "COLI_API_KEY"   # optional: the variable holding colibri's --api-key
+time_budget = "60s"            # expected prefill time a short call may use
+
+[local.thresholds]             # optional; these are the defaults
+light_min_decode = 5           # tok/s
+full_min_prefill = 1000        # tok/s
+full_min_decode = 30           # tok/s
+full_min_context = 65536       # tokens
+
+[slots.workhorse]
+model = "claude-sonnet-5-5"
+input_price = 3                # USD per million tokens
+output_price = 15
+```
+
+`perch init` checks the endpoint's identity (`/health` answers and `/v1/models` serves
+`qwen36-35b`/`qwen3.6-colibri` or `qwen3-coder-30b`/`qwen3-coder-30b-a3b-colibri`, matched
+exactly), then times an ~8k-token prompt and a 128-token reply to measure prefill and
+decode speed and assign the Tier: **cloud-only** (unavailable, or decode below
+`light_min_decode`), **full** (all three `full_min_*` met), otherwise **light**. The
+measurement is saved in `~/.local/state/perch/local-endpoint.json` (or under
+`$XDG_STATE_HOME`), never in the config, and is repeated when the URL or served model
+changes, or on `perch init --remeasure`. Each Run snapshots the Tier into its
+`state.json`. On the light and full Tiers each Ticket rating is a Local short call when
+its prompt fits the time budget × measured prefill speed (estimated at 3 characters per
+token plus 25%), otherwise it goes to `fast`; an unparseable or late Local rating is
+retried once on `fast`. An endpoint that fails the identity check, or stops answering
+mid-Run, is unavailable: nothing more is sent to it and the Run uses `fast`. The report
+shows Local calls and tokens, and the Cloud spend they avoided at `workhorse` prices.
 
 Rerunning `perch init` skips finished work and resumes after an interruption;
 credentials are checked on every run because they expire. A Project that is already
@@ -145,7 +188,7 @@ lint = "go vet ./..."
 
 Test commands belong to the committed Project config, not machine config.
 Only the configuration fields shown here, plus an optional `[skills] directory`
-for a different Skills checkout, are supported; machine config rejects unknown fields.
+for a different Skills checkout, `[local]` and slot prices, are supported; machine config rejects unknown fields.
 
 From the Project, run the built binary:
 
