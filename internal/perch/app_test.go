@@ -276,6 +276,7 @@ func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
 				write(t, filepath.Join(project, ".gitignore"), "")
 				git(t, project, "add", ".gitignore")
 				git(t, project, "commit", "-qm", "Remove ignore")
+				git(t, project, "push", "-q", "origin", "HEAD")
 				if kind == "uncommitted ignore addition" {
 					write(t, filepath.Join(project, ".gitignore"), ".perch/\n")
 				}
@@ -286,6 +287,7 @@ func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
 				if kind == "probe-only rule" {
 					git(t, project, "add", ".gitignore")
 					git(t, project, "commit", "-qm", "Ignore only the probe")
+					git(t, project, "push", "-q", "origin", "HEAD")
 				}
 			case "symlink":
 				if err := os.Symlink(t.TempDir(), filepath.Join(project, ".perch")); err != nil {
@@ -595,6 +597,7 @@ func newProject(t *testing.T, testCommand string) (string, string) {
 	remote := filepath.Join(root, "remote.git")
 	git(t, root, "init", "-q", "--bare", remote)
 	git(t, project, "remote", "add", "origin", remote)
+	git(t, project, "push", "-q", "origin", "HEAD")
 	config := filepath.Join(root, "config.toml")
 	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 	t.Setenv("PERCH_TEST_API_KEY", "sk-ant-test-private-value")

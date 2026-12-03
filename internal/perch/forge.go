@@ -26,22 +26,31 @@ func (f *GitHubForge) EnsureDraftPR(ctx context.Context, pr DraftPR) (string, er
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", pr.Remote, err)
 	}
+	// --head matches the branch name in any repository, so a fork's pull
+	// request from a branch of the same name is listed too.
 	listed, err := f.gh(ctx, pr.Directory, nil, "pr", "list", "--repo", repo, "--head", pr.Branch,
-		"--state", "open", "--json", "url", "--limit", "1")
+		"--state", "open", "--json", "url,headRepositoryOwner,isCrossRepository", "--limit", "100")
 	if err != nil {
 		return "", err
 	}
 	var open []struct {
-		URL string `json:"url"`
+		URL                 string `json:"url"`
+		IsCrossRepository   bool   `json:"isCrossRepository"`
+		HeadRepositoryOwner struct {
+			Login string `json:"login"`
+		} `json:"headRepositoryOwner"`
 	}
 	if err := json.Unmarshal([]byte(listed), &open); err != nil {
 		return "", fmt.Errorf("parse gh pr list: %w", err)
 	}
-	if len(open) > 0 {
-		return open[0].URL, nil
+	owner := strings.Split(repo, "/")[1]
+	for _, candidate := range open {
+		if !candidate.IsCrossRepository && strings.EqualFold(candidate.HeadRepositoryOwner.Login, owner) {
+			return candidate.URL, nil
+		}
 	}
 	created, err := f.gh(ctx, pr.Directory, strings.NewReader(pr.Body), "pr", "create", "--repo", repo,
-		"--head", pr.Branch, "--draft", "--title", pr.Title, "--body-file", "-")
+		"--head", pr.Branch, "--base", pr.Base, "--draft", "--title", pr.Title, "--body-file", "-")
 	if err != nil {
 		return "", err
 	}

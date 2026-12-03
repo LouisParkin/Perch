@@ -98,6 +98,13 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 	if err != nil {
 		return err
 	}
+	baseBranch, err := gitCommand(ctx, worktree, "log", "-1", "--format=%(trailers:key=Perch-Base,valueonly)", started)
+	if err != nil {
+		return err
+	}
+	if baseBranch == "" {
+		return fmt.Errorf("deliver: the start Checkpoint records no base branch")
+	}
 	text, report, err := draftPRText(ctx, config, request, options, runDir, state, redact, base)
 	if err != nil {
 		return err
@@ -122,7 +129,7 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 	if err != nil {
 		return err
 	}
-	instructions := fmt.Sprintf("/approve to push %s to %s and open a draft pull request, or /quit to stop with nothing pushed.\n", branch, deliverRemote)
+	instructions := fmt.Sprintf("/approve to push %s to %s and open a draft pull request into %s, or /quit to stop with nothing pushed.\n", branch, deliverRemote, baseBranch)
 	question := fmt.Sprintf("Diff summary (%s..HEAD):\n%s\n\nPull request description (%s):\n%s\n", base, stat, reviewed, text)
 	var pushed, committed bool
 	deliver := func() (string, error) {
@@ -130,7 +137,7 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 			return "", err
 		}
 		pushed = true
-		url, err := options.Forge.EnsureDraftPR(ctx, DraftPR{Directory: worktree, Remote: deliverRemote, Branch: branch,
+		url, err := options.Forge.EnsureDraftPR(ctx, DraftPR{Directory: worktree, Remote: deliverRemote, Branch: branch, Base: baseBranch,
 			Title: redact(title), Body: redact(body)})
 		if err != nil {
 			return "", fmt.Errorf("ensure a draft pull request: %w", err)

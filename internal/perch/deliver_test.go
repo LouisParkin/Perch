@@ -75,7 +75,17 @@ func replayDeliverFixture(t *testing.T, request perch.StageRequest) perch.Turn {
 // writes limiter.go; deliverAnswers answer the deliver approval.
 func runFeatureToDeliver(t *testing.T, configure func(*planRunner, *recordingForge, *scriptedTerminal), deliverAnswers ...string) implementRun {
 	t.Helper()
+	return runFeatureToDeliverFrom(t, nil, configure, deliverAnswers...)
+}
+
+// runFeatureToDeliverFrom is runFeatureToDeliver with prepare run on the
+// developer's checkout before the Run starts.
+func runFeatureToDeliverFrom(t *testing.T, prepare func(project string), configure func(*planRunner, *recordingForge, *scriptedTerminal), deliverAnswers ...string) implementRun {
+	t.Helper()
 	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
+	if prepare != nil {
+		prepare(project)
+	}
 	tickets, ratings := oneTicket("easy: small")
 	runner := newPlanRunner(t, tickets, ratings...)
 	runner.attempts = []attempt{green("limiter.go")}
@@ -135,7 +145,8 @@ func TestFeatureRunsEveryStageAndDeliversAnApprovedDraftPR(t *testing.T) {
 	}
 	calls := run.forge.calls
 	if len(calls) != 1 || calls[0].Branch != "perch/add-rate-limiting" || calls[0].Remote != "origin" ||
-		calls[0].Title != "Rate-limit Visits per client" || !strings.HasPrefix(calls[0].Body, "## Summary") {
+		calls[0].Title != "Rate-limit Visits per client" || !strings.HasPrefix(calls[0].Body, "## Summary") ||
+		calls[0].Base != git(t, run.project, "branch", "--show-current") {
 		t.Fatalf("want one ensure-draft-PR call for the pushed branch with the approved description, got %+v", calls)
 	}
 	if run.forge.heads[0] != fixed {
@@ -160,7 +171,7 @@ func TestFeatureDeliverWithoutApprovalPushesNothingAndOpensNoPR(t *testing.T) {
 	if !strings.Contains(run.terminal.output.String(), `Not understood: "ship it"`) {
 		t.Fatal("an unrecognised answer was not reported")
 	}
-	if got := git(t, run.project, "ls-remote", "origin"); got != "" {
+	if got := git(t, run.project, "ls-remote", "origin", "refs/heads/perch/*"); got != "" {
 		t.Fatalf("pushed without approval:\n%s", got)
 	}
 	if len(run.forge.calls) != 0 {
@@ -297,7 +308,7 @@ func TestFeatureDeliverRefusesAnUnusableDescription(t *testing.T) {
 			if run.err == nil || !strings.Contains(run.err.Error(), tt.want) {
 				t.Fatalf("want an error containing %q, got %v", tt.want, run.err)
 			}
-			if got := git(t, run.project, "ls-remote", "origin"); got != "" || len(run.forge.calls) != 0 {
+			if got := git(t, run.project, "ls-remote", "origin", "refs/heads/perch/*"); got != "" || len(run.forge.calls) != 0 {
 				t.Fatal("an unusable description was delivered")
 			}
 			if checkpointCommit(t, run.project, "Perch: deliver") != "" {
@@ -324,5 +335,75 @@ func TestFeatureRefusesToStartWithoutAnOriginToDeliverTo(t *testing.T) {
 	}
 	if len(runner.requests) != 0 || git(t, project, "branch", "--list", "perch/*") != "" {
 		t.Fatal("a Run started without a remote to deliver to")
+	}
+}
+
+// A Run's branch carries the base commit's whole history, so deliver could
+// publish commits the developer never approved unless origin already has them.
+func TestFeatureRefusesToStartFromABaseOriginDoesNotHave(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		prepare func(t *testing.T, project string)
+		want    string
+	}{
+		{name: "unpushed feature branch", want: "feat/x is not on origin", prepare: func(t *testing.T, project string) {
+			git(t, project, "switch", "-q", "-c", "feat/x")
+			write(t, filepath.Join(project, "draft.go"), "package draft\n")
+			git(t, project, "add", "draft.go")
+			git(t, project, "commit", "-qm", "Unreviewed work")
+		}},
+		{name: "feature branch ahead of origin", want: "not on origin/feat/x", prepare: func(t *testing.T, project string) {
+			git(t, project, "switch", "-q", "-c", "feat/x")
+			git(t, project, "push", "-q", "origin", "HEAD")
+			write(t, filepath.Join(project, "draft.go"), "package draft\n")
+			git(t, project, "add", "draft.go")
+			git(t, project, "commit", "-qm", "Unreviewed work")
+		}},
+		{name: "detached HEAD", want: "on a branch", prepare: func(t *testing.T, project string) {
+			git(t, project, "switch", "-q", "--detach")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			project, config := newProject(t, "true")
+			tt.prepare(t, project)
+			runner := &replayRunner{t: t}
+
+			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+				Directory: project, ConfigFile: config, Runner: runner, Terminal: &scriptedTerminal{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+			})
+
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("want an error containing %q, got %v", tt.want, err)
+			}
+			if len(runner.requests) != 0 || git(t, project, "branch", "--list", "perch/*") != "" {
+				t.Fatal("a Run started from a base origin does not have")
+			}
+		})
+	}
+}
+
+func TestFeatureDeliverFromAFeatureBranchOpensThePRIntoItAndPushesOnlyTheRun(t *testing.T) {
+	run := runFeatureToDeliverFrom(t, func(project string) {
+		git(t, project, "switch", "-q", "-c", "feat/x")
+		write(t, filepath.Join(project, "earlier.go"), "package earlier\n")
+		git(t, project, "add", "earlier.go")
+		git(t, project, "commit", "-qm", "Earlier reviewed work")
+		git(t, project, "push", "-q", "origin", "HEAD")
+	}, nil, "/approve")
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	if calls := run.forge.calls; len(calls) != 1 || calls[0].Base != "feat/x" {
+		t.Fatalf("want the draft PR into feat/x, got %+v", calls)
+	}
+	git(t, run.project, "fetch", "-q", "origin")
+	for _, subject := range strings.Split(git(t, run.project, "log", "--format=%s", "origin/perch/add-rate-limiting", "^origin/feat/x"), "\n") {
+		if !strings.HasPrefix(subject, "Perch: ") {
+			t.Fatalf("pushed a commit the Run did not make: %q", subject)
+		}
+	}
+	if output := run.terminal.output.String(); !strings.Contains(output, "open a draft pull request into feat/x") {
+		t.Fatalf("the approval did not name the pull request's base:\n%s", output)
 	}
 }

@@ -406,6 +406,7 @@ func TestFeatureIgnoresTheCheckpointsOfARunMergedIntoTheBase(t *testing.T) {
 				t.Fatal(err)
 			}
 			git(t, s.project, "merge", "-q", merge, "-m", "Merge rate limiting", runBranch)
+			git(t, s.project, "push", "-q", "origin", "HEAD")
 
 			fresh := newPlanRunner(t, tickets, ratings...)
 			if _, err := s.execute(context.Background(), fresh, nil, "feature", "Add request logging"); err == nil || strings.Contains(err.Error(), "Tickets") {

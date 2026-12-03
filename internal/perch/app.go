@@ -191,7 +191,12 @@ func startRun(ctx context.Context, options Options, run featureRun, project stri
 			return nil, err
 		}
 	}
-	if err := preflight(ctx, project, base); err != nil {
+	head, err := gitCommand(ctx, project, "symbolic-ref", "--quiet", "HEAD")
+	baseBranch, onBranch := strings.CutPrefix(head, "refs/heads/")
+	if err != nil || !onBranch {
+		return nil, fmt.Errorf("start a Run on a branch: deliver opens the pull request into the branch the Run started from")
+	}
+	if err := preflight(ctx, project, base, baseBranch); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(run.runDir), 0700); err != nil {
@@ -213,7 +218,7 @@ func startRun(ctx context.Context, options Options, run featureRun, project stri
 		unlock()
 		return nil, err
 	}
-	if err := checkpoint(ctx, run.worktree, "start", "Perch-Description: "+string(description)); err != nil {
+	if err := checkpoint(ctx, run.worktree, "start", "Perch-Description: "+string(description), "Perch-Base: "+baseBranch); err != nil {
 		unlock()
 		return nil, err
 	}

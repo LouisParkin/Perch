@@ -35,10 +35,11 @@ type Forge interface {
 
 type DraftPR struct {
 	// Directory is a checkout of the Project; Remote names the git remote
-	// Branch was pushed to.
+	// Branch was pushed to. Base is the branch the pull request merges into.
 	Directory string
 	Remote    string
 	Branch    string
+	Base      string
 	Title     string
 	Body      string
 }

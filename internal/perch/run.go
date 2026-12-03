@@ -66,7 +66,7 @@ func gitEnvironment() []string {
 	return env
 }
 
-func preflight(ctx context.Context, project, base string) (err error) {
+func preflight(ctx context.Context, project, base, baseBranch string) (err error) {
 	dir, err := os.MkdirTemp("", "perch-preflight-")
 	if err != nil {
 		return err
@@ -86,6 +86,9 @@ func preflight(ctx context.Context, project, base string) (err error) {
 	}
 	if _, err := gitCommand(ctx, project, "remote", "get-url", deliverRemote); err != nil {
 		return fmt.Errorf("the Project needs an %s remote: deliver pushes the Run's branch there: %w", deliverRemote, err)
+	}
+	if err := requireBaseOnRemote(ctx, project, base, baseBranch); err != nil {
+		return err
 	}
 	for _, checkout := range []struct{ directory, name string }{
 		{dir, "base commit"},
@@ -116,6 +119,22 @@ func preflight(ctx context.Context, project, base string) (err error) {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("Project tests failed on base commit %s: %w\n%s", base, err, output)
+	}
+	return nil
+}
+
+// requireBaseOnRemote refuses a base commit that origin's copy of the base
+// branch lacks, as of the last fetch. deliver pushes the Run's branch with the
+// base commit's whole history and opens the pull request into that branch, so
+// origin must already have every commit before the Run's own.
+func requireBaseOnRemote(ctx context.Context, project, base, baseBranch string) error {
+	tracking := "refs/remotes/" + deliverRemote + "/" + baseBranch
+	push := fmt.Sprintf("push it first (git push %s %s) so the draft pull request holds only this Run's changes", deliverRemote, baseBranch)
+	if _, err := gitCommand(ctx, project, "rev-parse", "--verify", "--quiet", tracking); err != nil {
+		return fmt.Errorf("the base branch %s is not on %s: %s", baseBranch, deliverRemote, push)
+	}
+	if _, err := gitCommand(ctx, project, "merge-base", "--is-ancestor", base, tracking); err != nil {
+		return fmt.Errorf("the base commit %s is not on %s/%s: %s", base, deliverRemote, baseBranch, push)
 	}
 	return nil
 }

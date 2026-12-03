@@ -239,8 +239,14 @@ understood. On approval Perch pushes `perch/<slug>` to the Project's `origin` re
 already authenticated on the machine, so a second delivery reuses the open PR. Only
 then does Perch commit `pr.md` with `Perch-Checkpoint: deliver` and a `Perch-PR: <url>`
 trailer, and push that Checkpoint. A failed push or `gh` call is shown and can be
-retried with `/approve`. The PR targets the repository's default branch. A Project
-without an `origin` remote is refused before the Run starts.
+retried with `/approve`. A Forge PR already open for the branch counts only when it comes
+from origin's repository, not a fork. The PR targets the branch the Run started from,
+recorded as a `Perch-Base:` trailer on the start Checkpoint. Because the pushed branch
+carries that branch's whole history, a Run starts only on a branch whose base commit
+`origin/<branch>` already contains (as last fetched); an unpushed or ahead-of-origin
+branch, or a detached `HEAD`, is refused with the `git push` to run first. So the
+pushed commits and the PR's diff are only the Run's Checkpoints. A Project without an
+`origin` remote is refused before the Run starts.
 
 **Cloud calls cost money.** Perch pauses at the spending cap (see below).
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured
