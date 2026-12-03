@@ -5,9 +5,8 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials) and
-> `perch feature` runs **grill, spec and plan**, ending with developer approval. `perch init`
-> also sets up the Project. Local models, later Stages, resume and spending caps are not
-> implemented yet.
+> `perch feature` runs **grill, spec, plan and implement**. `perch init` also sets up the
+> Project. Local models, later Stages, resume and spending caps are not implemented yet.
 
 ## Install
 
@@ -190,6 +189,23 @@ reason and writes it into the Ticket as `**Rating:**`; a rating it can't read co
 with `NN easy|medium|hard`, then `/approve` to commit `Perch-Checkpoint: plan`. No
 Tickets, an unrated Ticket, or changes outside the Tickets fail the Stage without a
 plan Checkpoint.
+
+The implement Stage then works through the Tickets one at a time, in dependency order,
+with `tdd` and the approved test seams. A Ticket rated `easy` or `medium` starts on
+`workhorse`, `hard` on `frontier`. After each Attempt Perch runs the Project's test
+command itself; green commits `Perch-Checkpoint: implement/NN`. A red run, a runner
+failure, an exceeded deadline (30 minutes) or a final reply line
+`PERCH-REFUSAL: <reason>` fails the Attempt, and the next Attempt starts again from the
+Ticket's base Checkpoint. Each level gets two Attempts; a Refusal below `frontier`
+escalates at once. When `frontier` fails twice the Run stops, with the worktree back
+at the Ticket's base Checkpoint, and the error shows the Escalation history. Besides
+reading `git diff` and `git status`, the model may run only the Project's exact test,
+build and lint commands, with trailing arguments; `git commit`, `git push`, `git reset`,
+`gh`, `curl` and `wget` are denied as direct commands. That is not a sandbox: the
+Project's tests run code the model wrote. Perch runs the tests itself, within a
+10-minute deadline and without the developer's environment (only `PATH`, `HOME`,
+`LANG`, `TERM`, `TMPDIR`, `USER` and Go's documented settings, by exact name), and makes the Checkpoint. The
+report lists each Ticket's outcome and the Escalation history.
 
 **Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured

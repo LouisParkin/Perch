@@ -57,8 +57,8 @@ func TestFeaturePlanRatesTicketsAndCheckpointsAfterApproval(t *testing.T) {
 	if got := git(t, project, "show", branch+":"+issues+"02-wire-handler.md"); !strings.Contains(got, "**Rating:** hard — touches concurrency") {
 		t.Fatalf("Ticket 02 not checkpointed with its rating:\n%s", got)
 	}
-	if got := git(t, project, "log", "-1", "--format=%B", branch); !strings.Contains(got, "Perch-Checkpoint: plan") {
-		t.Fatalf("latest commit is not the plan Checkpoint:\n%s", got)
+	if got := git(t, project, "log", "--format=%B", branch); !strings.Contains(got, "Perch-Checkpoint: plan") {
+		t.Fatalf("no plan Checkpoint:\n%s", got)
 	}
 	output := terminal.output.String()
 	for _, want := range []string{"01 Per-client limiter: easy", "02 Apply the limiter to GET /{code} (blocked by 01): hard"} {
@@ -93,6 +93,10 @@ type planRunner struct {
 	plans   []perch.StageRequest
 	rates   []perch.StageRequest
 	after   func(perch.StageRequest)
+
+	attempts      []attempt
+	implements    []perch.StageRequest
+	beforeAttempt func(perch.StageRequest, int)
 }
 
 func newPlanRunner(t *testing.T, tickets map[string]string, ratings ...string) *planRunner {
@@ -116,6 +120,8 @@ func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (per
 		}
 		return perch.Turn{Text: r.reply, SessionID: "plan-fixture-session", Done: true,
 			Usage: perch.Usage{Input: 40, Output: 20}, Transcript: []byte(`{"type":"result"}`)}, nil
+	case "implement":
+		return r.implement(request)
 	case "rate":
 		r.rates = append(r.rates, request)
 		if len(r.rates) > len(r.ratings) {
@@ -128,14 +134,14 @@ func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (per
 }
 
 func (r *planRunner) Continue(ctx context.Context, request perch.StageRequest, session, answer string) (perch.Turn, error) {
-	if request.Stage == "plan" || request.Stage == "rate" {
+	if request.Stage == "plan" || request.Stage == "rate" || request.Stage == "implement" {
 		return perch.Turn{}, fmt.Errorf("%s must not be continued", request.Stage)
 	}
 	return r.spec.Continue(ctx, request, session, answer)
 }
 
-// fixturePlanTurn answers the plan and rate Stages for tests about earlier
-// Stages: one Ticket, rated easy.
+// fixturePlanTurn answers the plan, rate and implement Stages for tests about
+// earlier Stages: one Ticket, rated easy, implemented by a no-op Attempt.
 func fixturePlanTurn(t *testing.T, request perch.StageRequest) (perch.Turn, bool) {
 	t.Helper()
 	switch request.Stage {
@@ -148,6 +154,8 @@ func fixturePlanTurn(t *testing.T, request perch.StageRequest) (perch.Turn, bool
 		return perch.Turn{Text: "Wrote the Tickets.", SessionID: "plan-fixture-session", Done: true, Transcript: []byte(`{"type":"result"}`)}, true
 	case "rate":
 		return perch.Turn{Text: "easy: fixture", SessionID: "rate-fixture-session", Done: true, Transcript: []byte(`{"type":"result"}`)}, true
+	case "implement":
+		return perch.Turn{Text: "Done.", SessionID: "implement-fixture-session", Done: true, Transcript: []byte(`{"type":"result"}`)}, true
 	}
 	return perch.Turn{}, false
 }

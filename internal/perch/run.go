@@ -19,6 +19,9 @@ type runState struct {
 	Dialogue []exchange `json:"dialogue"`
 	Usage    Usage      `json:"usage"`
 	Calls    int        `json:"calls"`
+	// Position is the implement Attempt about to run, written before it starts.
+	Position    *attemptPosition `json:"position,omitempty"`
+	Escalations []failedAttempt  `json:"escalations,omitempty"`
 }
 
 type exchange struct {
@@ -83,6 +86,7 @@ func preflight(ctx context.Context, project, base string) (err error) {
 	}
 	cmd := processCommand(ctx, "sh", "-c", test)
 	cmd.Dir = dir
+	cmd.Env = projectEnvironment()
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("Project tests failed on base commit %s: %w\n%s", base, err, output)

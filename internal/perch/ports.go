@@ -37,6 +37,9 @@ type StageRequest struct {
 	Slot            string
 	Cloud           CloudSlotConfig
 	Prompt          string
+	// AllowedCommands are the Project's test, build and lint commands the
+	// Stage may run.
+	AllowedCommands []string
 }
 
 type CloudSlotConfig struct {
@@ -83,4 +86,6 @@ type Options struct {
 	// DownloadTimeout bounds the Skills download and the wait for another
 	// perch init's Skills lock; zero means the default.
 	DownloadTimeout time.Duration
+	// TestTimeout bounds each run of the Project's tests; zero means the default.
+	TestTimeout time.Duration
 }
