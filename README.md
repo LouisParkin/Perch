@@ -5,21 +5,12 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials,
-> and the Tier of the Local endpoint, external or a managed colibri) and the Project, and
-> `perch feature` runs the whole Workflow: **grill, spec, plan, implement, review, fix and
-> deliver**, ending in a draft PR, within a spending cap, with Ticket ratings, the Standards
-<<<<<<< HEAD
-> review and the PR text as Local short calls; `perch resume` continues an interrupted Run;
-> `perch init` installs colibri and the Local model for the managed endpoint. Local
-> implement is not implemented yet.
-||||||| 1dbad6c
-> review and the PR text as Local short calls; `perch resume` continues an interrupted Run.
-> Installing colibri and Local implement are not implemented yet.
-=======
-> review and the PR text as Local short calls, and on the full Tier the Ticket split, easy
-> Tickets and the Standards review as Local agent runs; `perch resume` continues an
-> interrupted Run. Installing colibri is not implemented yet.
->>>>>>> origin/main
+> colibri and the allowlisted Local model, and the Tier of the Local endpoint, managed or
+> external) and the Project, and `perch feature` runs the whole Workflow: **grill, spec,
+> plan, implement, review, fix and deliver**, ending in a draft PR, within a spending cap.
+> Ticket ratings, the Standards review and the PR text are Local short calls, and on the
+> full Tier the Ticket split, easy Tickets and the Standards review are Local agent runs;
+> `perch resume` continues an interrupted Run.
 
 ## Install
 
