@@ -165,6 +165,9 @@ func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name st
 
 // reviewStage runs code-review once per axis against the diff implement
 // added since the plan Checkpoint, then commits both findings files.
+// maxReviewDiff is the largest diff included in a review prompt.
+const maxReviewDiff = 256 << 10
+
 func reviewStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
 	claude := filepath.Dir(request.ConfigDirectory)
 	worktree := request.Directory
@@ -174,6 +177,17 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 	}
 	if planned == "" {
 		return fmt.Errorf("review: no plan Checkpoint to review from")
+	}
+	// The diff goes into the prompt, so the review needs no shell commands;
+	// a model's own compound or piped git commands can fall outside the
+	// allowlist and be denied under dontAsk.
+	diff, err := gitCommand(ctx, worktree, "diff", planned+"...HEAD")
+	if err != nil {
+		return err
+	}
+	shown := fmt.Sprintf("so the diff is `git diff %s...HEAD`, shown in full below; review it from here, without running git:\n```diff\n%s\n```", planned, diff)
+	if len(diff) > maxReviewDiff {
+		shown = fmt.Sprintf("so the diff is `git diff %s...HEAD`; it is too large to include, so inspect it with plain git diff, git log and git show commands, one at a time.", planned)
 	}
 	var report strings.Builder
 	var written []string
@@ -202,8 +216,8 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 			run.ConfigDirectory = filepath.Join(claude, axis.stage)
 			run.AllowedCommands = nil
 			run.Prompt = fmt.Sprintf("Use /mattpocock-skills:code-review on the %s axis only, against the fixed point %s (the plan Checkpoint), "+
-				"so the diff is `git diff %s...HEAD`.\n%s\nWrite the findings to %s.",
-				axis.axis, planned, planned, axis.brief, findingsPath(worktree, axis.stage))
+				"%s\n%s\nWrite the findings to %s.",
+				axis.axis, planned, shown, axis.brief, findingsPath(worktree, axis.stage))
 			name, label, release := axis.stage+"-001", slot, func() {}
 			if slot == routeLocal {
 				lease, done, err := localLease(ctx, config, options, state, redact)

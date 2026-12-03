@@ -176,7 +176,10 @@ and, on approval, pushes the branch and opens the draft pull request itself.`
 const reviewSteering = `Read the Project's AGENTS.md or CLAUDE.md first, if present.
 Do not spawn sub-agents: review this one axis yourself, in this context.
 The fixed point in the prompt is the plan Checkpoint: it resolves and the diff
-is what implement added. Inspect it with git diff, git log and git show only.
+is what implement added. The prompt includes the whole diff when it fits; then
+review it from the prompt and run no git commands. Otherwise inspect it with
+plain git diff, git log and git show commands, one at a time, without pipes,
+redirections, cd or chained commands.
 Do not ask questions; Perch runs this Stage unattended.
 Write the findings to the findings file named in the prompt, and change no
 other file. Do not edit code, commit, push, or access the network: Perch
