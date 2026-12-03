@@ -21,10 +21,10 @@ func TestFeatureGrillCheckpointsConfirmedDesignWithoutChangingCheckout(t *testin
 	write(t, filepath.Join(project, "personal.txt"), "uncommitted work\n")
 	before := git(t, project, "rev-parse", "HEAD")
 	runner := &replayRunner{t: t}
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: runner}, Terminal: terminal,
-		Clock: fixedClock{},
+		Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestFeatureGrillCheckpointsConfirmedDesignWithoutChangingCheckout(t *testin
 	if err := json.Unmarshal([]byte(read(t, filepath.Join(project, ".perch/runs/add-rate-limiting/state.json"))), &state); err != nil {
 		t.Fatal(err)
 	}
-	if len(state.Dialogue) != 4 || state.Dialogue[0].Question != "Should the rate limit be global or per client?" ||
+	if len(state.Dialogue) != 5 || state.Dialogue[0].Question != "Should the rate limit be global or per client?" ||
 		state.Dialogue[0].Answer != "Use a per-client limit." || state.Dialogue[1].Answer != "/approve" {
 		t.Fatalf("incomplete Q&A log: %+v", state)
 	}
@@ -86,7 +86,7 @@ func TestFeatureRedactsTranscriptsAnswersAndRunnerErrors(t *testing.T) {
 	runner := &failingRunner{secret: secret}
 	terminal := &scriptedTerminal{answers: []string{`{"api_key":"answer-private-value"} Authorization: Bearer answer-bearer-value`}}
 	err := perch.Execute(context.Background(), []string{"feature", "redaction"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err == nil || !strings.Contains(err.Error(), "runner failed") {
 		t.Fatalf("expected runner failure: %v", err)
@@ -149,7 +149,7 @@ func TestFeatureRedactsCredentialAssignmentsAndHeaders(t *testing.T) {
 			project, config := newProject(t, "true")
 			err := perch.Execute(context.Background(), []string{"feature", "credential redaction"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: &failingRunner{secret: "synthetic-failure", extra: tt.text},
-				Terminal: &scriptedTerminal{answers: []string{tt.text}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{tt.text}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err == nil {
 				t.Fatal("expected synthetic failure after the answer")
@@ -194,10 +194,10 @@ func TestFeatureRedactsDescriptionBeforeNamingRun(t *testing.T) {
 			secret := tt.secret
 			project, config := newProject(t, "true")
 			t.Setenv("PERCH_TEST_API_KEY", "configured-private-value")
-			terminal := &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}
+			terminal := &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}
 			err := perch.Execute(context.Background(), []string{"feature", "rotate " + secret}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
-				Terminal: terminal, Clock: fixedClock{},
+				Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -230,7 +230,7 @@ func TestPreflightRunsCommittedTestsWithoutUncommittedFiles(t *testing.T) {
 	terminal := &scriptedTerminal{}
 	runner := &replayRunner{t: t}
 	err := perch.Execute(context.Background(), []string{"feature", "must not start"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err == nil || !strings.Contains(err.Error(), "tests failed on base commit") {
 		t.Fatalf("expected base-commit preflight failure: %v", err)
@@ -254,10 +254,10 @@ func TestFeatureAcceptsEditorAnswersThroughTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output strings.Builder
-	terminal := perch.NewConsole(strings.NewReader("/edit\n/approve\n/approve\n/approve\n"), &output, editor)
+	terminal := perch.NewConsole(strings.NewReader("/edit\n/approve\n/approve\n/approve\n/approve\n"), &output, editor)
 	err := perch.Execute(context.Background(), []string{"feature", "editor answers"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
-		Terminal: terminal, Clock: fixedClock{},
+		Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -276,6 +276,7 @@ func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
 				write(t, filepath.Join(project, ".gitignore"), "")
 				git(t, project, "add", ".gitignore")
 				git(t, project, "commit", "-qm", "Remove ignore")
+				git(t, project, "push", "-q", "origin", "HEAD")
 				if kind == "uncommitted ignore addition" {
 					write(t, filepath.Join(project, ".gitignore"), ".perch/\n")
 				}
@@ -286,6 +287,7 @@ func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
 				if kind == "probe-only rule" {
 					git(t, project, "add", ".gitignore")
 					git(t, project, "commit", "-qm", "Ignore only the probe")
+					git(t, project, "push", "-q", "origin", "HEAD")
 				}
 			case "symlink":
 				if err := os.Symlink(t.TempDir(), filepath.Join(project, ".perch")); err != nil {
@@ -296,7 +298,7 @@ func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
 			runner := &replayRunner{t: t}
 			err := perch.Execute(context.Background(), []string{"feature", "unsafe storage"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err == nil || len(runner.requests) != 0 {
 				t.Fatalf("unsafe storage should stop before calling the model: %v", err)
@@ -319,7 +321,7 @@ func TestFeatureRemovesPrivateClaudeSessionFilesOnFailure(t *testing.T) {
 	runner := &privateSessionRunner{t: t}
 	err := perch.Execute(context.Background(), []string{"feature", "private session"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: &scriptedTerminal{}, Clock: fixedClock{},
+		Terminal: &scriptedTerminal{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err == nil {
 		t.Fatal("expected interrupted runner error")
@@ -344,7 +346,7 @@ func TestFeatureRejectsAmbiguousMachineConfiguration(t *testing.T) {
 			write(t, config, strings.ReplaceAll(read(t, config), tt.replace, tt.with))
 			err := perch.Execute(context.Background(), []string{"feature", "config"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
-				Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("want %q, got %v", tt.want, err)
@@ -358,7 +360,7 @@ func TestFeatureKeepsTestCommandsInProjectConfig(t *testing.T) {
 	write(t, config, read(t, config)+"\n[commands]\ntest = \"true\"\n")
 	err := perch.Execute(context.Background(), []string{"feature", "project commands"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
-		Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{},
+		Terminal: &scriptedTerminal{answers: []string{"/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 	if err == nil || !strings.Contains(err.Error(), "machine config") {
 		t.Fatalf("machine-level test command should be rejected: %v", err)
@@ -382,7 +384,7 @@ func TestFeatureBedrockAcceptsProfileOrRegion(t *testing.T) {
 			runner := &replayRunner{t: t}
 			err := perch.Execute(context.Background(), []string{"feature", "bedrock credentials"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: runner},
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve"}}, Clock: fixedClock{},
+				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -404,7 +406,7 @@ func TestFeatureCancellationStopsPreflightChildren(t *testing.T) {
 	go func() {
 		done <- perch.Execute(ctx, []string{"feature", "cancel preflight"}, perch.Options{
 			Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
-			Terminal: &scriptedTerminal{}, Clock: fixedClock{},
+			Terminal: &scriptedTerminal{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 		})
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -451,7 +453,7 @@ func TestFeatureCancellationStopsGitHooks(t *testing.T) {
 			go func() {
 				done <- perch.Execute(ctx, []string{"feature", "cancel hook"}, perch.Options{
 					Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
-					Terminal: &scriptedTerminal{}, Clock: fixedClock{},
+					Terminal: &scriptedTerminal{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 				})
 			}()
 			deadline := time.Now().Add(5 * time.Second)
@@ -591,9 +593,15 @@ func newProject(t *testing.T, testCommand string) (string, string) {
 	write(t, filepath.Join(project, "README.md"), "A sample Project.\n")
 	git(t, project, "add", ".")
 	git(t, project, "commit", "-qm", "Initial Project")
+	// deliver pushes to origin; a bare repository stands in for the Forge's.
+	remote := filepath.Join(root, "remote.git")
+	git(t, root, "init", "-q", "--bare", remote)
+	git(t, project, "remote", "add", "origin", remote)
+	git(t, project, "push", "-q", "origin", "HEAD")
 	config := filepath.Join(root, "config.toml")
 	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 	t.Setenv("PERCH_TEST_API_KEY", "sk-ant-test-private-value")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
 	return project, config
 }
 
@@ -625,4 +633,19 @@ func read(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestFeatureRedactsTheAWSAccessKeyIDFromTheEnvironment(t *testing.T) {
+	project, config := newProject(t, "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "plain-access-id-value")
+	err := perch.Execute(context.Background(), []string{"feature", "credential redaction"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: &failingRunner{secret: "synthetic-failure"},
+		Terminal: &scriptedTerminal{answers: []string{"the id is plain-access-id-value"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+	})
+	if err == nil {
+		t.Fatal("expected synthetic failure after the answer")
+	}
+	if strings.Contains(read(t, filepath.Join(project, ".perch/runs/credential-redaction/state.json")), "plain-access-id-value") {
+		t.Fatal("state.json retained the AWS access key id")
+	}
 }

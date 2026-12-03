@@ -1,0 +1,16 @@
+{
+  "state": "loading",
+  "pid": 48213,
+  "urls": {
+    "browser": "http://127.0.0.1:8791/",
+    "openai_base_url": "http://127.0.0.1:8001/v1",
+    "anthropic_base_url": "http://127.0.0.1:8001"
+  },
+  "model": "Qwen3.6-35B-A3B",
+  "model_dir": "/home/developer/colibri-models/qwen36-35b-a3b-colibri-i4-gs64",
+  "backend": "vulkan",
+  "model_id": null,
+  "tokens_per_second": null,
+  "last_turn": null,
+  "log": "/home/developer/.local/share/colibri/logs/serve.log"
+}

@@ -186,7 +186,9 @@ func ask(ctx context.Context, options Options, question string, choices ...strin
 // Perch didn't checkpoint: uncommitted changes, or commits after the last
 // Checkpoint. Nothing is discarded without an answer.
 func reconcileWorktree(ctx context.Context, options Options, worktree string) error {
-	log, err := gitCommand(ctx, worktree, "log", "--format=%H %(trailers:key=Perch-Checkpoint,valueonly,separator=%x2C)%(trailers:key=Perch-Kept,valueonly,separator=%x2C)")
+	// First-parent only: a merge into the Run branch can bring in another
+	// Run's Checkpoints, which are not this Run's progress (ADR-0005).
+	log, err := gitCommand(ctx, worktree, "log", "--first-parent", "--format=%H %(trailers:key=Perch-Checkpoint,valueonly,separator=%x2C)%(trailers:key=Perch-Kept,valueonly,separator=%x2C)")
 	if err != nil {
 		return err
 	}

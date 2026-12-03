@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -17,7 +16,7 @@ import (
 // config and configErr are the machine config as Execute loaded it, and redact
 // is the redactor Execute applies to the returned error, so terminal lines and
 // the error are scrubbed alike.
-func initMachine(ctx context.Context, options Options, config machineConfig, configErr error, redact func(string) string) error {
+func initMachine(ctx context.Context, options Options, config machineConfig, configErr error, remeasure bool, redact func(string) string) error {
 	if options.Machine == nil || options.Terminal == nil {
 		return fmt.Errorf("Machine and Terminal are required")
 	}
@@ -36,6 +35,24 @@ func initMachine(ctx context.Context, options Options, config machineConfig, con
 				return "", err
 			}
 			return status + ".", nil
+		}},
+		{"Local endpoint", func(ctx context.Context, options Options) (string, error) {
+			if configErr != nil {
+				return "", configErr
+			}
+			return localStatus(ctx, config, options, remeasure)
+		}},
+		{"Project", func(ctx context.Context, options Options) (string, error) {
+			skills := config.Skills.Directory
+			if !filepath.IsAbs(skills) {
+				// A machine config that failed to load has no Skills default
+				// yet; the Project needs only the Skills, not credentials.
+				var err error
+				if skills, err = skillsDirectory(pinnedSkills); err != nil {
+					return "", err
+				}
+			}
+			return setUpProject(ctx, options, skills)
 		}},
 	}
 	var failures []error
@@ -79,10 +96,14 @@ func ensureClaudeCode(ctx context.Context, options Options) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !slices.Contains(testedClaudeVersions, version) {
+	supported, verified := claudeVersionSupport(version)
+	if !supported {
 		return "", fmt.Errorf("Claude Code %s is installed, but this Perch release supports %s; "+
 			"run `claude install %s` to switch versions (Perch does not change an existing installation)",
 			version, supportedClaudeVersions(), installClaudeVersion)
+	}
+	if !verified {
+		return fmt.Sprintf("%s, supported as a %s patch release; not verified with this Perch release.", version, claudeVersionLine()), nil
 	}
 	return fmt.Sprintf("%s, supported.", version), nil
 }
@@ -125,4 +146,27 @@ func installSkills(ctx context.Context, options Options) (string, error) {
 		status = "downloaded and verified"
 	}
 	return fmt.Sprintf("%s@%s %s in %s.", skillsRepository, pin.Commit[:7], status, dir), nil
+}
+
+// localStatus measures the configured Local endpoint's Tier. An unavailable
+// endpoint is not a failure: Perch works on the cloud-only Tier.
+func localStatus(ctx context.Context, config machineConfig, options Options, remeasure bool) (string, error) {
+	if config.Local == nil {
+		return "not configured; Tier cloud-only.", nil
+	}
+	var clock Clock = WallClock{}
+	if options.Clock != nil {
+		clock = options.Clock
+	}
+	acquired, err := acquireLocal(ctx, config.Local, clock, remeasure)
+	if err != nil {
+		return "", err
+	}
+	if acquired.Unavailable != nil {
+		return acquired.unavailableStatus(config.Local) + "; Tier cloud-only.", nil
+	}
+	if !acquired.Fresh {
+		return acquired.String() + " Measured earlier; run perch init --remeasure to measure again.", nil
+	}
+	return acquired.String(), nil
 }

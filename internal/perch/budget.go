@@ -186,13 +186,24 @@ func (b *budgetRunner) charge(stage, slot string, usage Usage, elapsed time.Dura
 
 // runReport is the end-of-Run summary of the ledger. Input tokens include
 // cache writes and reads; the cache share is reads over all input.
-func runReport(state runState) string {
+func runReport(config machineConfig, state runState) string {
 	var b strings.Builder
 	b.WriteString("Run report:\n")
-	escalations := map[string]int{}
+	// Each Escalation counts once, on the row of the Stage and slot it left.
+	// A Local short call has no row, so its Escalation counts on the slot it
+	// escalated to. Implement Attempts carry no Stage.
+	escalations := map[[2]string]int{}
 	for _, f := range state.Escalations {
+		stage := f.Stage
+		if stage == "" {
+			stage = "implement"
+		}
 		if f.Next != "" {
-			escalations[f.Slot]++
+			slot := f.Slot
+			if slot == routeLocal {
+				slot = f.Next
+			}
+			escalations[[2]string{stage, slot}]++
 		}
 	}
 	for _, e := range state.Ledger {
@@ -201,16 +212,15 @@ func runReport(state runState) string {
 		if input > 0 {
 			share = e.Usage.CacheRead * 100 / input
 		}
-		n := 0
-		if e.Stage == "implement" {
-			n = escalations[e.Slot]
-		}
+		n := escalations[[2]string{e.Stage, e.Slot}]
 		fmt.Fprintf(&b, "%s  %s  %d %s  %d in  %d out  cache %d%%  %d %s  $%.2f  %s\n",
 			e.Stage, e.Slot, e.Calls, plural(e.Calls, "call", "calls"), input, e.Usage.Output, share,
 			n, plural(n, "Escalation", "Escalations"), e.Cost, e.Elapsed)
 	}
 	fmt.Fprintf(&b, "Cloud cost: $%.2f\n", state.Cost)
-	b.WriteString("Avoided spend: $0.00\n")
+	prices, _ := config.price("workhorse")
+	avoided := (float64(state.LocalUsage.Input)*prices.input + float64(state.LocalUsage.Output)*prices.output) / 1e6
+	fmt.Fprintf(&b, "Avoided spend: $%.2f (Local tokens at workhorse rates)\n", avoided)
 	return b.String()
 }
 

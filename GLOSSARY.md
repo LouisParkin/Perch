@@ -51,6 +51,10 @@ _Avoid_: fallback, retry, upgrade
 A model's statement, ending an **Attempt**, that the **Ticket** is beyond the **Local model** or **Cloud slot** it was routed to.
 _Avoid_: decline, self-escalation
 
+**Forge**:
+The service hosting the **Project**'s shared repository and its pull requests, where a **Run** ends in a draft pull request.
+_Avoid_: host, remote, code host
+
 ## Models
 
 **Local model**:
