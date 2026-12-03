@@ -266,7 +266,7 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 	if session != "" {
 		args = append(args, "--resume", session)
 	}
-	if request.MaxBudgetUSD > 0 && request.Local == nil {
+	if request.MaxBudgetUSD > 0 && request.Slot != routeLocal {
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(request.MaxBudgetUSD, 'f', 4, 64))
 	}
 	args = append(args, "--", prompt)

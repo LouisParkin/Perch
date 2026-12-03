@@ -111,7 +111,7 @@ func specSummary(spec string) string {
 // sends the PR text to the Local model; done is false when it belongs to the
 // pr Skill on fast.
 func prOnLocal(ctx context.Context, short *shortCalls, worktree, base string) (bool, error) {
-	if short.tier() == tierCloudOnly {
+	if runTier(short.state) == tierCloudOnly {
 		return false, nil
 	}
 	stat, err := gitCommand(ctx, worktree, "diff", "--stat", base+"..HEAD")

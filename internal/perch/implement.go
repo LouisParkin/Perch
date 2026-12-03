@@ -240,7 +240,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				attempt := request
 				attempt.Stage, attempt.Slot, attempt.Cloud, attempt.Local = "implement", slot, config.slot(slot), lease
 				label := slot
-				if lease != nil {
+				if slot == routeLocal {
 					attempt.Cloud, label = CloudSlotConfig{}, routeLocal+" "+lease.Model
 				}
 				attempt.ConfigDirectory = filepath.Join(claude, fmt.Sprintf("implement-%s-%d", ticket.number, total))

@@ -95,8 +95,6 @@ func newShortCalls(config machineConfig, options Options, base StageRequest, run
 		runDir: runDir, state: state, redact: redact, calls: map[string]int{}, usage: map[string]*Usage{}, elapsed: map[string]time.Duration{}}
 }
 
-func (s *shortCalls) tier() string { return runTier(s.state) }
-
 // runTier is the Run's Tier snapshot, or cloud-only once the Local endpoint
 // stopped answering.
 func runTier(state *runState) string {
@@ -159,7 +157,7 @@ func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
 }
 
 func (s *shortCalls) routesLocal(c shortCall) bool {
-	return route(c.stage, s.tier(), "", s.fits(c.prompt)) == routeLocal
+	return route(c.stage, runTier(s.state), "", s.fits(c.prompt)) == routeLocal
 }
 
 // onLocal makes a short call the Router sent to the Local model. It returns

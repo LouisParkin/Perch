@@ -81,7 +81,7 @@ func standardsFindings(reply string) (string, bool) {
 // it to the Local model, and writes the findings under the axis heading.
 // done is false when the axis belongs to the Skill run on fast.
 func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned string, axis reviewAxis, redact func(string) string) (bool, error) {
-	if short.tier() == tierCloudOnly {
+	if runTier(short.state) == tierCloudOnly {
 		return false, nil
 	}
 	diff, err := gitCommand(ctx, worktree, "diff", planned+"...HEAD")
@@ -128,14 +128,13 @@ func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned 
 // reviewRun runs code-review on one axis and checks the findings. failure is
 // the Stage check it failed, show whether the model's reply explains it, and
 // err is fatal to the Run.
-func reviewRun(ctx context.Context, options Options, run StageRequest, name string, axis reviewAxis, written []string,
-	release func(), runDir string, state *runState, redact func(string) string) (turn Turn, failure error, show bool, err error) {
+func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name string, axis reviewAxis, written []string, release func()) (turn Turn, failure error, show bool, err error) {
 	runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
-	turn, runErr := options.Runner.Start(runCtx, run)
+	turn, runErr := short.options.Runner.Start(runCtx, run)
 	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	release()
-	if err := recordTurn(runDir, name, turn, state, redact); err != nil {
+	if err := recordTurn(short.runDir, name, turn, short.state, short.redact); err != nil {
 		return turn, nil, false, err
 	}
 	if ctx.Err() != nil {
@@ -180,7 +179,7 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 	for _, axis := range reviewAxes(worktree) {
 		slot := axis.slot
 		if axis.stage == "review-standards" {
-			switch short.tier() {
+			switch runTier(state) {
 			case tierLight:
 				done, err := standardsOnLocal(ctx, short, worktree, planned, axis, redact)
 				if err != nil {
@@ -217,7 +216,7 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 				run.ConfigDirectory, name, label = filepath.Join(claude, axis.stage+"-local"), axis.stage+"-local", routeLocal+" "+lease.Model
 			}
 			start := options.Clock.Now()
-			turn, failure, show, err := reviewRun(ctx, options, run, name, axis, written, release, runDir, state, redact)
+			turn, failure, show, err := reviewRun(ctx, short, run, name, axis, written, release)
 			if err != nil {
 				return err
 			}
