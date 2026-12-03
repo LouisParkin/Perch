@@ -5,22 +5,63 @@
 Perch is a CLI that runs end-to-end software development Workflows on your Project: architecture-aware planning, Spec, test-first implementation, review and a draft PR. It spreads the model work between Local models on your own hardware and Cloud models, so you never have to install or drive the underlying tools yourself.
 
 > **Status:** `perch init` sets up the machine (Claude Code, Skills, Cloud credentials,
-> and the Tier of the Local endpoint, external or a managed colibri) and `perch feature`
-> runs the whole Workflow: **grill, spec, plan, implement, review, fix and deliver**, ending
-> in a draft PR, within a spending cap, with Ticket ratings, the Standards review and the PR
-> text as Local short calls, and on the full Tier the Ticket split, easy Tickets and the
-> Standards review as Local agent runs; `perch resume` continues an interrupted Run. Project
-> setup and installing colibri are not implemented yet.
+> and the Tier of the Local endpoint, external or a managed colibri) and the Project, and
+> `perch feature` runs the whole Workflow: **grill, spec, plan, implement, review, fix and
+> deliver**, ending in a draft PR, within a spending cap, with Ticket ratings, the Standards
+> review and the PR text as Local short calls, and on the full Tier the Ticket split, easy
+> Tickets and the Standards review as Local agent runs; `perch resume` continues an
+> interrupted Run. Installing colibri is not implemented yet.
 
-## Run the walking skeleton
+## Install
 
-Requires Linux, Go 1.23+, Git, Claude Code **2.1.332 or 2.1.333**, and either an Anthropic API key
-or an authenticated AWS profile with Bedrock access. Other Claude versions fail
-startup validation until their compatibility has been checked.
+Perch runs on Linux, amd64 or arm64.
+
+### Release archive
+
+Download an archive and `checksums.txt` from the same
+[release](https://github.com/LouisParkin/Perch/releases), verify the archive, and
+put `perch` on your `PATH`:
+
+```sh
+version=0.1.0 # release tag without the leading "v"
+arch=amd64    # or arm64
+base=https://github.com/LouisParkin/Perch/releases/download/v$version
+curl -fsSLO "$base/perch_${version}_linux_${arch}.tar.gz"
+curl -fsSLO "$base/checksums.txt"
+sha256sum -c --ignore-missing checksums.txt
+tar -xzf "perch_${version}_linux_${arch}.tar.gz" perch
+install -m 0755 perch ~/.local/bin/perch
+```
+
+`sha256sum -c` must print `OK` for the archive. The checksums come from the same
+release, so they detect a corrupt or incomplete download, not a tampered release.
+
+### go install
+
+Requires Go 1.23+:
+
+```sh
+go install github.com/LouisParkin/Perch/cmd/perch@latest
+```
+
+This installs `perch` into `$(go env GOBIN)`, or `$(go env GOPATH)/bin` when `GOBIN` is unset.
+
+### Build from source
+
+From a checkout, with Go 1.23+:
 
 ```sh
 go build -o perch ./cmd/perch
 ```
+
+## Run the walking skeleton
+
+Requires Linux, a `perch` binary (see [Install](#install)), Git, Claude Code
+**2.1.332 or a later 2.1 patch release**, and either an Anthropic API key or an
+authenticated AWS profile with Bedrock access. 2.1.332 and 2.1.333 are verified; later
+2.1 patch releases are accepted in good faith, so Claude Code's auto-updates don't stop
+Perch. Other minor or major versions fail startup validation until their compatibility
+has been checked.
 
 Create `~/.config/perch/config.toml` (or `$XDG_CONFIG_HOME/perch/config.toml`):
 
@@ -63,8 +104,9 @@ Then set up the machine:
 `perch init` reports one line per step and exits non-zero if any step fails:
 
 - **Claude Code**: if `claude` is not on `PATH`, Perch installs 2.1.333 with
-  Anthropic's official installer (into `~/.local/bin`). An installed version other than
-  2.1.332 or 2.1.333 is reported, never changed; run `claude install 2.1.333` to switch.
+  Anthropic's official installer (into `~/.local/bin`). A later 2.1 patch release is
+  accepted and reported as not verified. Any other version is reported, never changed;
+  run `claude install 2.1.333` to switch.
 - **Skills**: Perch downloads [LouisParkin/skills](https://github.com/LouisParkin/skills)
   at commit `255351f0a1d3a3a1b6fcf87200c1110f5e8c5777` into
   `~/.local/share/perch/skills/<commit>/` (or under `$XDG_DATA_HOME`), with its licence.
@@ -78,6 +120,19 @@ Then set up the machine:
   STS proves the profile authenticates, not that it may invoke the configured model.
 - **Local endpoint**: measures the configured Local endpoint's **Tier** (below), or
   reports `not configured; Tier cloud-only.`
+- **Project**: run from inside your Project's git repository (elsewhere this step is
+  skipped). Perch writes `docs/agents/issue-tracker.md` (local markdown under `.scratch/`),
+  `docs/agents/triage-labels.md` and `docs/agents/domain.md` from the pinned Skills'
+  setup templates, keeping any that already exist, and puts an `## Agent skills` block
+  in `CLAUDE.md`, else `AGENTS.md` (creating `AGENTS.md` if neither exists), replacing an
+  existing block in place. It detects test, build and lint commands (`go.mod`,
+  `package.json` scripts, `Makefile` targets) and asks you to confirm each: Enter accepts
+  the offered value, any other text replaces it, and `-` clears it. A test command is
+  required. They are saved to `.perch.toml`; once it has a test command, Perch keeps it
+  and stops asking. It adds `.perch/` to `.gitignore` unless Git already ignores it,
+  then lists the files it changed and asks before committing exactly those files, so
+  anything else you staged stays out. If you decline, it prints the `git add` and
+  `git commit` commands to run; `perch feature` needs these files committed.
 
 ### Local endpoint and Tier
 
@@ -173,14 +228,17 @@ before each one; if it stops answering, that and later runs take the cloud-only 
 which is routing, not Escalation.
 
 Rerunning `perch init` skips finished work and resumes after an interruption;
-credentials are checked on every run because they expire. `perch init` does not yet
-write the machine config or set up the Project.
+credentials are checked on every run because they expire. A Project that is already
+set up is reported as such, with no questions and no commit. `perch init` does not yet
+write the machine config.
 
-In your **Project**, commit `.perch/` to `.gitignore` and a `.perch.toml`:
+The committed Project config looks like this:
 
 ```toml
 [commands]
 test = "go test ./..."
+build = "go build ./..."
+lint = "go vet ./..."
 ```
 
 Test commands belong to the committed Project config, not machine config.

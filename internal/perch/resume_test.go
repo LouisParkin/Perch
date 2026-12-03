@@ -61,7 +61,7 @@ func TestResumeContinuesImplementAtTheSavedPosition(t *testing.T) {
 
 	second := newPlanRunner(t, twoTickets(), ratings...)
 	second.attempts = []attempt{red(), green("handler.go")}
-	terminal, err := s.execute(context.Background(), second, []string{"discard", "/approve"}, "resume")
+	terminal, err := s.execute(context.Background(), second, append([]string{"discard"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func TestResumeRerunsAnInterruptedSpecWithTheAnswersSoFar(t *testing.T) {
 	}
 
 	runner := newPlanRunner(t, twoTickets(), "easy: a", "easy: b")
-	_, err := s.execute(context.Background(), runner, []string{"discard", "/approve", "/approve", "/approve"}, "resume")
+	_, err := s.execute(context.Background(), runner, append([]string{"discard", "/approve", "/approve"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestResumeRerunsAnInterruptedPlanAfterTheSpec(t *testing.T) {
 	}
 
 	runner := newPlanRunner(t, twoTickets(), "easy: a", "easy: b")
-	terminal, err := s.execute(context.Background(), runner, []string{"discard", "/approve", "/approve"}, "resume")
+	terminal, err := s.execute(context.Background(), runner, append([]string{"discard", "/approve"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestResumeAsksASavedUnchangedPauseAgain(t *testing.T) {
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{}
-	terminal, err := s.execute(context.Background(), second, []string{"mark done", "/approve"}, "resume", "add-rate-limiting")
+	terminal, err := s.execute(context.Background(), second, append([]string{"mark done"}, "/approve"), "resume", "add-rate-limiting")
 
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +198,7 @@ func TestResumeWithoutStateJSONLosesDetailButNoProgress(t *testing.T) {
 
 	second := newPlanRunner(t, twoTickets(), ratings...)
 	second.attempts = []attempt{green("handler.go")}
-	terminal, err := s.execute(context.Background(), second, []string{"discard", "/approve"}, "resume")
+	terminal, err := s.execute(context.Background(), second, append([]string{"discard"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func TestResumeKeepsDeveloperChangesWhenAsked(t *testing.T) {
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{}
-	terminal, err := s.execute(context.Background(), second, []string{"maybe", "keep", "mark done", "/approve"}, "resume")
+	terminal, err := s.execute(context.Background(), second, append([]string{"maybe", "keep", "mark done"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -351,7 +351,7 @@ func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{}
-	terminal, err := s.execute(context.Background(), second, []string{"discard", "mark done", "/approve"}, "resume")
+	terminal, err := s.execute(context.Background(), second, append([]string{"discard", "mark done"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -361,37 +361,6 @@ func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 	}
 	if strings.Contains(git(t, s.project, "ls-tree", "-r", "--name-only", runBranch), "stray.txt") {
 		t.Fatal("discard kept the stray commit")
-	}
-}
-
-func TestResumeAtDeliverSkipsTheCheckpointedStages(t *testing.T) {
-	s := newSession(t)
-	tickets, ratings := oneTicket("easy: small")
-	first := newPlanRunner(t, tickets, ratings...)
-	first.attempts = []attempt{green("limiter.go")}
-	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
-		t.Fatal("want the Run to stop at the deliver approval")
-	}
-	if len(first.reviews) == 0 || len(first.fixes) == 0 {
-		t.Fatal("the first Run did not reach deliver")
-	}
-
-	second := newPlanRunner(t, tickets, ratings...)
-	second.attempts = []attempt{}
-	forge := &recordingForge{t: t}
-	terminal := &scriptedTerminal{answers: []string{"discard", "/approve"}}
-	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
-		Directory: s.project, ConfigFile: s.config, Runner: second, Terminal: terminal, Clock: fixedClock{}, Forge: forge,
-	})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second.implements) != 0 || len(second.reviews) != 0 || len(second.fixes) != 0 {
-		t.Fatalf("resume reran checkpointed Stages: %d implement, %d review, %d fix", len(second.implements), len(second.reviews), len(second.fixes))
-	}
-	if len(forge.calls) != 1 || !strings.Contains(git(t, s.project, "log", "-1", "--format=%B", runBranch), "Perch-Checkpoint: deliver") {
-		t.Fatal("resume did not finish deliver")
 	}
 }
 
@@ -450,7 +419,7 @@ func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{red(), green("limiter.go")}
-	terminal, err = s.execute(context.Background(), second, []string{"another attempt", "another attempt", "/approve"}, "resume")
+	terminal, err = s.execute(context.Background(), second, append([]string{"another attempt", "another attempt"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
@@ -465,5 +434,65 @@ func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.
 	}
 	if !strings.Contains(git(t, s.project, "log", "--format=%B", runBranch), "Perch-Checkpoint: implement/01") {
 		t.Fatal("the Ticket was not checkpointed")
+	}
+}
+
+func TestResumeDiscardsOnlyBackToThisRunsOwnCheckpoint(t *testing.T) {
+	s := newSession(t)
+	tickets, ratings := oneTicket("easy: small")
+	first := newPlanRunner(t, tickets, ratings...)
+	first.attempts = []attempt{noOp()}
+	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
+		t.Fatal("want the Run paused")
+	}
+	own := git(t, s.worktree(), "rev-parse", "HEAD")
+	// Another Run's Checkpoint, newer than this Run's, arrives through a merge.
+	git(t, s.project, "checkout", "-q", "-b", "other-run")
+	write(t, filepath.Join(s.project, "other.txt"), "another Run\n")
+	git(t, s.project, "add", "other.txt")
+	os.Setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00Z")
+	git(t, s.project, "commit", "-qm", "Perch: plan\n\nPerch-Checkpoint: plan")
+	os.Unsetenv("GIT_COMMITTER_DATE")
+	git(t, s.worktree(), "merge", "-q", "--no-ff", "-m", "Merge another Run", "other-run")
+
+	second := newPlanRunner(t, tickets, ratings...)
+	second.attempts = []attempt{}
+	if _, err := s.execute(context.Background(), second, []string{"discard"}, "resume"); err == nil {
+		t.Fatal("want the Run to stop at the saved pause after discarding")
+	}
+
+	if got := git(t, s.worktree(), "rev-parse", "HEAD"); got != own {
+		t.Fatalf("discard reset to %s, not this Run's last Checkpoint %s", got, own)
+	}
+}
+
+func TestResumeAtDeliverSkipsTheCheckpointedStages(t *testing.T) {
+	s := newSession(t)
+	tickets, ratings := oneTicket("easy: small")
+	first := newPlanRunner(t, tickets, ratings...)
+	first.attempts = []attempt{green("limiter.go")}
+	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
+		t.Fatal("want the Run to stop at the deliver approval")
+	}
+	if len(first.reviews) == 0 || len(first.fixes) == 0 {
+		t.Fatal("the first Run did not reach deliver")
+	}
+
+	second := newPlanRunner(t, tickets, ratings...)
+	second.attempts = []attempt{}
+	forge := &recordingForge{t: t}
+	terminal := &scriptedTerminal{answers: []string{"discard", "/approve"}}
+	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
+		Directory: s.project, ConfigFile: s.config, Runner: second, Terminal: terminal, Clock: fixedClock{}, Forge: forge,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.implements) != 0 || len(second.reviews) != 0 || len(second.fixes) != 0 {
+		t.Fatalf("resume reran checkpointed Stages: %d implement, %d review, %d fix", len(second.implements), len(second.reviews), len(second.fixes))
+	}
+	if len(forge.calls) != 1 || !strings.Contains(git(t, s.project, "log", "-1", "--format=%B", runBranch), "Perch-Checkpoint: deliver") {
+		t.Fatal("resume did not finish deliver")
 	}
 }

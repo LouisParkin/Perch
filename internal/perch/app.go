@@ -175,6 +175,35 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	return options.Terminal.Show(localSummary(config, state) + runReport(config, state))
 }
 
+// snapshotTier starts a Run's state with the Local endpoint's Tier, measured
+// now if the endpoint changed since perch init.
+func snapshotTier(ctx context.Context, config machineConfig, options Options, redact func(string) string) (runState, error) {
+	state := runState{Tier: tierCloudOnly}
+	if config.Local == nil {
+		return state, nil
+	}
+	// A measured managed colibri starts when a Local call first needs it.
+	if saved, ok := loadMeasurement(); ok && saved.Managed && config.Local.managed != nil {
+		saved.URL, saved.Tier = "", config.Local.Thresholds.tier(saved)
+		state.Tier, state.Local = saved.Tier, &localSnapshot{localMeasurement: saved}
+		config.Local.managed.measured = &saved
+		return state, options.Terminal.Show(redact("Local endpoint: " + saved.String() + "\n"))
+	}
+	acquired, err := acquireLocal(ctx, config.Local, options.Clock, false)
+	if err != nil {
+		return state, err
+	}
+	if acquired.Unavailable != nil {
+		return state, options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus(config.Local) + "; this Run uses the cloud-only Tier.\n"))
+	}
+	measured := acquired.localMeasurement
+	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
+	if config.Local.managed != nil {
+		config.Local.managed.measured = &measured
+	}
+	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
+}
+
 // startRun creates a new Run: its directory, lock, worktree and start
 // Checkpoint carrying the redacted description as the Run's identity.
 func startRun(ctx context.Context, options Options, run featureRun, project string, redact func(string) string) (func(), error) {
@@ -349,33 +378,4 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 		}
 		turn, turnErr = options.Runner.Continue(ctx, request, turn.SessionID, answer)
 	}
-}
-
-// snapshotTier starts a Run's state with the Local endpoint's Tier, measured
-// now if the endpoint changed since perch init.
-func snapshotTier(ctx context.Context, config machineConfig, options Options, redact func(string) string) (runState, error) {
-	state := runState{Tier: tierCloudOnly}
-	if config.Local == nil {
-		return state, nil
-	}
-	// A measured managed colibri starts when a Local call first needs it.
-	if saved, ok := loadMeasurement(); ok && saved.Managed && config.Local.managed != nil {
-		saved.URL, saved.Tier = "", config.Local.Thresholds.tier(saved)
-		state.Tier, state.Local = saved.Tier, &localSnapshot{localMeasurement: saved}
-		config.Local.managed.measured = &saved
-		return state, options.Terminal.Show(redact("Local endpoint: " + saved.String() + "\n"))
-	}
-	acquired, err := acquireLocal(ctx, config.Local, options.Clock, false)
-	if err != nil {
-		return state, err
-	}
-	if acquired.Unavailable != nil {
-		return state, options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus(config.Local) + "; this Run uses the cloud-only Tier.\n"))
-	}
-	measured := acquired.localMeasurement
-	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
-	if config.Local.managed != nil {
-		config.Local.managed.measured = &measured
-	}
-	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
 }
