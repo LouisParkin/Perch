@@ -23,8 +23,8 @@ const defaultTestDeadline = 10 * time.Minute
 
 const refusalPrefix = "PERCH-REFUSAL:"
 
-// ladder is the order of Cloud slots an implement Ticket climbs on failure.
-var ladder = []string{"workhorse", "frontier"}
+// ladder is the order an implement Ticket climbs on failure.
+var ladder = []string{routeLocal, "workhorse", "frontier"}
 
 type attemptPosition struct {
 	Ticket  string `json:"ticket"`
@@ -174,6 +174,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	calls := map[string]int{}
 	var outcomes []string
 	attempts := 0
+	noted := false
 	for _, ticket := range tickets {
 		if done["implement/"+ticket.number] {
 			continue
@@ -182,7 +183,17 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 		if err != nil {
 			return err
 		}
-		slot, atSlot, total := route("implement", state.Tier, ticket.rating, false), 0, 0
+		slot, atSlot, total := route("implement", runTier(state), ticket.rating, false), 0, 0
+		// Easy Tickets run on Local only on the allowlisted coder model (#20).
+		if slot == routeLocal && localModels[state.Local.Model] != coderModel {
+			slot = "workhorse"
+			if !noted {
+				noted = true
+				if err := options.Terminal.Show(fmt.Sprintf("The Local endpoint serves %s, not %s; easy Tickets start on workhorse, which is routing, not Escalation.\n", localModels[state.Local.Model], coderModel)); err != nil {
+					return err
+				}
+			}
+		}
 		for _, f := range state.Escalations {
 			if f.Ticket == ticket.number {
 				total++
@@ -206,18 +217,35 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				slot, atSlot, unchanged = pause.Slot, pause.Attempt, true
 			} else {
 				pause = nil
+				var lease *LocalLease
+				release := func() {}
+				if slot == routeLocal {
+					if lease, release, err = localLease(ctx, config, options, state, redact); err != nil {
+						return err
+					}
+					if lease == nil {
+						slot, atSlot = nextSlot(slot), 0
+						release = func() {}
+					}
+				}
 				atSlot++
 				total++
 				attempts++
 				state.Position = &attemptPosition{Ticket: ticket.number, Slot: slot, Attempt: atSlot}
 				if err := saveState(stateFile, *state, redact); err != nil {
+					release()
 					return err
 				}
 				if err := resetToCheckpoint(ctx, worktree, base); err != nil {
+					release()
 					return err
 				}
 				attempt := request
-				attempt.Stage, attempt.Slot, attempt.Cloud = "implement", slot, config.slot(slot)
+				attempt.Stage, attempt.Slot, attempt.Cloud, attempt.Local = "implement", slot, config.slot(slot), lease
+				label := slot
+				if slot == routeLocal {
+					attempt.Cloud, label = CloudSlotConfig{}, routeLocal+" "+lease.Model
+				}
 				attempt.ConfigDirectory = filepath.Join(claude, fmt.Sprintf("implement-%s-%d", ticket.number, total))
 				attempt.AllowedCommands = allowed
 				attempt.Prompt = implementPrompt(worktree, ticket, test, slot)
@@ -225,11 +253,12 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				turn, runErr := options.Runner.Start(attemptCtx, attempt)
 				expired := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
 				cancel()
-				if usage[slot] == nil {
-					usage[slot] = &Usage{}
+				release()
+				if usage[label] == nil {
+					usage[label] = &Usage{}
 				}
-				usage[slot].add(turn.Usage)
-				calls[slot]++
+				usage[label].add(turn.Usage)
+				calls[label]++
 				if err := recordTurn(runDir, fmt.Sprintf("implement-%s-%03d", ticket.number, total), turn, state, redact); err != nil {
 					return err
 				}

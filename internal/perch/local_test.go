@@ -272,6 +272,8 @@ func TestInitAssignsTheTierFromMeasuredSpeedAgainstTheThresholds(t *testing.T) {
 		{"slow decode", 160, 4, 65536, "", "Tier cloud-only."},
 		{"laptop", 160, 8, 65536, "", "Tier light."},
 		{"fast but small context", 2000, 50, 32768, "", "Tier light."},
+		{"fast with one token under 64k", 2000, 50, 65535, "", "Tier light."},
+		{"fast with exactly 64k", 2000, 50, 65536, "", "Tier full."},
 		{"no reported context", 2000, 50, 0, "", "with an unreported context; prefill 2000 tok/s, decode 50.0 tok/s: Tier light."},
 		{"slow prefill", 500, 50, 131072, "", "Tier light."},
 		{"discrete GPU", 2000, 50, 131072, "", "Tier full."},
