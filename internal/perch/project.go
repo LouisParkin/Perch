@@ -214,7 +214,7 @@ type setupFile struct {
 }
 
 func uncommitted(ctx context.Context, top, path string) (bool, error) {
-	status, err := gitCommand(ctx, top, "status", "--porcelain", "--untracked-files=all", "--", path)
+	status, err := gitStdout(ctx, top, "status", "--porcelain", "--untracked-files=all", "--", path)
 	return status != "", err
 }
 

@@ -220,7 +220,7 @@ func startRun(ctx context.Context, options Options, run featureRun, project stri
 	if err != nil {
 		return nil, err
 	}
-	dirty, err := gitCommand(ctx, project, "status", "--porcelain")
+	dirty, err := gitStdout(ctx, project, "status", "--porcelain")
 	if err != nil {
 		return nil, err
 	}

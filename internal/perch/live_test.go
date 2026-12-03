@@ -70,18 +70,6 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 	}
 	git(t, project, "config", "user.name", "Perch Acceptance")
 	git(t, project, "config", "user.email", "perch@example.invalid")
-	ignore := filepath.Join(project, ".gitignore")
-	data, err := os.ReadFile(ignore)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	write(t, ignore, string(data)+"\n.perch/\n")
-	write(t, filepath.Join(project, ".perch.toml"), "[commands]\ntest = \"go test ./...\"\n")
-	git(t, project, "add", ".gitignore", ".perch.toml")
-	git(t, project, "commit", "-qm", "Configure disposable acceptance Project")
-	// A Run refuses to start unless its base commit is on origin's base branch.
-	git(t, project, "push", "-q", "-u", "origin", "HEAD")
-	base := git(t, project, "rev-parse", "HEAD")
 
 	config := filepath.Join(t.TempDir(), "config.toml")
 	profile := os.Getenv("AWS_PROFILE")
@@ -110,6 +98,28 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 		write(t, config, read(t, config)+"[local]\n")
 		colibri = &perch.ColiCLI{}
 	}
+	// perch init sets up the machine and the Project for real: Claude Code,
+	// the pinned Skills, Cloud credentials, the Local endpoint when configured,
+	// and the Project setup commit. Enter accepts each detected command.
+	var setup strings.Builder
+	if err := perch.Execute(context.Background(), []string{"init"}, perch.Options{
+		Directory: project, ConfigFile: config, Machine: &perch.OfficialInstaller{}, Colibri: colibri,
+		Terminal: perch.NewConsole(strings.NewReader("\n\n\nyes\n"), &setup, ""), Clock: perch.WallClock{},
+	}); err != nil {
+		t.Fatalf("live perch init failed: %v\n%s", err, setup.String())
+	}
+	t.Log(setup.String())
+	for _, want := range []string{"Claude Code: ", "Cloud credentials: ", "authenticated", "Project: set up and committed on"} {
+		if !strings.Contains(setup.String(), want) {
+			t.Fatalf("live perch init output lacks %q:\n%s", want, setup.String())
+		}
+	}
+	if got := git(t, project, "log", "-1", "--format=%s"); got != "Perch: Project setup" {
+		t.Fatalf("perch init made no Project setup commit, HEAD is %q", got)
+	}
+	// A Run refuses to start unless its base commit is on origin's base branch.
+	git(t, project, "push", "-q", "-u", "origin", "HEAD")
+	base := git(t, project, "rev-parse", "HEAD")
 	answer := "Use the direct client IP, with no trust in forwarded headers. Use an in-memory fixed window of 60 requests per minute per client for the existing Visit route GET /{code} only. Keep POST /links, GET /links/{code} and /health unrestricted. Return a JSON 429 error with Retry-After on excess requests; a rejected request must not count as a Visit. Start each client's window at its first request. Expire idle entries and cap tracked clients at 10000; evict expired entries first, otherwise reject a new client with 429 rather than losing a live counter. No distributed storage, authentication or new dependencies. This is design only, not implementation. Record Rate limit in GLOSSARY.md and an ADR explaining per-client versus global limiting and the fixed-window tradeoff. These answers settle the scope; summarize our shared understanding after writing those design records."
 	editor := filepath.Join(t.TempDir(), "editor")
 	write(t, editor, "#!/bin/sh\nprintf '%s' '"+strings.ReplaceAll(answer, "'", "'\\''")+"' > \"$1\"\n")
@@ -125,7 +135,7 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 	// Attempt starts, like a Ctrl-C, and a new perch process resumes it.
 	first, interrupt := context.WithCancel(ctx)
 	runner.interrupt = interrupt
-	err = perch.Execute(first, []string{"feature", "add per-client rate limiting"}, perch.Options{
+	err := perch.Execute(first, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
 		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &output, editor), Clock: perch.WallClock{},
 		Forge: forge, Colibri: colibri,

@@ -373,7 +373,7 @@ func unchangedSince(ctx context.Context, worktree, base string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	status, err := gitCommand(ctx, worktree, "status", "--porcelain", "--untracked-files=all")
+	status, err := gitStdout(ctx, worktree, "status", "--porcelain", "--untracked-files=all")
 	if err != nil {
 		return false, err
 	}
