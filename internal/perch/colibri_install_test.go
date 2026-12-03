@@ -365,6 +365,7 @@ func TestInitAsksBeforeDownloadingTheModelShowingItsSize(t *testing.T) {
 	m.models.models[0].Files[1].Size = 23_031_250_325 - 2*1000
 	m.models.models[0].Files[0].Size = 1000
 	m.models.models[0].Files[2].Size = 1000
+	m.freeSpace = func(string) (int64, error) { return 100_000_000_000, nil }
 	m.terminal.answers = []string{"n"}
 
 	if err := m.init(); err != nil {
@@ -372,11 +373,34 @@ func TestInitAsksBeforeDownloadingTheModelShowingItsSize(t *testing.T) {
 	}
 
 	out := m.terminal.output.String()
-	if !strings.Contains(out, "Download Qwen3.6-35B-A3B (fixture/qwen36 at 0123456, 23.0 GB) from Hugging Face") {
-		t.Fatalf("the download was not offered with its size:\n%s", out)
+	if !strings.Contains(out, "Download Qwen3.6-35B-A3B (fixture/qwen36 at 0123456, 23.0 GB) from Hugging Face") ||
+		!strings.Contains(out, "(23.0 GB needed, 100.0 GB free)? [y/N]") {
+		t.Fatalf("the download was not offered with its size and the free space:\n%s", out)
 	}
 	if m.models.count() != 0 || len(fake.setupCalls()) != 0 || len(fake.started) != 0 {
 		t.Fatal("downloaded or started the model the developer declined")
+	}
+	if !strings.Contains(out, "Local endpoint: managed colibri is not installed; Tier cloud-only.") {
+		t.Fatalf("missing the cloud-only Tier:\n%s", out)
+	}
+}
+
+func TestInitRefusesTheModelDownloadWithoutAskingWhenTheDiskIsTooFull(t *testing.T) {
+	m := newMachine(t)
+	fake := m.useManaged("")
+	m.models.models[0].Files[1].Size = 23_000_000_000
+	m.freeSpace = func(string) (int64, error) { return 5_000_000_000, nil }
+
+	if err := m.init(); err != nil {
+		t.Fatalf("a full disk must leave the Tier cloud-only, not fail init: %v", err)
+	}
+
+	out := m.terminal.output.String()
+	if !strings.Contains(out, "Local model: not downloaded: Qwen3.6-35B-A3B needs 23.0 GB but only 5.0 GB is free in ") {
+		t.Fatalf("missing the needed and free space:\n%s", out)
+	}
+	if strings.Contains(out, "Download Qwen3.6-35B-A3B") || m.models.count() != 0 || len(fake.setupCalls()) != 0 {
+		t.Fatal("offered or started a download that cannot fit")
 	}
 	if !strings.Contains(out, "Local endpoint: managed colibri is not installed; Tier cloud-only.") {
 		t.Fatalf("missing the cloud-only Tier:\n%s", out)
@@ -478,12 +502,16 @@ func TestInitResumesAnInterruptedModelDownloadKeepingTheFilesThatMatchThePin(t *
 		t.Fatal("init succeeded without the last shard")
 	}
 	m.models.files[last] = body
+	m.freeSpace = func(string) (int64, error) { return int64(len(body)), nil }
 
 	m.terminal.answers = []string{"yes"}
 	if err := m.init(); err != nil {
 		t.Fatalf("%v\n%s", err, m.terminal.output.String())
 	}
 
+	if got := read(t, filepath.Join(m.colibriData(), "models/qwen36-35b", last)); got != body {
+		t.Fatal("the resumed download did not finish the model")
+	}
 	for _, path := range []string{"config.json", "model-00000.safetensors"} {
 		if n := m.models.fetched(path); n != 1 {
 			t.Errorf("%s, verified before the interruption, was downloaded %d times", path, n)

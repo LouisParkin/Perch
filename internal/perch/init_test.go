@@ -709,6 +709,7 @@ type machineFixture struct {
 	release         *releaseServer
 	models          *modelServer
 	osRelease       string
+	freeSpace       func(string) (int64, error)
 }
 
 // newMachine isolates HOME and PATH so the developer's own Claude Code,
@@ -767,6 +768,7 @@ func (m *machineFixture) init(flags ...string) error {
 		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: clock, Colibri: m.colibri,
 		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url, DownloadTimeout: m.downloadTimeout,
 		ColibriRelease: &m.release.pin, LocalModels: m.models.models, ModelURL: m.models.url, OSRelease: m.osRelease,
+		FreeSpace: m.freeSpace,
 	})
 }
 

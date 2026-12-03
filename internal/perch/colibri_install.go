@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -499,7 +500,21 @@ func (m *managedInstall) installModel(ctx context.Context, options Options, conf
 		m.model = model
 		return fmt.Sprintf("%s already verified in %s.", where, dir), nil
 	}
-	agreed, err := consent(ctx, options.Terminal, fmt.Sprintf("Local model: Download %s from Hugging Face into %s?", where, dir))
+	needed := model.missing(dir)
+	freeSpace := options.FreeSpace
+	if freeSpace == nil {
+		freeSpace = diskFree
+	}
+	free, err := freeSpace(root)
+	if err != nil {
+		return "", fmt.Errorf("free space in %s: %w", root, err)
+	}
+	if free < needed {
+		return fmt.Sprintf("not downloaded: %s needs %s but only %s is free in %s; free some space and rerun perch init; Tier cloud-only.",
+			model.Name, gigabytes(needed), gigabytes(free), root), nil
+	}
+	agreed, err := consent(ctx, options.Terminal, fmt.Sprintf("Local model: Download %s from Hugging Face into %s (%s needed, %s free)?",
+		where, dir, gigabytes(needed), gigabytes(free)))
 	if err != nil {
 		return "", err
 	}
@@ -571,6 +586,27 @@ func (model LocalModel) size() int64 {
 		total += file.Size
 	}
 	return total
+}
+
+// missing is how many bytes of the model are not yet in dir at their pinned
+// size.
+func (model LocalModel) missing(dir string) int64 {
+	var total int64
+	for _, file := range model.Files {
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(file.Path)))
+		if err != nil || !info.Mode().IsRegular() || info.Size() != file.Size {
+			total += file.Size
+		}
+	}
+	return total
+}
+
+func diskFree(dir string) (int64, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		return 0, err
+	}
+	return int64(stat.Bavail) * int64(stat.Bsize), nil
 }
 
 func gigabytes(bytes int64) string {

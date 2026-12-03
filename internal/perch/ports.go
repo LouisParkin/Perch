@@ -142,6 +142,9 @@ type Options struct {
 	LocalModels []LocalModel
 	// ModelURL overrides https://huggingface.co for model downloads.
 	ModelURL string
+	// FreeSpace overrides how many bytes are free for a download into dir;
+	// nil means the file system's own count.
+	FreeSpace func(dir string) (int64, error)
 	// OSRelease overrides /etc/os-release, which names the distro's package
 	// command.
 	OSRelease string
