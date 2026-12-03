@@ -493,8 +493,8 @@ func TestFeatureRatesTicketsWithLocalShortCallsOnTheLightTier(t *testing.T) {
 	for _, want := range []string{
 		"Local endpoint: " + run.endpoint.url + " serves qwen36-35b with a 65536-token context; prefill 160 tok/s, decode 8.0 tok/s: Tier light.",
 		fmt.Sprintf("rate: local qwen36-35b, 2 calls, %d input tokens, %d output tokens", input, output),
-		fmt.Sprintf("Local endpoint: 4 calls, %d input tokens, %d output tokens; avoided spend about $%.4f (Local tokens at workhorse rates).",
-			runInput, runOutput, float64(runInput)*3/1e6+float64(runOutput)*15/1e6),
+		fmt.Sprintf("Local endpoint: 4 calls, %d input tokens, %d output tokens.", runInput, runOutput),
+		fmt.Sprintf("Avoided spend: $%.4f (Local tokens at workhorse rates)", float64(runInput)*3/1e6+float64(runOutput)*15/1e6),
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
@@ -842,5 +842,34 @@ func TestResumeChecksTheExternalEndpointAgainstTheRunsSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(terminal.output.String(), "now serves qwen3-coder-30b") {
 		t.Fatalf("missing why the Local endpoint is unavailable:\n%s", terminal.output.String())
+	}
+}
+
+func TestResumeUsesTheCloudOnlyTierWhenTheLocalEndpointWasRemoved(t *testing.T) {
+	project, config, endpoint, clock := newLocalProject(t, "")
+	endpoint.reply = rateByTitle
+	withLocal := read(t, config)
+	if err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: newPlanRunner(t, twoTickets()),
+		Terminal: &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve"}}, Clock: clock, Forge: &recordingForge{t: t},
+	}); err == nil {
+		t.Fatal("want the Run interrupted at spec approval")
+	}
+	write(t, config, withLocal[:strings.Index(withLocal, "[local]")])
+	runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
+	terminal := &scriptedTerminal{answers: []string{"discard", "/approve", "/approve", "/approve"}}
+
+	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slots(runner.rates) != "fast,fast" {
+		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
+	}
+	if !strings.Contains(terminal.output.String(), "the machine config no longer has a Local endpoint; this Run uses the cloud-only Tier") {
+		t.Fatalf("missing why the Run uses the cloud-only Tier:\n%s", terminal.output.String())
 	}
 }
