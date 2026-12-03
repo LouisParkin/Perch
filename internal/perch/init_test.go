@@ -36,6 +36,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	recordGoToolchain()
 	os.Exit(m.Run())
 }
 
@@ -60,6 +61,23 @@ func TestInitAcceptsSupportedClaudeCodeWithoutInstalling(t *testing.T) {
 	}
 }
 
+func TestInitAcceptsAnUnverifiedPatchReleaseInGoodFaith(t *testing.T) {
+	m := newMachine(t)
+	m.installClaude("2.1.340")
+
+	err := m.init()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.machine.installs) != 0 {
+		t.Fatalf("changed the developer's Claude Code installation: %v", m.machine.installs)
+	}
+	if !strings.Contains(m.terminal.output.String(), "Claude Code: 2.1.340, supported as a 2.1 patch release; not verified with this Perch release") {
+		t.Fatalf("missing the unverified Claude Code status: %s", m.terminal.output.String())
+	}
+}
+
 func TestInitInstallsTheSupportedClaudeCodeWhenMissing(t *testing.T) {
 	m := newMachine(t)
 
@@ -77,21 +95,25 @@ func TestInitInstallsTheSupportedClaudeCodeWhenMissing(t *testing.T) {
 }
 
 func TestInitReportsAnUnsupportedClaudeCodeWithoutChangingIt(t *testing.T) {
-	m := newMachine(t)
-	m.installClaude("2.1.334")
+	for _, version := range []string{"2.2.0", "3.0.0", "2.1.331"} {
+		t.Run(version, func(t *testing.T) {
+			m := newMachine(t)
+			m.installClaude(version)
 
-	err := m.init()
+			err := m.init()
 
-	if err == nil {
-		t.Fatal("accepted an unsupported Claude Code version")
-	}
-	for _, want := range []string{"2.1.334", "supports 2.1.332 and 2.1.333", "claude install 2.1.333"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not mention %q", err, want)
-		}
-	}
-	if len(m.machine.installs) != 0 {
-		t.Fatalf("changed the developer's Claude Code installation: %v", m.machine.installs)
+			if err == nil {
+				t.Fatal("accepted an unsupported Claude Code version")
+			}
+			for _, want := range []string{version, "supports 2.1.332 and later 2.1 patch releases", "claude install 2.1.333"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+			if len(m.machine.installs) != 0 {
+				t.Fatalf("changed the developer's Claude Code installation: %v", m.machine.installs)
+			}
+		})
 	}
 }
 
@@ -547,12 +569,12 @@ func TestInitReportsBedrockCredentialFailures(t *testing.T) {
 
 func TestInitReportsEveryFailingStepAndKeepsTheRest(t *testing.T) {
 	m := newMachine(t)
-	m.installClaude("2.1.334")
+	m.installClaude("2.2.0")
 	m.anthropic.status = http.StatusUnauthorized
 
 	err := m.init()
 
-	if err == nil || !strings.Contains(err.Error(), "supports 2.1.332 and 2.1.333") ||
+	if err == nil || !strings.Contains(err.Error(), "supports 2.1.332 and later 2.1 patch releases") ||
 		!strings.Contains(err.Error(), "rejected the API key") {
 		t.Fatalf("want both the Claude Code and credential problems, got %v", err)
 	}
@@ -710,6 +732,9 @@ type machineFixture struct {
 	models          *modelServer
 	osRelease       string
 	freeSpace       func(string) (int64, error)
+	// directory is where perch init runs; outside any git repository unless
+	// a test sets it, so machine tests never set up a Project.
+	directory string
 }
 
 // newMachine isolates HOME and PATH so the developer's own Claude Code,
@@ -727,7 +752,7 @@ func newMachine(t *testing.T) *machineFixture {
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	m := &machineFixture{t: t, home: home, bin: bin, config: filepath.Join(home, "config.toml"),
-		terminal: &scriptedTerminal{}}
+		terminal: &scriptedTerminal{}, directory: home}
 	m.machine = &recordingMachine{fixture: m}
 	m.skills = newSkillsServer(t)
 	m.anthropic = newAnthropicServer(t)
@@ -765,7 +790,7 @@ func (m *machineFixture) init(flags ...string) error {
 		clock = m.clock
 	}
 	return perch.Execute(context.Background(), append([]string{"init"}, flags...), perch.Options{
-		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: clock, Colibri: m.colibri,
+		Directory: m.directory, ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: clock, Colibri: m.colibri,
 		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url, DownloadTimeout: m.downloadTimeout,
 		ColibriRelease: &m.release.pin, LocalModels: m.models.models, ModelURL: m.models.url, OSRelease: m.osRelease,
 		FreeSpace: m.freeSpace,
@@ -821,6 +846,9 @@ func newSkillsServerAt(t *testing.T, message string) *skillsServer {
 	write(t, filepath.Join(repo, ".claude-plugin/plugin.json"), `{"name":"mattpocock-skills"}`+"\n")
 	write(t, filepath.Join(repo, "CLAUDE.md"), "fixture instructions\n")
 	write(t, filepath.Join(repo, "skills/engineering/grilling/SKILL.md"), "---\nname: grilling\n---\n")
+	for name, text := range setupTemplates {
+		write(t, filepath.Join(repo, "skills/engineering/setup-matt-pocock-skills", name), text)
+	}
 	if err := os.Symlink("CLAUDE.md", filepath.Join(repo, "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}

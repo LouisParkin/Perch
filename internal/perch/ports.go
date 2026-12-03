@@ -137,8 +137,8 @@ type Options struct {
 	Runner     StageRunner
 	Machine    Machine
 	Terminal   Terminal
-	Forge      Forge
 	Colibri    Colibri
+	Forge      Forge
 	Clock      Clock
 	// SkillsArchive overrides the pinned Skills download; nil means the pin.
 	SkillsArchive *SkillsArchive
