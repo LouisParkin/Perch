@@ -26,24 +26,6 @@ type Machine interface {
 	InstallClaudeCode(ctx context.Context, version string) error
 }
 
-// Forge hosts the Project's pull requests.
-type Forge interface {
-	// EnsureDraftPR returns the URL of the open pull request for a pushed
-	// branch, opening a draft one only when none exists.
-	EnsureDraftPR(context.Context, DraftPR) (string, error)
-}
-
-type DraftPR struct {
-	// Directory is a checkout of the Project; Remote names the git remote
-	// Branch was pushed to. Base is the branch the pull request merges into.
-	Directory string
-	Remote    string
-	Branch    string
-	Base      string
-	Title     string
-	Body      string
-}
-
 // Colibri is the `coli` CLI: colibri's configured server, started in the
 // background, its status, and stopping it.
 type Colibri interface {
@@ -63,6 +45,24 @@ type ColibriServer struct {
 	// URL is the Anthropic base URL; colibri moves to the next free port
 	// when its configured one is taken.
 	URL string
+}
+
+// Forge hosts the Project's pull requests.
+type Forge interface {
+	// EnsureDraftPR returns the URL of the open pull request for a pushed
+	// branch, opening a draft one only when none exists.
+	EnsureDraftPR(context.Context, DraftPR) (string, error)
+}
+
+type DraftPR struct {
+	// Directory is a checkout of the Project; Remote names the git remote
+	// Branch was pushed to. Base is the branch the pull request merges into.
+	Directory string
+	Remote    string
+	Branch    string
+	Base      string
+	Title     string
+	Body      string
 }
 
 type Clock interface {
@@ -135,8 +135,8 @@ type Options struct {
 	Runner     StageRunner
 	Machine    Machine
 	Terminal   Terminal
-	Forge      Forge
 	Colibri    Colibri
+	Forge      Forge
 	Clock      Clock
 	// SkillsArchive overrides the pinned Skills download; nil means the pin.
 	SkillsArchive *SkillsArchive

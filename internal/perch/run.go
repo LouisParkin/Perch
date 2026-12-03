@@ -28,14 +28,14 @@ type runState struct {
 	Cap         float64       `json:"cap,omitempty"`
 	BudgetPause *budgetPause  `json:"budget_pause,omitempty"`
 	Ledger      []ledgerEntry `json:"ledger,omitempty"`
+	// Exhausted is the Ticket that failed at the top of the Escalation ladder,
+	// saved so resume asks the developer before paying for another Attempt.
+	Exhausted *attemptPosition `json:"exhausted,omitempty"`
 	// Tier is the snapshot the Run took when it started.
 	Tier       string         `json:"tier"`
 	Local      *localSnapshot `json:"local,omitempty"`
 	LocalCalls int            `json:"local_calls"`
 	LocalUsage Usage          `json:"local_usage"`
-	// Exhausted is the Ticket that failed at the top of the Escalation ladder,
-	// saved so resume asks the developer before paying for another Attempt.
-	Exhausted *attemptPosition `json:"exhausted,omitempty"`
 }
 
 type exchange struct {
@@ -94,13 +94,11 @@ func preflight(ctx context.Context, project, base, baseBranch string) (err error
 		{dir, "base commit"},
 		{project, "developer checkout"},
 	} {
-		if _, err := gitCommand(ctx, checkout.directory, "check-ignore", "--quiet", ".perch/"); err != nil {
+		if err := ignoresRunState(ctx, checkout.directory); err != nil {
 			return fmt.Errorf("the %s must ignore .perch/ before starting a Run: %w", checkout.name, err)
 		}
 	}
-	var config struct {
-		Commands commands `toml:"commands"`
-	}
+	var config projectConfig
 	data, err := os.ReadFile(filepath.Join(dir, ".perch.toml"))
 	if err == nil {
 		if err := toml.Unmarshal(data, &config); err != nil {
@@ -137,6 +135,12 @@ func requireBaseOnRemote(ctx context.Context, project, base, baseBranch string) 
 		return fmt.Errorf("the base commit %s is not on %s/%s: %s", base, deliverRemote, baseBranch, push)
 	}
 	return nil
+}
+
+// ignoresRunState fails unless git in dir ignores the .perch/ Run state.
+func ignoresRunState(ctx context.Context, dir string) error {
+	_, err := gitCommand(ctx, dir, "check-ignore", "--quiet", ".perch/")
+	return err
 }
 
 func checkpoint(ctx context.Context, worktree, stage string, trailers ...string) error {
