@@ -276,6 +276,7 @@ func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
 				write(t, filepath.Join(project, ".gitignore"), "")
 				git(t, project, "add", ".gitignore")
 				git(t, project, "commit", "-qm", "Remove ignore")
+				git(t, project, "push", "-q", "origin", "HEAD")
 				if kind == "uncommitted ignore addition" {
 					write(t, filepath.Join(project, ".gitignore"), ".perch/\n")
 				}
@@ -286,6 +287,7 @@ func TestFeatureRefusesUnsafeRunStorage(t *testing.T) {
 				if kind == "probe-only rule" {
 					git(t, project, "add", ".gitignore")
 					git(t, project, "commit", "-qm", "Ignore only the probe")
+					git(t, project, "push", "-q", "origin", "HEAD")
 				}
 			case "symlink":
 				if err := os.Symlink(t.TempDir(), filepath.Join(project, ".perch")); err != nil {
@@ -365,6 +367,9 @@ func TestFeatureKeepsTestCommandsInProjectConfig(t *testing.T) {
 	}
 }
 
+// bedrockPrices prices a Bedrock slot, which has no built-in price.
+const bedrockPrices = "input_price = 1.0\noutput_price = 1.0\n"
+
 func TestFeatureBedrockAcceptsProfileOrRegion(t *testing.T) {
 	for _, tt := range []struct{ name, config, profile, region string }{
 		{"profile", `profile = "named-profile"`, "named-profile", ""},
@@ -373,8 +378,9 @@ func TestFeatureBedrockAcceptsProfileOrRegion(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newProject(t, "true")
 			write(t, config, "[cloud]\nauth = \"bedrock\"\n"+tt.config+
-				"\n[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n[slots.workhorse]\nmodel = \"eu.anthropic.claude-sonnet-5-5\"\n"+
-				"[slots.fast]\nmodel = \"eu.anthropic.claude-haiku-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
+				"\n[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n"+bedrockPrices+
+				"[slots.workhorse]\nmodel = \"eu.anthropic.claude-sonnet-5-5\"\n"+bedrockPrices+
+				"[slots.fast]\nmodel = \"eu.anthropic.claude-haiku-5-5\"\n"+bedrockPrices+"[skills]\ndirectory = \"/fixture/skills\"\n")
 			runner := &replayRunner{t: t}
 			err := perch.Execute(context.Background(), []string{"feature", "bedrock credentials"}, perch.Options{
 				Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: runner},
@@ -591,6 +597,7 @@ func newProject(t *testing.T, testCommand string) (string, string) {
 	remote := filepath.Join(root, "remote.git")
 	git(t, root, "init", "-q", "--bare", remote)
 	git(t, project, "remote", "add", "origin", remote)
+	git(t, project, "push", "-q", "origin", "HEAD")
 	config := filepath.Join(root, "config.toml")
 	write(t, config, "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 	t.Setenv("PERCH_TEST_API_KEY", "sk-ant-test-private-value")
@@ -626,4 +633,19 @@ func read(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestFeatureRedactsTheAWSAccessKeyIDFromTheEnvironment(t *testing.T) {
+	project, config := newProject(t, "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "plain-access-id-value")
+	err := perch.Execute(context.Background(), []string{"feature", "credential redaction"}, perch.Options{
+		Directory: project, ConfigFile: config, Runner: &failingRunner{secret: "synthetic-failure"},
+		Terminal: &scriptedTerminal{answers: []string{"the id is plain-access-id-value"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+	})
+	if err == nil {
+		t.Fatal("expected synthetic failure after the answer")
+	}
+	if strings.Contains(read(t, filepath.Join(project, ".perch/runs/credential-redaction/state.json")), "plain-access-id-value") {
+		t.Fatal("state.json retained the AWS access key id")
+	}
 }

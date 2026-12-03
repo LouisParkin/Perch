@@ -13,7 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 )
 
@@ -88,11 +88,15 @@ func (t tierThresholds) tier(m localMeasurement) string {
 	}
 }
 
-func (m localMeasurement) String() string {
-	context := "an unreported context"
+// served is the model and context, as "<model> with a <n>-token context".
+func (m localMeasurement) served() string {
 	if m.Context > 0 {
-		context = fmt.Sprintf("a %d-token context", m.Context)
+		return fmt.Sprintf("%s with a %d-token context", m.Model, m.Context)
 	}
+	return m.Model + " with an unreported context"
+}
+
+func (m localMeasurement) String() string {
 	where := m.URL
 	switch {
 	case m.Managed && m.URL == "":
@@ -100,8 +104,8 @@ func (m localMeasurement) String() string {
 	case m.Managed:
 		where = "managed colibri at " + m.URL
 	}
-	return fmt.Sprintf("%s serves %s with %s; prefill %.0f tok/s, decode %.1f tok/s: Tier %s.",
-		where, m.Model, context, m.Prefill, m.Decode, m.Tier)
+	return fmt.Sprintf("%s serves %s; prefill %.0f tok/s, decode %.1f tok/s: Tier %s.",
+		where, m.served(), m.Prefill, m.Decode, m.Tier)
 }
 
 func localStatePath() (string, error) {
@@ -115,8 +119,9 @@ func localStatePath() (string, error) {
 	return filepath.Join(home, ".local", "state", "perch", "local-endpoint.json"), nil
 }
 
-// localStateLock serialises machine state updates within this Perch.
-var localStateLock sync.Mutex
+// corruptStateError is a machine state file that is not valid JSON; the next
+// update replaces it.
+type corruptStateError struct{ error }
 
 func loadLocalState() (localState, error) {
 	var state localState
@@ -129,19 +134,48 @@ func loadLocalState() (localState, error) {
 		return state, nil
 	}
 	if err != nil {
-		return state, err
+		return state, fmt.Errorf("unreadable machine state %s: %w", path, err)
 	}
 	if err := json.Unmarshal(data, &state); err != nil {
-		return localState{}, fmt.Errorf("machine state %s: %w", path, err)
+		return localState{}, corruptStateError{fmt.Errorf("unreadable machine state %s: %w", path, err)}
 	}
 	return state, nil
 }
 
-func updateLocalState(update func(*localState)) error {
-	localStateLock.Lock()
-	defer localStateLock.Unlock()
-	state, err := loadLocalState()
+// lockLocalState takes the machine state lock, which serialises updates
+// across Perch processes and goroutines, until unlock.
+func lockLocalState() (unlock func(), err error) {
+	path, err := localStatePath()
 	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return func() { file.Close() }, nil
+}
+
+func updateLocalState(update func(*localState)) error {
+	unlock, err := lockLocalState()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return updateLockedLocalState(update)
+}
+
+// updateLockedLocalState needs the lockLocalState lock.
+func updateLockedLocalState(update func(*localState)) error {
+	state, err := loadLocalState()
+	if err != nil && !errors.As(err, new(corruptStateError)) {
 		return err
 	}
 	update(&state)
@@ -149,23 +183,27 @@ func updateLocalState(update func(*localState)) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, data, 0600); err != nil {
+	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(temp, path)
+	defer os.Remove(temp.Name())
+	_, err = temp.Write(data)
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), path)
 }
 
+// loadMeasurement needs no lock: updates replace the file atomically.
 func loadMeasurement() (localMeasurement, bool) {
-	localStateLock.Lock()
-	defer localStateLock.Unlock()
 	state, err := loadLocalState()
 	return state.localMeasurement, err == nil && state.Tier != ""
 }
@@ -174,48 +212,62 @@ func saveMeasurement(m localMeasurement) error {
 	return updateLocalState(func(state *localState) { state.localMeasurement = m })
 }
 
-// acquireLocal runs the identity check and returns the endpoint's measured
-// Tier, measuring and saving it when the endpoint is new, has changed, or
-// remeasure is set. An unavailable endpoint (the cloud-only Tier, with
-// nothing sent to it beyond the identity check) is reported through
-// unavailable; err is a failure to save the measurement.
-func acquireLocal(ctx context.Context, config *localConfig, clock Clock, remeasure bool) (m localMeasurement, fresh bool, unavailable, err error) {
-	m, fresh, unavailable = measureLocal(ctx, config, clock, remeasure)
-	if unavailable == nil && fresh {
-		if err := saveMeasurement(m); err != nil {
-			return m, fresh, nil, fmt.Errorf("save the measured Tier: %w", err)
-		}
-	}
-	return m, fresh, unavailable, nil
+// localAcquisition is the endpoint's measured Tier, or why it is unavailable
+// (the cloud-only Tier, with nothing sent to it beyond the identity check).
+type localAcquisition struct {
+	localMeasurement
+	// Fresh says the Tier was measured now rather than loaded.
+	Fresh       bool
+	Unavailable error
 }
 
-func measureLocal(ctx context.Context, config *localConfig, clock Clock, remeasure bool) (localMeasurement, bool, error) {
+func (a localAcquisition) unavailableStatus(config *localConfig) string {
+	return fmt.Sprintf("%s is unavailable (%v)", config.name(), a.Unavailable)
+}
+
+// acquireLocal runs the identity check and returns the endpoint's measured
+// Tier, measuring and saving it when the endpoint is new, has changed, or
+// remeasure is set. An unavailable endpoint is not an error; err is a
+// failure to save the measurement.
+func acquireLocal(ctx context.Context, config *localConfig, clock Clock, remeasure bool) (localAcquisition, error) {
+	a := measureLocal(ctx, config, clock, remeasure)
+	if a.Unavailable == nil && a.Fresh {
+		if err := saveMeasurement(a.localMeasurement); err != nil {
+			return a, fmt.Errorf("save the measured Tier: %w", err)
+		}
+	}
+	return a, nil
+}
+
+func measureLocal(ctx context.Context, config *localConfig, clock Clock, remeasure bool) localAcquisition {
 	managed := config.managed != nil
+	unavailable := func(err error) localAcquisition {
+		return localAcquisition{localMeasurement: localMeasurement{URL: config.URL, Managed: managed, Tier: tierCloudOnly}, Unavailable: err}
+	}
 	if managed {
 		release, err := config.managed.use(ctx)
 		if err != nil {
-			return localMeasurement{Managed: true, Tier: tierCloudOnly}, false, err
+			return unavailable(err)
 		}
 		defer release()
 	}
-	m := localMeasurement{URL: config.URL, Managed: managed, Tier: tierCloudOnly}
 	model, contextLength, err := identify(ctx, config)
 	if err != nil {
-		return m, false, err
+		return unavailable(err)
 	}
-	m.Model, m.Context = model, contextLength
+	m := localMeasurement{URL: config.URL, Managed: managed, Model: model, Context: contextLength}
 	if saved, ok := loadMeasurement(); ok && !remeasure && saved.Managed == managed && (managed || saved.URL == m.URL) &&
 		saved.Model == m.Model && saved.Context == m.Context {
 		saved.URL = m.URL
 		saved.Tier = config.Thresholds.tier(saved)
-		return saved, false, nil
+		return localAcquisition{localMeasurement: saved}
 	}
 	m.Prefill, m.Decode, err = benchmark(ctx, config, model, clock)
 	if err != nil {
-		return localMeasurement{URL: config.URL, Managed: managed, Tier: tierCloudOnly}, false, err
+		return unavailable(err)
 	}
 	m.Tier = config.Thresholds.tier(m)
-	return m, true, nil
+	return localAcquisition{localMeasurement: m, Fresh: true}
 }
 
 func localRequest(ctx context.Context, config *localConfig, method, path string, body []byte) (*http.Response, error) {
@@ -286,8 +338,8 @@ type localReply struct {
 	Transcript []byte
 }
 
-// errLocalUnavailable marks a call the endpoint did not answer, as opposed
-// to one it answered badly.
+// errLocalUnavailable marks a call the endpoint did not answer or failed
+// with a 5xx, as opposed to one it answered badly or rejected.
 var errLocalUnavailable = errors.New("Local endpoint unavailable")
 
 func message(ctx context.Context, config *localConfig, model, prompt string, maxTokens int) (localReply, error) {
@@ -317,8 +369,13 @@ func message(ctx context.Context, config *localConfig, model, prompt string, max
 		}
 		return reply, fmt.Errorf("%w: %v", errLocalUnavailable, err)
 	}
-	if response.StatusCode != http.StatusOK {
+	switch {
+	case response.StatusCode >= 500:
 		return reply, fmt.Errorf("%w: /v1/messages answered %s", errLocalUnavailable, response.Status)
+	case response.StatusCode != http.StatusOK:
+		// A 4xx (such as a prompt over the context) rejects this call, not
+		// the endpoint.
+		return reply, fmt.Errorf("/v1/messages answered %s", response.Status)
 	}
 	var parsed struct {
 		Content []struct {

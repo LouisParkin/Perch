@@ -89,6 +89,7 @@ func TestFeatureReviewsTheStandardsAxisWithALocalShortCallOnTheLightTier(t *test
 		write(t, filepath.Join(project, "AGENTS.md"), "Keep handlers thin.\n")
 		git(t, project, "add", ".")
 		git(t, project, "commit", "-qm", "Document standards")
+		git(t, project, "push", "-q", "origin", "HEAD")
 	}, localReplies{})
 
 	if run.err != nil {
@@ -220,6 +221,7 @@ func TestFeatureSendsStandardsThatDoNotFitTheTimeBudgetToFast(t *testing.T) {
 		write(t, filepath.Join(project, "CONTRIBUTING.md"), strings.Repeat("Prefer small functions. ", 1000))
 		git(t, project, "add", ".")
 		git(t, project, "commit", "-qm", "Document standards")
+		git(t, project, "push", "-q", "origin", "HEAD")
 	}, localReplies{})
 
 	if run.err != nil {
