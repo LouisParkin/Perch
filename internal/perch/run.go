@@ -23,6 +23,9 @@ type runState struct {
 	Position    *attemptPosition `json:"position,omitempty"`
 	Escalations []failedAttempt  `json:"escalations,omitempty"`
 	Pause       *unchangedPause  `json:"pause,omitempty"`
+	// Exhausted is the Ticket that failed at the top of the Escalation ladder,
+	// saved so resume asks the developer before paying for another Attempt.
+	Exhausted *attemptPosition `json:"exhausted,omitempty"`
 }
 
 type exchange struct {

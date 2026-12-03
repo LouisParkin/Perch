@@ -209,6 +209,23 @@ func TestFeatureImplementPausesWhenFrontierFailsTwice(t *testing.T) {
 	}
 }
 
+func TestFeatureImplementRunsAnotherFrontierAttemptOnlyWhenAskedAfterTwoFailures(t *testing.T) {
+	tickets, ratings := oneTicket("hard: risky")
+	run := runFeatureWithPauseAnswers(t, "test ! -e FAIL", tickets, ratings,
+		[]string{"another attempt", "another attempt"}, red(), red(), red(), green("limiter.go"))
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	output := run.terminal.output.String()
+	if !strings.Contains(output, "Ticket 01 failed twice on frontier") || !strings.Contains(output, "Ticket 01 failed again on frontier") {
+		t.Fatalf("want the developer asked after the ladder ran out and after each further failure:\n%s", output)
+	}
+	if !strings.Contains(output, "Ticket 01, frontier Attempt 3: tests failed") || !strings.Contains(output, "Ticket 01: frontier, passed on Attempt 4") {
+		t.Fatalf("further Attempts are not numbered after the failed ones:\n%s", output)
+	}
+}
+
 func TestFeatureImplementTreatsAFinalRefusalAsAFailedAttemptThatEscalatesAtOnce(t *testing.T) {
 	tickets, ratings := oneTicket("medium: two files")
 	refusing := green("partial.go")

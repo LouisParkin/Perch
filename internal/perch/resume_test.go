@@ -342,3 +342,43 @@ func TestFeatureIgnoresTheCheckpointsOfARunMergedIntoTheBase(t *testing.T) {
 		})
 	}
 }
+
+func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.T) {
+	s := newSession(t)
+	tickets, ratings := oneTicket("hard: risky")
+	first := newPlanRunner(t, tickets, ratings...)
+	first.attempts = []attempt{red(), red()}
+	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
+		t.Fatal("want the Run paused")
+	}
+
+	stopped := newPlanRunner(t, tickets, ratings...)
+	stopped.attempts = []attempt{}
+	terminal, err := s.execute(context.Background(), stopped, []string{"stop"}, "resume")
+
+	if err == nil || !strings.Contains(err.Error(), "Ticket 01 failed twice on frontier") || !strings.Contains(err.Error(), "paused") {
+		t.Fatalf("want stop to keep the Run paused, got %v", err)
+	}
+	if !strings.Contains(terminal.output.String(), "Choose another attempt or stop") {
+		t.Fatalf("the exhausted Escalation ladder was not asked again:\n%s", terminal.output.String())
+	}
+
+	second := newPlanRunner(t, tickets, ratings...)
+	second.attempts = []attempt{red(), green("limiter.go")}
+	terminal, err = s.execute(context.Background(), second, []string{"another attempt", "another attempt"}, "resume")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slots(second.implements); got != "frontier,frontier" {
+		t.Fatalf("want a frontier Attempt only after each answer, got %q", got)
+	}
+	output := terminal.output.String()
+	if !strings.Contains(output, "Ticket 01, frontier Attempt 3: tests failed") || !strings.Contains(output, "Ticket 01 failed again on frontier") ||
+		!strings.Contains(output, "Ticket 01: frontier, passed on Attempt 4") {
+		t.Fatalf("the Attempts after the pause are not counted after the two failures:\n%s", output)
+	}
+	if !strings.Contains(git(t, s.project, "log", "--format=%B", runBranch), "Perch-Checkpoint: implement/01") {
+		t.Fatal("the Ticket was not checkpointed")
+	}
+}
