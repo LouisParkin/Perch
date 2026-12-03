@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -374,4 +375,127 @@ func writeArchiveFile(reader io.Reader, target string, header *tar.Header) error
 		err = closeErr
 	}
 	return err
+}
+
+const maxSkillBytes = 256 << 10
+
+// skillText is the pinned Skill's SKILL.md, wherever the fork files it.
+func skillText(skillsDirectory, name string) (string, bool) {
+	if skillsDirectory == "" {
+		return "", false
+	}
+	matches, err := filepath.Glob(filepath.Join(skillsDirectory, "skills", "*", name, "SKILL.md"))
+	if err != nil || len(matches) != 1 {
+		return "", false
+	}
+	file, err := os.Open(matches[0])
+	if err != nil {
+		return "", false
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxSkillBytes+1))
+	if err != nil || len(data) > maxSkillBytes {
+		return "", false
+	}
+	return string(data), true
+}
+
+var sectionNumber = regexp.MustCompile(`^\d+[.)][ \t]*`)
+
+// markdownSection is what follows the first heading named heading, ignoring a
+// leading number such as "3.", up to the next heading of the same or a
+// higher level. Headings inside fenced blocks don't count.
+func markdownSection(text, heading string) (string, bool) {
+	var b strings.Builder
+	level, fenced := 0, false
+	for _, line := range strings.Split(text, "\n") {
+		if fence(line) {
+			fenced = !fenced
+		}
+		if match := markdownHeading.FindStringSubmatch(line); match != nil && !fenced {
+			depth := len(match[1])
+			if level > 0 && depth <= level {
+				break
+			}
+			if level == 0 && strings.EqualFold(sectionNumber.ReplaceAllString(match[2], ""), heading) {
+				level = depth
+				continue
+			}
+		}
+		if level > 0 {
+			b.WriteString(line + "\n")
+		}
+	}
+	section := strings.TrimSpace(b.String())
+	return section, level > 0 && section != ""
+}
+
+func fence(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")
+}
+
+// fencedBlock is the content of the first fenced block with a line equal to
+// want.
+func fencedBlock(text, want string) (string, bool) {
+	var block []string
+	fenced, found := false, false
+	for _, line := range strings.Split(text, "\n") {
+		if fence(line) {
+			if fenced && found {
+				return strings.TrimSpace(strings.Join(block, "\n")), true
+			}
+			fenced, found, block = !fenced, false, nil
+			continue
+		}
+		if fenced {
+			block = append(block, line)
+			found = found || strings.TrimSpace(line) == want
+		}
+	}
+	return "", false
+}
+
+var standardsSubAgentBrief = regexp.MustCompile(`(?m)^[ \t]*- The brief: "(.+)"[ \t]*$`)
+
+// codeReviewStandards is the code-review Skill's smell baseline and the brief
+// it gives its Standards sub-agent.
+func codeReviewStandards(skillsDirectory string) (baseline, brief string, ok bool) {
+	text, ok := skillText(skillsDirectory, "code-review")
+	if !ok {
+		return "", "", false
+	}
+	sources, ok := markdownSection(text, "Identify the standards sources")
+	at := strings.Index(sources, "smell baseline")
+	if !ok || at < 0 {
+		return "", "", false
+	}
+	// The baseline starts with the paragraph that introduces it.
+	baseline = strings.TrimSpace(sources[strings.LastIndex(sources[:at], "\n\n")+1:])
+	spawn, ok := markdownSection(text, "Spawn both sub-agents in parallel")
+	_, standards, found := strings.Cut(spawn, "**Standards sub-agent prompt**")
+	if !ok || !found {
+		return "", "", false
+	}
+	standards, _, _ = strings.Cut(standards, "sub-agent prompt**")
+	match := standardsSubAgentBrief.FindStringSubmatch(standards)
+	if match == nil {
+		return "", "", false
+	}
+	return baseline, match[1], true
+}
+
+// prTemplate is the pr Skill's PR body template and its guidance on the
+// template's sections.
+func prTemplate(skillsDirectory string) (template, guidance string, ok bool) {
+	text, ok := skillText(skillsDirectory, "pr")
+	if !ok {
+		return "", "", false
+	}
+	template, ok = fencedBlock(text, "## Summary")
+	if !ok {
+		return "", "", false
+	}
+	guidance, ok = markdownSection(text, "Sections")
+	return template, guidance, ok
 }

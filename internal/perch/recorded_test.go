@@ -33,6 +33,7 @@ func TestFeatureReplaysRecordedLiveGrillAndSpec(t *testing.T) {
 	}
 	git(t, project, "add", ".")
 	git(t, project, "commit", "-qm", "Seed recorded Project design")
+	git(t, project, "push", "-q", "origin", "HEAD")
 	var recording struct {
 		Description string
 		Answers     []string

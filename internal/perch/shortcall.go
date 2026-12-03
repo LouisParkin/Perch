@@ -77,7 +77,7 @@ type shortCall struct {
 	prompt string
 	// maxTokens bounds the Local reply, and with the decode speed its deadline.
 	maxTokens int
-	// check validates the reply; a Local reply that fails it retries on the
+	// check validates the reply; a Local reply that fails it escalates to the
 	// Stage's cloud-only slot.
 	check func(string) bool
 }
@@ -94,11 +94,18 @@ func (s *shortCalls) tier() string {
 	return s.state.Tier
 }
 
-func (s *shortCalls) fits(prompt string) bool {
-	if s.state.Local == nil {
+// fits says whether a short call fits the time budget and, when the endpoint
+// reports one, its context.
+func (s *shortCalls) fits(c shortCall) bool {
+	local := s.state.Local
+	if local == nil {
 		return false
 	}
-	return estimateTokens(prompt) <= s.config.Local.TimeBudget.Seconds()*s.state.Local.Prefill
+	tokens := estimateTokens(c.prompt)
+	if local.Context > 0 && tokens+float64(c.maxTokens) > float64(local.Context) {
+		return false
+	}
+	return tokens <= s.config.Local.TimeBudget.Seconds()*local.Prefill
 }
 
 func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
@@ -112,7 +119,26 @@ func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
 }
 
 func (s *shortCalls) routesLocal(c shortCall) bool {
-	return route(c.stage, s.tier(), "", s.fits(c.prompt)) == routeLocal
+	return route(c.stage, s.tier(), "", s.fits(c)) == routeLocal
+}
+
+// standIn makes a Stage's Perch-built short call in place of its Skill run
+// when the Router sends it to the Local model, and has write record the
+// checked reply. build's ok is false when no short call is possible; done is
+// false when the Stage runs its Skill on the cloud-only slot.
+func (s *shortCalls) standIn(ctx context.Context, build func() (shortCall, bool, error), write func(reply string) error) (bool, error) {
+	if s.tier() == tierCloudOnly {
+		return false, nil
+	}
+	c, ok, err := build()
+	if err != nil || !ok || !s.routesLocal(c) {
+		return false, err
+	}
+	reply, ok, err := s.onLocal(ctx, c)
+	if err != nil || !ok {
+		return false, err
+	}
+	return true, write(reply)
 }
 
 // onLocal makes a short call the Router sent to the Local model. It returns
@@ -120,17 +146,17 @@ func (s *shortCalls) routesLocal(c shortCall) bool {
 // Stage's cloud-only slot, recorded as an Escalation unless the endpoint
 // stopped answering.
 func (s *shortCalls) onLocal(ctx context.Context, c shortCall) (string, bool, error) {
-	reply, failure, err := s.local(ctx, c)
+	local, err := s.local(ctx, c)
 	if err != nil {
 		return "", false, err
 	}
-	if failure == nil && c.check(reply) {
-		return reply, true, nil
+	if local.failure == nil && c.check(local.reply) {
+		return local.reply, true, nil
 	}
-	if !errors.Is(failure, errLocalUnavailable) {
-		reason := "failed check: " + s.redact(firstLine(reply))
-		if failure != nil {
-			reason = s.redact(failure.Error())
+	if !errors.Is(local.failure, errLocalUnavailable) {
+		reason := "failed check: " + s.redact(firstLine(local.reply))
+		if local.failure != nil {
+			reason = s.redact(local.failure.Error())
 		}
 		s.state.Escalations = append(s.state.Escalations, failedAttempt{Stage: c.stage, Ticket: c.ticket,
 			Slot: routeLocal, Attempt: 1, Reason: reason, Next: route(c.stage, tierCloudOnly, "", false)})
@@ -162,19 +188,25 @@ func (s *shortCalls) call(ctx context.Context, c shortCall) (string, error) {
 	return turn.Text, err
 }
 
-// local makes the Local call and returns its reply or why it failed; err is
-// fatal to the Run. An endpoint that stops answering moves the rest of the
-// Run to the cloud-only column, which is routing, not Escalation.
-func (s *shortCalls) local(ctx context.Context, c shortCall) (string, error, error) {
+// localResult is a Local call's reply, or why it failed.
+type localResult struct {
+	reply   string
+	failure error
+}
+
+// local makes the Local call; err is fatal to the Run. An endpoint that stops
+// answering moves the rest of the Run to the cloud-only column, which is
+// routing, not Escalation.
+func (s *shortCalls) local(ctx context.Context, c shortCall) (localResult, error) {
 	snapshot := s.state.Local
 	if managed := s.config.Local.managed; managed != nil {
 		release, err := managed.use(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", nil, ctx.Err()
+				return localResult{}, ctx.Err()
 			}
 			snapshot.Unavailable = s.redact(err.Error())
-			return "", fmt.Errorf("%w: %v", errLocalUnavailable, err), s.options.Terminal.Show(fmt.Sprintf(
+			return localResult{failure: fmt.Errorf("%w: %v", errLocalUnavailable, err)}, s.options.Terminal.Show(fmt.Sprintf(
 				"Local endpoint became unavailable (%s); the rest of the Run uses the cloud-only Tier.\n", snapshot.Unavailable))
 		}
 		defer release()
@@ -194,20 +226,23 @@ func (s *shortCalls) local(ctx context.Context, c shortCall) (string, error, err
 		s.state.LocalUsage.add(reply.Usage)
 	}
 	if err := recordTurn(s.runDir, c.name, Turn{Transcript: reply.Transcript, Usage: reply.Usage}, s.state, s.redact); err != nil {
-		return "", nil, err
+		return localResult{}, err
 	}
 	if ctx.Err() != nil {
-		return "", nil, ctx.Err()
+		return localResult{}, ctx.Err()
 	}
 	switch {
 	case expired:
-		return "", fmt.Errorf("deadline of %s exceeded", deadline.Round(time.Second)), nil
+		return localResult{failure: fmt.Errorf("deadline of %s exceeded", deadline.Round(time.Second))}, nil
 	case unavailable:
 		snapshot.Unavailable = s.redact(failure.Error())
-		return "", failure, s.options.Terminal.Show(fmt.Sprintf(
+		return localResult{failure: failure}, s.options.Terminal.Show(fmt.Sprintf(
 			"Local endpoint became unavailable (%s); the rest of the Run uses the cloud-only Tier.\n", snapshot.Unavailable))
 	}
-	return reply.Text, failure, nil
+	if failure == nil && reply.Truncated {
+		failure = fmt.Errorf("reply cut off at the %d-token limit", c.maxTokens)
+	}
+	return localResult{reply: reply.Text, failure: failure}, nil
 }
 
 // report is one Stage report line per route, Local first.
@@ -226,7 +261,7 @@ func (s *shortCalls) report(stage string) string {
 			if f.Ticket != "" {
 				call += " Ticket " + f.Ticket
 			}
-			fmt.Fprintf(&b, "Escalation: %s on the Local model: %s; retried on %s\n", call, f.Reason, f.Next)
+			fmt.Fprintf(&b, "Escalation: %s on the Local model: %s; escalated to %s\n", call, f.Reason, f.Next)
 		}
 	}
 	return b.String()
@@ -243,12 +278,12 @@ func localSummary(config machineConfig, state runState) string {
 	if config.Local == nil {
 		return ""
 	}
-	prices := config.Slots["workhorse"]
+	prices, priced := config.price("workhorse")
 	summary := fmt.Sprintf("Local endpoint: %d calls, %d input tokens, %d output tokens; ",
 		state.LocalCalls, state.LocalUsage.Input, state.LocalUsage.Output)
-	if prices.InputPrice == 0 && prices.OutputPrice == 0 {
+	if !priced {
 		return summary + "avoided spend unknown (set slots.workhorse input_price and output_price).\n"
 	}
-	avoided := (float64(state.LocalUsage.Input)*prices.InputPrice + float64(state.LocalUsage.Output)*prices.OutputPrice) / 1e6
+	avoided := (float64(state.LocalUsage.Input)*prices.input + float64(state.LocalUsage.Output)*prices.output) / 1e6
 	return summary + fmt.Sprintf("avoided spend about $%.4f (Local tokens at workhorse rates).\n", avoided)
 }

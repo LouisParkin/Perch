@@ -245,7 +245,7 @@ build and lint commands, with trailing arguments; `git commit`, `git push`, `git
 `gh`, `curl` and `wget` are denied as direct commands. That is not a sandbox: the
 Project's tests run code the model wrote. Perch runs the tests itself, within a
 10-minute deadline and without the developer's environment (only `PATH`, `HOME`,
-`LANG`, `TERM`, `TMPDIR`, `USER` and Go's settings), and makes the Checkpoint. The
+`LANG`, `TERM`, `TMPDIR`, `USER` and Go's documented settings, by exact name), and makes the Checkpoint. The
 report lists each Ticket's outcome and the Escalation history.
 An Attempt that changes nothing while the tests pass pauses the Run and asks whether to
 `mark done` (an empty Checkpoint), `another attempt` or `escalate`.
@@ -276,10 +276,16 @@ understood. On approval Perch pushes `perch/<slug>` to the Project's `origin` re
 already authenticated on the machine, so a second delivery reuses the open PR. Only
 then does Perch commit `pr.md` with `Perch-Checkpoint: deliver` and a `Perch-PR: <url>`
 trailer, and push that Checkpoint. A failed push or `gh` call is shown and can be
-retried with `/approve`. The PR targets the repository's default branch. A Project
-without an `origin` remote is refused before the Run starts.
+retried with `/approve`. A Forge PR already open for the branch counts only when it comes
+from origin's repository, not a fork. The PR targets the branch the Run started from,
+recorded as a `Perch-Base:` trailer on the start Checkpoint. Because the pushed branch
+carries that branch's whole history, a Run starts only on a branch whose base commit
+`origin/<branch>` already contains (as last fetched); an unpushed or ahead-of-origin
+branch, or a detached `HEAD`, is refused with the `git push` to run first. So the
+pushed commits and the PR's diff are only the Run's Checkpoints. A Project without an
+`origin` remote is refused before the Run starts.
 
-**Cloud calls cost money; this skeleton does not yet enforce a spending cap.**
+**Cloud calls cost money.** Perch pauses at the spending cap (see below).
 Feature descriptions, grill answers and Spec change requests are sent **verbatim** to the configured
 Cloud model, including any secrets you enter. Do not include credentials you do
 not want to disclose to that Provider. Redaction protects Perch's saved Run
@@ -308,26 +314,39 @@ asked again. Losing `state.json` loses report detail, never progress.
 ### Spending cap and cost report
 
 Perch prices every Cloud call itself, as token usage × the slot's configured price, and
-keeps the ledger in the Run. Set each slot's prices from your Provider's price list, in
-USD per million tokens; an unpriced slot counts as $0. Cache writes are priced at 1.25×
-and cache reads at 0.1× the input price.
+keeps the ledger in the Run. Prices are USD per million tokens. With `auth = "api-key"`,
+the default models have built-in Anthropic list prices:
+
+| Model | Input | Output |
+| --- | --- | --- |
+| `claude-opus-5-5` | 4.00 | 20.00 |
+| `claude-sonnet-5-5` | 2.00 | 10.00 |
+| `claude-haiku-5-5` | 0.10 | 0.50 |
+
+Any other model, including every Bedrock model ID or inference-profile ARN, needs
+`input_price` and `output_price` from your Provider's price list; `perch feature` refuses
+to start while a slot is unpriced. Configured prices win over the built-in ones. Cache
+writes are priced at 1.25× and cache reads at 0.1× the input price.
 
 ```toml
 [budget]
 cap = 10.0 # USD per Run; the default is 10
 
 [slots.workhorse]
-model = "claude-sonnet-5-5"
-input_price = 0.0  # from your price list
-output_price = 0.0
+model = "eu.anthropic.claude-sonnet-5-5"
+input_price = 2.0  # from your price list
+output_price = 10.0
 ```
 
 A committed `.perch.toml` may set its own `[budget] cap`, which wins over the machine
 config. Perch checks the cap before every Cloud run and passes what is left as Claude
-Code's `--max-budget-usd` backstop. At the cap the Run pauses and asks you to
-`raise <USD>` the cap for this Run or `stop`; `perch resume` asks again. An Attempt
-stopped by the cap is not an Escalation strike. The end-of-Run report lists, per Stage
-and slot: calls, tokens in (including cache) and out, the cache share, Escalations,
+Code's `--max-budget-usd` backstop. At the cap, whether Perch's ledger or Claude Code's
+backstop reaches it, the Run pauses and asks you to `raise <USD>` the cap for this Run
+or `stop`; `perch resume` asks again. An Attempt stopped by the cap is not an Escalation
+strike; it reruns from the Ticket's Checkpoint. A Stage other than implement that the
+backstop stops reruns on `perch resume`. The end-of-Run report lists, per Stage
+and slot: calls, tokens in (including cache) and out, the cache share, Escalations
+(counted on the slot that failed, or for a Local short call on the slot it escalated to),
 Cloud cost and duration, then the total Cloud cost and the avoided-spend estimate.
 
 Grill and spec have only file and Skill tools: shell execution, sub-agents, MCP and web tools

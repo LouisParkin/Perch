@@ -145,9 +145,9 @@ func colibriEnvironment() []string {
 	var env []string
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		upper := strings.ToUpper(key)
-		if strings.Contains(upper, "TOKEN") || strings.Contains(upper, "SECRET") || strings.Contains(upper, "PASSWORD") ||
-			strings.HasSuffix(upper, "_KEY") || strings.HasPrefix(upper, "AWS_") {
+		// Other AWS_ variables, such as AWS_PROFILE, lead to credentials but
+		// are not secret, so they are dropped here and not redacted.
+		if credentialEnv(key) || strings.HasPrefix(strings.ToUpper(key), "AWS_") {
 			continue
 		}
 		env = append(env, entry)

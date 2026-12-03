@@ -52,6 +52,7 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	write(t, filepath.Join(project, ".perch.toml"), "[commands]\ntest = \"go test ./...\"\n")
 	git(t, project, "add", ".gitignore", ".perch.toml")
 	git(t, project, "commit", "-qm", "Configure disposable acceptance Project")
+	git(t, project, "push", "-q", "origin", "HEAD")
 	base := git(t, project, "rev-parse", "HEAD")
 
 	config := filepath.Join(t.TempDir(), "config.toml")
@@ -59,7 +60,7 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if profile == "" {
 		profile = "default"
 	}
-	write(t, config, fmt.Sprintf("[cloud]\nauth = \"bedrock\"\nprofile = %q\n[slots.frontier]\nmodel = %q\n[skills]\ndirectory = %q\n",
+	write(t, config, fmt.Sprintf("[cloud]\nauth = \"bedrock\"\nprofile = %q\n[slots.frontier]\nmodel = %q\ninput_price = 4.0\noutput_price = 20.0\n[skills]\ndirectory = %q\n",
 		profile, model, skills))
 	answer := "Use the direct client IP, with no trust in forwarded headers. Use an in-memory fixed window of 60 requests per minute per client for the existing Visit route GET /{code} only. Keep POST /links, GET /links/{code} and /health unrestricted. Return a JSON 429 error with Retry-After on excess requests; a rejected request must not count as a Visit. Start each client's window at its first request. Expire idle entries and cap tracked clients at 10000; evict expired entries first, otherwise reject a new client with 429 rather than losing a live counter. No distributed storage, authentication or new dependencies. This is design only, not implementation. Record Rate limit in GLOSSARY.md and an ADR explaining per-client versus global limiting and the fixed-window tradeoff. These answers settle the scope; summarize our shared understanding after writing those design records."
 	editor := filepath.Join(t.TempDir(), "editor")
@@ -81,7 +82,7 @@ func TestLiveFeatureGrillAndSpec(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "deliver stopped without approval") {
 		t.Fatalf("live Run did not stop at deliver: %v\n%s", err, output.String())
 	}
-	if len(forge.calls) != 0 || git(t, project, "ls-remote", "origin") != "" {
+	if len(forge.calls) != 0 || git(t, project, "ls-remote", "origin", "refs/heads/perch/*") != "" {
 		t.Fatal("live Run delivered without approval")
 	}
 	t.Log(output.String())

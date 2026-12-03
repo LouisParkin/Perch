@@ -2,8 +2,13 @@ package perch
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrBudgetStop is wrapped by a StageRunner's error when the Cloud run stopped
+// at StageRequest.MaxBudgetUSD.
+var ErrBudgetStop = errors.New("stopped at the spending cap backstop")
 
 type StageRunner interface {
 	Start(context.Context, StageRequest) (Turn, error)
@@ -33,10 +38,11 @@ type Forge interface {
 
 type DraftPR struct {
 	// Directory is a checkout of the Project; Remote names the git remote
-	// Branch was pushed to.
+	// Branch was pushed to. Base is the branch the pull request merges into.
 	Directory string
 	Remote    string
 	Branch    string
+	Base      string
 	Title     string
 	Body      string
 }

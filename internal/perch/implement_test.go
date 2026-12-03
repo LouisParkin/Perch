@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -197,6 +198,12 @@ func TestFeatureImplementEscalatesAfterTwoFailuresAndSavesThePositionFirst(t *te
 		!strings.Contains(terminal.output.String(), "Ticket 01: frontier, passed on Attempt 3") {
 		t.Fatalf("report lacks the Escalation:\n%s", terminal.output.String())
 	}
+	// The run report counts each Escalation once, on the row of the slot it left.
+	for _, row := range []string{`(?m)^implement  workhorse  2 calls  .*  1 Escalation  `, `(?m)^implement  frontier  1 call  .*  0 Escalations  `} {
+		if !regexp.MustCompile(row).MatchString(terminal.output.String()) {
+			t.Errorf("run report lacks %s:\n%s", row, terminal.output.String())
+		}
+	}
 }
 
 func TestFeatureImplementPausesWhenFrontierFailsTwice(t *testing.T) {
@@ -213,6 +220,23 @@ func TestFeatureImplementPausesWhenFrontierFailsTwice(t *testing.T) {
 	worktree := filepath.Join(run.project, ".perch/worktrees/add-rate-limiting")
 	if _, err := os.Stat(filepath.Join(worktree, "FAIL")); !os.IsNotExist(err) {
 		t.Fatal("the paused worktree still holds the failed Attempt")
+	}
+}
+
+func TestFeatureImplementRunsAnotherFrontierAttemptOnlyWhenAskedAfterTwoFailures(t *testing.T) {
+	tickets, ratings := oneTicket("hard: risky")
+	run := runFeatureWithPauseAnswers(t, "test ! -e FAIL", tickets, ratings,
+		[]string{"another attempt", "another attempt"}, red(), red(), red(), green("limiter.go"))
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	output := run.terminal.output.String()
+	if !strings.Contains(output, "Ticket 01 failed twice on frontier") || !strings.Contains(output, "Ticket 01 failed again on frontier") {
+		t.Fatalf("want the developer asked after the ladder ran out and after each further failure:\n%s", output)
+	}
+	if !strings.Contains(output, "Ticket 01, frontier Attempt 3: tests failed") || !strings.Contains(output, "Ticket 01: frontier, passed on Attempt 4") {
+		t.Fatalf("further Attempts are not numbered after the failed ones:\n%s", output)
 	}
 }
 
@@ -417,8 +441,9 @@ func TestFeatureImplementFailsAnAttemptWhoseTestsHang(t *testing.T) {
 
 func TestFeatureRunsTheProjectsTestsWithoutTheDevelopersSecrets(t *testing.T) {
 	t.Setenv("PERCH_LEAK_TOKEN", "developer-private-value")
+	t.Setenv("GOOGLE_API_KEY", "developer-private-value")
 	tickets, ratings := oneTicket("easy: small")
-	project, config := newPlanProjectWithTests(t, `test -z "$PERCH_LEAK_TOKEN" && test -n "$HOME" && test ! -e FAIL`)
+	project, config := newPlanProjectWithTests(t, `test -z "$PERCH_LEAK_TOKEN" && test -z "$GOOGLE_API_KEY" && test -n "$HOME" && test ! -e FAIL`)
 	runner := newPlanRunner(t, tickets, ratings...)
 	runner.attempts = []attempt{green("limiter.go")}
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}

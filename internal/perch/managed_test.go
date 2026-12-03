@@ -36,6 +36,13 @@ type fakeColibri struct {
 	crashWhileLoading bool
 	setups            []perch.ColibriSetup
 	setupErr          error
+	// stopErr fails stopping any colibri but the one Start launched.
+	stopErr error
+	// startGate, when set, holds the next Start until it is closed, after
+	// telling starting.
+	startGate, starting chan struct{}
+	// statuses is told of each Status.
+	statuses chan struct{}
 }
 
 func (f *fakeColibri) Setup(_ context.Context, setup perch.ColibriSetup) error {
@@ -56,6 +63,14 @@ func newFakeColibri(t *testing.T, clock *steppedClock) *fakeColibri {
 }
 
 func (f *fakeColibri) Start(_ context.Context, token string) (perch.ColibriServer, error) {
+	f.mu.Lock()
+	gate := f.startGate
+	f.startGate = nil
+	f.mu.Unlock()
+	if gate != nil {
+		f.starting <- struct{}{}
+		<-gate
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tokens = append(f.tokens, token)
@@ -79,6 +94,12 @@ func (f *fakeColibri) Start(_ context.Context, token string) (perch.ColibriServe
 func (f *fakeColibri) Status(context.Context) (perch.ColibriServer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.statuses != nil {
+		select {
+		case f.statuses <- struct{}{}:
+		default:
+		}
+	}
 	return f.status(), nil
 }
 
@@ -105,6 +126,9 @@ func (f *fakeColibri) Stop(ctx context.Context, server perch.ColibriServer) erro
 	defer f.mu.Unlock()
 	f.stops = append(f.stops, server)
 	f.events = append(f.events, fmt.Sprintf("stop %d", server.PID))
+	if f.stopErr != nil && (f.server == nil || f.server.pid != server.PID) {
+		return f.stopErr
+	}
 	if f.server != nil && f.server.pid == server.PID {
 		f.server.close()
 		f.server = nil
@@ -571,5 +595,197 @@ func TestFeatureFallsBackToFastWhenTheManagedColibriExitsWhileLoading(t *testing
 	}
 	if strings.Contains(read(t, run.stateFile()), `"running"`) {
 		t.Fatal("machine state still records the colibri")
+	}
+}
+
+func TestACorruptMachineStateFileDoesNotBreakPerch(t *testing.T) {
+	const warning = "Warning: ignoring the unreadable machine state"
+	t.Run("perch feature, cloud-only", func(t *testing.T) {
+		m := newManagedMachine(t, "")
+		write(t, m.config, strings.TrimSuffix(read(t, m.config), "[local]\n"))
+		write(t, m.stateFile(), "{not json")
+		m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+
+		if _, err := m.feature("Add rate limiting"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(m.terminal.output.String(), warning) {
+			t.Fatalf("missing the warning:\n%s", m.terminal.output.String())
+		}
+		if len(m.colibri.events) != 0 {
+			t.Fatalf("Perch started or stopped colibri for a cloud-only config: %v", m.colibri.events)
+		}
+	})
+	t.Run("perch feature, managed", func(t *testing.T) {
+		m := newManagedMachine(t, "")
+		write(t, m.stateFile(), "{not json")
+
+		if _, err := m.feature("Add rate limiting"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(m.terminal.output.String(), warning) {
+			t.Fatalf("missing the warning:\n%s", m.terminal.output.String())
+		}
+		if len(m.colibri.started) != 1 || len(ratings(m.colibri.started[0].calls())) != 2 {
+			t.Fatal("want both ratings on the managed colibri")
+		}
+	})
+	t.Run("perch init, cloud-only", func(t *testing.T) {
+		m := newMachine(t)
+		m.installClaude("2.1.332")
+		m.colibri = newFakeColibri(t, &steppedClock{now: time.Unix(100, 0)})
+		write(t, filepath.Join(m.home, ".local", "state", "perch", "local-endpoint.json"), "{not json")
+
+		if err := m.init(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(m.terminal.output.String(), warning) {
+			t.Fatalf("missing the warning:\n%s", m.terminal.output.String())
+		}
+	})
+}
+
+func TestFeatureWarnsAndCarriesOnWhenTheOrphanCannotBeStopped(t *testing.T) {
+	m := newManagedMachine(t, "")
+	m.crashedPerch(exitedPID(t))
+	m.colibri.stopErr = fmt.Errorf("coli stop: permission denied")
+	m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+
+	if _, err := m.feature("Add rate limiting"); err != nil {
+		t.Fatal(err)
+	}
+	if out := m.terminal.output.String(); !strings.Contains(out, "Warning: could not stop the colibri (pid 4242) a crashed Perch left running: coli stop: permission denied") {
+		t.Fatalf("missing the warning:\n%s", out)
+	}
+}
+
+func TestAnUnreadableMachineStateFileMakesTheManagedColibriUnavailable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	m := newManagedMachine(t, "")
+	write(t, m.stateFile(), "{}")
+	if err := os.Chmod(m.stateFile(), 0); err != nil {
+		t.Fatal(err)
+	}
+	m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+
+	runner, err := m.feature("Add rate limiting")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := m.terminal.output.String()
+	if !strings.Contains(out, "Warning: ignoring the unreadable machine state") ||
+		!strings.Contains(out, "managed colibri is unavailable (machine state: unreadable machine state") {
+		t.Fatalf("missing why the managed colibri is unavailable:\n%s", out)
+	}
+	if slots(runner.rates) != "fast,fast" || len(m.colibri.events) != 0 {
+		t.Fatalf("want both ratings on fast without colibri, got %q and %v", slots(runner.rates), m.colibri.events)
+	}
+}
+
+func TestFeatureRemeasuresTheManagedColibriWhenItsModelChanged(t *testing.T) {
+	m := newManagedMachine(t, "")
+	if _, err := m.feature("Add rate limiting"); err != nil {
+		t.Fatal(err)
+	}
+	m.colibri.script = func(c *colibri) { c.reply, c.model, c.context = rateByTitle, "qwen3-coder-30b", 262144 }
+	m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+
+	runner, err := m.feature("Add request logging")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := m.colibri.started[1].calls(); len(calls) != 0 {
+		t.Fatalf("sent %d prompts to a colibri measured with another model", len(calls))
+	}
+	if slots(runner.rates) != "fast,fast" {
+		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
+	}
+	if out := m.terminal.output.String(); !strings.Contains(out, "Local endpoint became unavailable (managed colibri now serves qwen3-coder-30b with a 262144-token context, "+
+		"not the measured qwen36-35b with a 65536-token context; the next Run or perch init measures it again); the rest of the Run uses the cloud-only Tier.") {
+		t.Fatalf("missing why the managed colibri is unavailable:\n%s", out)
+	}
+	if m.colibri.running() != nil {
+		t.Fatal("colibri still runs")
+	}
+	m.runner = nil
+
+	if _, err := m.feature("Add request tracing"); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(m.colibri.started) != 3 || len(m.colibri.started[2].calls()) != 4 {
+		t.Fatalf("want the next Run to benchmark the new model and rate on it, got %d starts", len(m.colibri.started))
+	}
+	if out := m.terminal.output.String(); !strings.Contains(out, "serves qwen3-coder-30b with a 262144-token context") {
+		t.Fatalf("missing the new measurement:\n%s", out)
+	}
+}
+
+func TestFeatureStopsRoutingToTheManagedColibriWhenItRestartsWithAnotherModel(t *testing.T) {
+	run := runManagedFeature(t, "", func(m *managedMachine) {
+		m.runner = func(r *planRunner) {
+			r.ratings = []string{"easy: small", "hard: concurrency"}
+			r.after = func(perch.StageRequest) {
+				m.clock.Advance(10 * time.Minute)
+				for deadline := time.Now().Add(5 * time.Second); m.colibri.running() != nil && time.Now().Before(deadline); {
+					time.Sleep(10 * time.Millisecond)
+				}
+				m.colibri.mu.Lock()
+				m.colibri.script = func(c *colibri) { c.reply, c.model = rateByTitle, "qwen3-coder-30b" }
+				m.colibri.mu.Unlock()
+			}
+		}
+	})
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	if len(run.colibri.started) != 2 || len(run.colibri.started[1].calls()) != 0 {
+		t.Fatal("want no prompts on the colibri restarted with another model")
+	}
+	if slots(run.runner.rates) != "fast,fast" {
+		t.Fatalf("want both ratings on fast, got %q", slots(run.runner.rates))
+	}
+	if out := run.terminal.output.String(); !strings.Contains(out, "managed colibri now serves qwen3-coder-30b with a 65536-token context, not the measured qwen36-35b") {
+		t.Fatalf("missing why the managed colibri is unavailable:\n%s", out)
+	}
+}
+
+func TestConcurrentPerchProcessesNeverBothClaimOneColibriStart(t *testing.T) {
+	first := newManagedMachine(t, "")
+	second := newManagedMachine(t, "")
+	fake := first.colibri
+	second.colibri = fake
+	cloudRatings := func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+	first.runner, second.runner = cloudRatings, cloudRatings
+	gate := make(chan struct{})
+	fake.startGate, fake.starting, fake.statuses = gate, make(chan struct{}, 1), make(chan struct{}, 64)
+	done := make(chan error, 1)
+	go func() { _, err := first.feature("Add rate limiting"); done <- err }()
+	<-fake.starting
+	for len(fake.statuses) > 0 {
+		<-fake.statuses
+	}
+	secondDone := make(chan error, 1)
+	go func() { _, err := second.feature("Add request logging"); secondDone <- err }()
+
+	select {
+	case <-fake.statuses:
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(gate)
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatal(err)
+	}
+	if starts := strings.Count(strings.Join(fake.events, ","), "start"); starts != 1 {
+		t.Fatalf("want one Perch to start colibri, got %d starts: %v", starts, fake.events)
 	}
 }
