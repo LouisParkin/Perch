@@ -8,17 +8,56 @@ Perch is a CLI that runs end-to-end software development Workflows on your Proje
 > `perch feature` runs **grill and spec**, ending with developer approval. Project setup,
 > Local models, later Stages, resume and spending caps are not implemented yet.
 
-## Run the walking skeleton
+## Install
 
-Requires Linux, Go 1.23+, Git, Claude Code **2.1.332 or a later 2.1 patch release**, and either an
-Anthropic API key or an authenticated AWS profile with Bedrock access. 2.1.332 and 2.1.333 are
-verified; later 2.1 patch releases are accepted in good faith, so Claude Code's auto-updates don't
-stop Perch. Other minor or major versions fail startup validation until their compatibility has
-been checked.
+Perch runs on Linux, amd64 or arm64.
+
+### Release archive
+
+Download an archive and `checksums.txt` from the same
+[release](https://github.com/LouisParkin/Perch/releases), verify the archive, and
+put `perch` on your `PATH`:
+
+```sh
+version=0.1.0 # release tag without the leading "v"
+arch=amd64    # or arm64
+base=https://github.com/LouisParkin/Perch/releases/download/v$version
+curl -fsSLO "$base/perch_${version}_linux_${arch}.tar.gz"
+curl -fsSLO "$base/checksums.txt"
+sha256sum -c --ignore-missing checksums.txt
+tar -xzf "perch_${version}_linux_${arch}.tar.gz" perch
+install -m 0755 perch ~/.local/bin/perch
+```
+
+`sha256sum -c` must print `OK` for the archive. The checksums come from the same
+release, so they detect a corrupt or incomplete download, not a tampered release.
+
+### go install
+
+Requires Go 1.23+:
+
+```sh
+go install github.com/LouisParkin/Perch/cmd/perch@latest
+```
+
+This installs `perch` into `$(go env GOBIN)`, or `$(go env GOPATH)/bin` when `GOBIN` is unset.
+
+### Build from source
+
+From a checkout, with Go 1.23+:
 
 ```sh
 go build -o perch ./cmd/perch
 ```
+
+## Run the walking skeleton
+
+Requires Linux, a `perch` binary (see [Install](#install)), Git, Claude Code
+**2.1.332 or a later 2.1 patch release**, and either an Anthropic API key or an
+authenticated AWS profile with Bedrock access. 2.1.332 and 2.1.333 are verified; later
+2.1 patch releases are accepted in good faith, so Claude Code's auto-updates don't stop
+Perch. Other minor or major versions fail startup validation until their compatibility
+has been checked.
 
 Create `~/.config/perch/config.toml` (or `$XDG_CONFIG_HOME/perch/config.toml`):
 
