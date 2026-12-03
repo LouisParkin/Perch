@@ -325,3 +325,21 @@ func TestFeatureFixNamesItselfWhenTheProjectCommandsCannotBeRead(t *testing.T) {
 		t.Fatal("fix ran without readable Project commands")
 	}
 }
+
+func TestFeatureReviewGivesEachAxisTheWholeDiff(t *testing.T) {
+	run := runFeatureThroughFix(t, nil)
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	planned, implemented := checkpointCommit(t, run.project, "Perch: plan"), checkpointCommit(t, run.project, "Perch: implement/01")
+	diff := git(t, run.project, "diff", planned+"..."+implemented)
+	if diff == "" {
+		t.Fatal("the fixture implement made no diff")
+	}
+	for _, review := range run.runner.reviews {
+		if !strings.Contains(review.Prompt, diff) {
+			t.Errorf("%s prompt lacks the diff, so the model must run git to see it:\n%s", review.Stage, review.Prompt)
+		}
+	}
+}
