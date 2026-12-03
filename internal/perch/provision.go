@@ -36,6 +36,18 @@ func initMachine(ctx context.Context, options Options, config machineConfig, con
 			}
 			return status + ".", nil
 		}},
+		{"Project", func(ctx context.Context, options Options) (string, error) {
+			skills := config.Skills.Directory
+			if !filepath.IsAbs(skills) {
+				// A machine config that failed to load has no Skills default
+				// yet; the Project needs only the Skills, not credentials.
+				var err error
+				if skills, err = skillsDirectory(pinnedSkills); err != nil {
+					return "", err
+				}
+			}
+			return setUpProject(ctx, options, skills)
+		}},
 	}
 	var failures []error
 	for _, step := range steps {

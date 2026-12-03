@@ -36,6 +36,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	recordGoToolchain()
 	os.Exit(m.Run())
 }
 
@@ -725,6 +726,9 @@ type machineFixture struct {
 	anthropic       *anthropicServer
 	downloadTimeout time.Duration
 	sts             *stsServer
+	// directory is where perch init runs; outside any git repository unless
+	// a test sets it, so machine tests never set up a Project.
+	directory string
 }
 
 // newMachine isolates HOME and PATH so the developer's own Claude Code,
@@ -741,7 +745,7 @@ func newMachine(t *testing.T) *machineFixture {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	m := &machineFixture{t: t, home: home, bin: bin, config: filepath.Join(home, "config.toml"),
-		terminal: &scriptedTerminal{}}
+		terminal: &scriptedTerminal{}, directory: home}
 	m.machine = &recordingMachine{fixture: m}
 	m.skills = newSkillsServer(t)
 	m.anthropic = newAnthropicServer(t)
@@ -771,7 +775,7 @@ func (m *machineFixture) installClaudeInto(dir, version string) {
 
 func (m *machineFixture) init() error {
 	return perch.Execute(context.Background(), []string{"init"}, perch.Options{
-		ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: fixedClock{},
+		Directory: m.directory, ConfigFile: m.config, Machine: m.machine, Terminal: m.terminal, Clock: fixedClock{},
 		SkillsArchive: &m.skills.pin, AnthropicURL: m.anthropic.url, DownloadTimeout: m.downloadTimeout,
 	})
 }
@@ -818,6 +822,9 @@ func newSkillsServerAt(t *testing.T, message string) *skillsServer {
 	write(t, filepath.Join(repo, ".claude-plugin/plugin.json"), `{"name":"mattpocock-skills"}`+"\n")
 	write(t, filepath.Join(repo, "CLAUDE.md"), "fixture instructions\n")
 	write(t, filepath.Join(repo, "skills/engineering/grilling/SKILL.md"), "---\nname: grilling\n---\n")
+	for name, text := range setupTemplates {
+		write(t, filepath.Join(repo, "skills/engineering/setup-matt-pocock-skills", name), text)
+	}
 	if err := os.Symlink("CLAUDE.md", filepath.Join(repo, "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
