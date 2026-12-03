@@ -376,9 +376,8 @@ func TestFeatureReviewReadsALargeDiffFromAFileOutsideTheCheckpoint(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, review := range run.runner.reviews {
-		// Linux limits one argument to 128 KiB, and the prompt is one argument.
-		if len(review.Prompt) > 128<<10 {
-			t.Fatalf("%s prompt is %d bytes, over the argument limit", review.Stage, len(review.Prompt))
+		if len(review.Prompt) > 96<<10 {
+			t.Fatalf("%s prompt is %d bytes, over the 96 KiB diff-prompt cap", review.Stage, len(review.Prompt))
 		}
 		if strings.Contains(review.Prompt, "a long generated line") || !strings.Contains(review.Prompt, ".perch/review.diff") ||
 			strings.Contains(review.Prompt, "git") {

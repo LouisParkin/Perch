@@ -163,8 +163,8 @@ func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name st
 	return turn, nil, false, nil
 }
 
-// maxDiffPrompt is the largest prompt that carries a diff. The prompt is one
-// command-line argument, and Linux limits one to 128 KiB.
+// maxDiffPrompt is the largest prompt that carries a diff. It bounds token
+// cost and keeps the prompt well inside the context window.
 const maxDiffPrompt = 96 << 10
 
 // stageDiff is a diff too large for a Stage run's prompt, which Perch writes

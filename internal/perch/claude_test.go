@@ -37,8 +37,8 @@ func TestClaudeRunnerIsolatesEnvironmentAndContinuesRecordedTurn(t *testing.T) {
 				t.Fatalf("lost recorded turn: %+v", turn)
 			}
 			record := processRecord(t, req.Directory)
-			if record.Stdin != "" {
-				t.Fatal("child inherited terminal stdin")
+			if record.Stdin != req.Prompt {
+				t.Fatalf("child read %q from stdin, want the prompt", record.Stdin)
 			}
 			env := map[string]string{}
 			for _, entry := range record.Env {
@@ -71,9 +71,7 @@ func TestClaudeRunnerIsolatesEnvironmentAndContinuesRecordedTurn(t *testing.T) {
 			if slices.Contains(record.Args, "--bare") || !slices.Contains(record.Args, "--strict-mcp-config") {
 				t.Fatalf("unsafe flags: %v", record.Args)
 			}
-			if record.Args[len(record.Args)-2] != "--" || record.Args[len(record.Args)-1] != req.Prompt {
-				t.Fatal("prompt must follow --")
-			}
+			assertNoPromptArgument(t, record.Args, req.Prompt)
 			if !strings.Contains(argument(record.Args, "--append-system-prompt"), "AGENTS.md") {
 				t.Fatal("missing Project instructions steering")
 			}
@@ -95,7 +93,7 @@ func TestClaudeRunnerIsolatesEnvironmentAndContinuesRecordedTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			record = processRecord(t, req.Directory)
-			if argument(record.Args, "--resume") != turn.SessionID || record.Args[len(record.Args)-1] != "Use Kubernetes." {
+			if argument(record.Args, "--resume") != turn.SessionID || record.Stdin != "Use Kubernetes." {
 				t.Fatal("continuation lost session or answer")
 			}
 		})
@@ -292,6 +290,46 @@ func TestClaudeRunnerRejectsIncompatibleOrIncompleteStreams(t *testing.T) {
 	}
 }
 
+func TestClaudeRunnerSendsAPromptOverTheArgumentLimitOnStdin(t *testing.T) {
+	runner, req := newClaudeProcess(t)
+	req.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Profile: "test", Region: "eu-west-1", Model: "exact"}
+	// Linux limits one argument to 128 KiB (MAX_ARG_STRLEN).
+	req.Prompt = strings.Repeat("Spec line — with “quotes” and\ttabs.\n", 5000) + "end without newline"
+	if len(req.Prompt) <= 128<<10 {
+		t.Fatalf("prompt is only %d bytes", len(req.Prompt))
+	}
+
+	turn, err := runner.Start(context.Background(), req)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := processRecord(t, req.Directory)
+	if record.Stdin != req.Prompt {
+		t.Fatalf("child read %d bytes of stdin, want the %d-byte prompt exactly", len(record.Stdin), len(req.Prompt))
+	}
+	assertNoPromptArgument(t, record.Args, req.Prompt)
+	if _, err := runner.Continue(context.Background(), req, turn.SessionID, req.Prompt); err != nil {
+		t.Fatal(err)
+	}
+	if record = processRecord(t, req.Directory); record.Stdin != req.Prompt || argument(record.Args, "--resume") != turn.SessionID {
+		t.Fatal("a resumed session did not read its prompt from stdin")
+	}
+	assertNoPromptArgument(t, record.Args, req.Prompt)
+}
+
+func assertNoPromptArgument(t *testing.T, args []string, prompt string) {
+	t.Helper()
+	if slices.Contains(args, "--") {
+		t.Fatalf("argument list still ends its options for a prompt: %q", args[len(args)-1])
+	}
+	for _, arg := range args {
+		if strings.Contains(arg, prompt) {
+			t.Fatal("the prompt is in the argument list")
+		}
+	}
+}
+
 func TestClaudeRunnerBoundsChildStderr(t *testing.T) {
 	runner, request := newClaudeProcess(t)
 	request.Cloud = perch.CloudSlotConfig{Auth: "bedrock", Profile: "test", Region: "eu-west-1", Model: "exact"}
@@ -352,7 +390,7 @@ func TestClaudeRunnerSteersAndValidatesSpec(t *testing.T) {
 					t.Fatal(err)
 				}
 				record = processRecord(t, request.Directory)
-				if argument(record.Args, "--resume") != turn.SessionID || record.Args[len(record.Args)-1] != answer {
+				if argument(record.Args, "--resume") != turn.SessionID || record.Stdin != answer {
 					t.Fatal("Spec revision did not preserve the session and answer")
 				}
 			}
@@ -391,21 +429,34 @@ func TestClaudeProcess(t *testing.T) {
 func newClaudeProcess(t *testing.T) (*perch.ClaudeRunner, perch.StageRequest) {
 	t.Helper()
 	dir := t.TempDir()
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(dir, "claude")
-	write(t, script, "#!/bin/sh\nexec '"+strings.ReplaceAll(executable, "'", "'\\''")+"' -test.run=^TestClaudeProcess$ -- \"$@\"\n")
-	if err := os.Chmod(script, 0700); err != nil {
-		t.Fatal(err)
-	}
+	script := fakeClaude(t, dir, "")
 	write(t, filepath.Join(dir, "response.jsonl"), read(t, "../../testdata/fixtures/spike-01/bedrock-isolated.jsonl"))
 	return &perch.ClaudeRunner{Executable: script}, perch.StageRequest{
 		Stage: "grill", Directory: dir, ConfigDirectory: filepath.Join(dir, "config"),
 		SkillsDirectory: filepath.Join(dir, "skills"), Slot: "frontier",
 		Prompt: "Use /mattpocock-skills:grill-with-docs to design a health endpoint.",
 	}
+}
+
+// fakeClaude writes dir/claude, which runs TestClaudeProcess in workdir, or
+// in the directory it was started in when workdir is empty.
+func fakeClaude(t *testing.T, dir, workdir string) string {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+	cd := ""
+	if workdir != "" {
+		cd = "cd " + quote(workdir) + " && "
+	}
+	script := filepath.Join(dir, "claude")
+	write(t, script, "#!/bin/sh\n"+cd+"exec "+quote(executable)+" -test.run=^TestClaudeProcess$ -- \"$@\"\n")
+	if err := os.Chmod(script, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return script
 }
 
 func processRecord(t *testing.T, dir string) (record struct {
@@ -523,6 +574,17 @@ func TestClaudeRunnerAllowsNoStageAGitCommandThatCanWriteAFile(t *testing.T) {
 			for _, rule := range strings.Split(argument(processRecord(t, req.Directory).Args, "--allowedTools"), ",") {
 				if command, ok := strings.CutPrefix(rule, "Bash(git"); ok && command != " status:*)" {
 					t.Errorf("%s may run git beyond git status: %s", stage, rule)
+				}
+			}
+			// Under dontAsk, read-only commands run without an allow rule, so a
+			// Stage that has Bash must deny the writing git commands outright.
+			args := processRecord(t, req.Directory).Args
+			if slices.Contains(strings.Split(argument(args, "--tools"), ","), "Bash") {
+				denied := strings.Split(argument(args, "--disallowedTools"), ",")
+				for _, want := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git format-patch:*)"} {
+					if !slices.Contains(denied, want) {
+						t.Errorf("%s has Bash but doesn't deny %s", stage, want)
+					}
 				}
 			}
 		})

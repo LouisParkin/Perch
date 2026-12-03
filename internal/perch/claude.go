@@ -130,7 +130,10 @@ const (
 	deniedDesign   = "Bash," + deniedAgents
 	// Perch runs the tests and makes the Checkpoint; the model never commits,
 	// pushes, or runs gh, curl or wget directly.
-	deniedImplement = deniedAgents + ",Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(gh:*),Bash(curl:*),Bash(wget:*)"
+	// git diff, log, show and format-patch take --output and similar, which
+	// write anywhere; dontAsk runs read-only commands without an allow rule.
+	deniedImplement = deniedAgents + ",Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(gh:*),Bash(curl:*),Bash(wget:*)" +
+		",Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git format-patch:*)"
 )
 
 var stageRunners = map[string]stageRunner{
@@ -311,14 +314,13 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 	if request.MaxBudgetUSD > 0 && request.Slot != routeLocal {
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(request.MaxBudgetUSD, 'f', 4, 64))
 	}
-	args = append(args, "--", prompt)
 	executable := r.Executable
 	if executable == "" {
 		executable = "claude"
 	}
 	cmd := processCommand(ctx, executable, args...)
-	cmd.Dir, cmd.Env = request.Directory, env
-	// A nil Stdin makes os/exec connect the child to /dev/null.
+	// Linux limits one argument to 128 KiB, so the prompt goes on stdin.
+	cmd.Dir, cmd.Env, cmd.Stdin = request.Directory, env, strings.NewReader(prompt)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return turn, err
