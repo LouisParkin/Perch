@@ -230,12 +230,7 @@ func localSummary(config machineConfig, state runState) string {
 	if config.Local == nil {
 		return ""
 	}
-	prices, priced := config.price("workhorse")
-	summary := fmt.Sprintf("Local endpoint: %d calls, %d input tokens, %d output tokens; ",
+	// The run report states the avoided spend, once.
+	return fmt.Sprintf("Local endpoint: %d calls, %d input tokens, %d output tokens.\n",
 		state.LocalCalls, state.LocalUsage.Input, state.LocalUsage.Output)
-	if !priced {
-		return summary + "avoided spend unknown (set slots.workhorse input_price and output_price).\n"
-	}
-	avoided := (float64(state.LocalUsage.Input)*prices.input + float64(state.LocalUsage.Output)*prices.output) / 1e6
-	return summary + fmt.Sprintf("avoided spend about $%.4f (Local tokens at workhorse rates).\n", avoided)
 }

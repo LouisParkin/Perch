@@ -220,7 +220,8 @@ func runReport(config machineConfig, state runState) string {
 	fmt.Fprintf(&b, "Cloud cost: $%.2f\n", state.Cost)
 	prices, _ := config.price("workhorse")
 	avoided := (float64(state.LocalUsage.Input)*prices.input + float64(state.LocalUsage.Output)*prices.output) / 1e6
-	fmt.Fprintf(&b, "Avoided spend: $%.2f (Local tokens at workhorse rates)\n", avoided)
+	// Four decimals: a few short Local calls avoid well under a cent.
+	fmt.Fprintf(&b, "Avoided spend: $%.4f (Local tokens at workhorse rates)\n", avoided)
 	return b.String()
 }
 

@@ -470,8 +470,8 @@ func TestFeatureRatesTicketsWithLocalShortCallsOnTheLightTier(t *testing.T) {
 	for _, want := range []string{
 		"Local endpoint: " + run.endpoint.url + " serves qwen36-35b with a 65536-token context; prefill 160 tok/s, decode 8.0 tok/s: Tier light.",
 		fmt.Sprintf("rate: local qwen36-35b, 2 calls, %d input tokens, %d output tokens", input, output),
-		fmt.Sprintf("Local endpoint: 2 calls, %d input tokens, %d output tokens; avoided spend about $%.4f (Local tokens at workhorse rates).",
-			input, output, float64(input)*3/1e6+float64(output)*15/1e6),
+		fmt.Sprintf("Local endpoint: 2 calls, %d input tokens, %d output tokens.", input, output),
+		fmt.Sprintf("Avoided spend: $%.4f (Local tokens at workhorse rates)", float64(input)*3/1e6+float64(output)*15/1e6),
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
