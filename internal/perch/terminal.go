@@ -32,27 +32,11 @@ func (c *Console) Answer(ctx context.Context) (string, error) {
 		if err := c.Show("> "); err != nil {
 			return "", err
 		}
-		type lineResult struct {
-			text string
-			err  error
+		answer, err := c.AnswerLine(ctx)
+		if err != nil {
+			return "", err
 		}
-		lines := make(chan lineResult, 1)
-		go func() {
-			text, err := c.reader.ReadString('\n')
-			lines <- lineResult{text, err}
-		}()
-		var line lineResult
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case line = <-lines:
-		}
-		if line.err != nil && (line.err != io.EOF || line.text == "") {
-			return "", fmt.Errorf("read answer: %w", line.err)
-		}
-		answer := strings.TrimSpace(line.text)
 		if answer == "/edit" {
-			var err error
 			answer, err = c.edit(ctx)
 			if err != nil {
 				return "", err
@@ -65,6 +49,30 @@ func (c *Console) Answer(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
+}
+
+// AnswerLine reads one line, which may be empty, for questions where Enter
+// accepts an offered value.
+func (c *Console) AnswerLine(ctx context.Context) (string, error) {
+	type lineResult struct {
+		text string
+		err  error
+	}
+	lines := make(chan lineResult, 1)
+	go func() {
+		text, err := c.reader.ReadString('\n')
+		lines <- lineResult{text, err}
+	}()
+	var line lineResult
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case line = <-lines:
+	}
+	if line.err != nil && (line.err != io.EOF || line.text == "") {
+		return "", fmt.Errorf("read answer: %w", line.err)
+	}
+	return strings.TrimSpace(line.text), nil
 }
 
 func (c *Console) edit(ctx context.Context) (string, error) {

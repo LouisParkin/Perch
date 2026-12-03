@@ -98,8 +98,8 @@ func dependencyOrder(tickets []planTicket) ([]planTicket, error) {
 	return order, nil
 }
 
-// projectCommands reads the committed Project commands from the worktree.
-func projectCommands(worktree string) (test string, allowed []string, err error) {
+// committedCommands reads the committed Project commands from the worktree.
+func committedCommands(worktree string) (test string, allowed []string, err error) {
 	var config struct {
 		Commands struct {
 			Test  string `toml:"test"`
@@ -166,7 +166,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	if err != nil {
 		return err
 	}
-	test, allowed, err := projectCommands(worktree)
+	test, allowed, err := committedCommands(worktree)
 	if err != nil {
 		return err
 	}
