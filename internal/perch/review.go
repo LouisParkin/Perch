@@ -95,7 +95,7 @@ func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned 
 }
 
 func standardsCall(ctx context.Context, skills, worktree, planned string, axis reviewAxis) (shortCall, bool, error) {
-	diff, err := gitCommand(ctx, worktree, "diff", planned+"...HEAD")
+	diff, err := plainDiff(ctx, worktree, planned+"...HEAD")
 	if err != nil {
 		return shortCall{}, false, err
 	}

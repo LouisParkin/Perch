@@ -71,11 +71,11 @@ func readWorktreeFile(worktree, path, stage, label string, limit int) ([]byte, e
 func refuseUnreviewedChanges(ctx context.Context, worktree, stage string, reviewed func(file string) bool) error {
 	// Without --no-renames, a staged rename onto the Spec path would hide the
 	// source file's deletion behind the Spec's own name.
-	changed, err := gitCommand(ctx, worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD")
+	changed, err := gitStdout(ctx, worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD")
 	if err != nil {
 		return err
 	}
-	untracked, err := gitCommand(ctx, worktree, "ls-files", "--others", "--exclude-standard", "-z")
+	untracked, err := gitStdout(ctx, worktree, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return err
 	}
