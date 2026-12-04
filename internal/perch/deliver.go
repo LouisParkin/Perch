@@ -112,7 +112,7 @@ func prOnLocal(ctx context.Context, short *shortCalls, worktree, base string) (b
 }
 
 func prCall(ctx context.Context, skills, worktree, base string) (shortCall, bool, error) {
-	stat, err := gitCommand(ctx, worktree, "diff", "--stat", base+"..HEAD")
+	stat, err := gitStdout(ctx, worktree, "diff", "--stat", base+"..HEAD")
 	if err != nil {
 		return shortCall{}, false, err
 	}
@@ -229,7 +229,7 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 		}
 		text = redacted
 	}
-	stat, err := gitCommand(ctx, worktree, "diff", "--stat", base+"..HEAD")
+	stat, err := gitStdout(ctx, worktree, "diff", "--stat", base+"..HEAD")
 	if err != nil {
 		return err
 	}
