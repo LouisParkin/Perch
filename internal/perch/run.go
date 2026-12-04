@@ -42,6 +42,7 @@ type exchange struct {
 	Stage    string `json:"stage"`
 	Question string `json:"question"`
 	Answer   string `json:"answer"`
+	Pause    bool   `json:"pause,omitempty"`
 }
 
 func gitCommand(ctx context.Context, dir string, args ...string) (string, error) {

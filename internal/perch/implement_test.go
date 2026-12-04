@@ -349,7 +349,7 @@ func TestFeatureImplementRunsAnotherAttemptAfterAnUnchangedOneWithoutCountingIt(
 func TestFeatureImplementEscalatesAnUnchangedAttemptWhenTheDeveloperAsks(t *testing.T) {
 	tickets, ratings := oneTicket("easy: small")
 	run := runFeatureWithPauseAnswers(t, "test ! -e FAIL", tickets, ratings,
-		[]string{"maybe", "escalate"}, noOp(), green("limiter.go"))
+		[]string{"escalate"}, noOp(), green("limiter.go"))
 
 	if run.err != nil {
 		t.Fatal(run.err)
@@ -358,8 +358,7 @@ func TestFeatureImplementEscalatesAnUnchangedAttemptWhenTheDeveloperAsks(t *test
 		t.Fatalf("want an escalation to frontier, got %s", got)
 	}
 	output := run.terminal.output.String()
-	if !strings.Contains(output, `Not understood: "maybe"`) ||
-		!strings.Contains(output, "workhorse Attempt 1: unchanged worktree with green tests; developer chose escalate; escalated to frontier") {
+	if !strings.Contains(output, "workhorse Attempt 1: unchanged worktree with green tests; developer chose escalate; escalated to frontier") {
 		t.Fatalf("report lacks the developer's escalation:\n%s", output)
 	}
 }

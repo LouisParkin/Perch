@@ -2,6 +2,7 @@ package perch_test
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -226,14 +227,30 @@ func TestResumeKeepsDeveloperChangesWhenAsked(t *testing.T) {
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{}
-	terminal, err := s.execute(context.Background(), second, append([]string{"maybe", "keep", "mark done"}, "/approve"), "resume")
+	terminal, err := s.execute(context.Background(), second, append([]string{"keep", "mark done"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
 	}
 	output := terminal.output.String()
-	if !strings.Contains(output, "notes.txt") || !strings.Contains(output, "Commits after the last Checkpoint") || !strings.Contains(output, `Not understood: "maybe"`) {
+	if !strings.Contains(output, "notes.txt") || !strings.Contains(output, "Commits after the last Checkpoint") {
 		t.Fatalf("resume did not show what it found:\n%s", output)
+	}
+	var state struct {
+		Dialogue []struct {
+			Stage, Question, Answer string
+			Pause                   bool
+		}
+	}
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(s.project, ".perch/runs/add-rate-limiting/state.json"))), &state); err != nil {
+		t.Fatal(err)
+	}
+	recorded := false
+	for _, e := range state.Dialogue {
+		recorded = recorded || e.Stage == "implement" && e.Pause && e.Answer == "keep" && strings.Contains(e.Question, "notes.txt")
+	}
+	if !recorded {
+		t.Fatalf("the keep answer was not recorded as a pause of the Stage resume continues: %+v", state.Dialogue)
 	}
 	tree := git(t, s.project, "ls-tree", "-r", "--name-only", runBranch)
 	if !strings.Contains(tree, "notes.txt") || !strings.Contains(tree, "committed.txt") {

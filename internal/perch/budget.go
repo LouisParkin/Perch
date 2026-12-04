@@ -115,7 +115,7 @@ func (b *budgetRunner) run(ctx context.Context, request StageRequest, call func(
 		}
 		return turn, err
 	}
-	if err := b.check(ctx); err != nil {
+	if err := b.check(ctx, request.Stage); err != nil {
 		return Turn{}, err
 	}
 	request.MaxBudgetUSD = b.limit() - b.state.Cost
@@ -124,7 +124,7 @@ func (b *budgetRunner) run(ctx context.Context, request StageRequest, call func(
 	b.charge(request.Stage, request.Slot, turn.Usage, b.clock.Now().Sub(start))
 	if errors.Is(err, ErrBudgetStop) {
 		b.state.BudgetPause = &budgetPause{Spent: b.state.Cost, Cap: b.limit(), Backstop: true}
-		if err := b.check(ctx); err != nil {
+		if err := b.check(ctx, request.Stage); err != nil {
 			return turn, err
 		}
 		return turn, fmt.Errorf("%w: the cap is now $%.2f; perch resume reruns the %s Stage", errBudgetRaised, b.limit(), request.Stage)
@@ -135,44 +135,49 @@ func (b *budgetRunner) run(ctx context.Context, request StageRequest, call func(
 	return turn, err
 }
 
-func (b *budgetRunner) check(ctx context.Context) error {
-	for b.state.BudgetPause != nil || b.state.Cost >= b.limit() {
-		if b.state.BudgetPause == nil {
-			b.state.BudgetPause = &budgetPause{Spent: b.state.Cost, Cap: b.limit()}
-		}
-		if err := saveState(b.stateFile, *b.state, b.redact); err != nil {
-			return err
-		}
-		reached := fmt.Sprintf("Spending cap of $%.2f reached: $%.2f spent.\n", b.limit(), b.state.Cost)
-		if b.state.BudgetPause.Backstop {
-			reached = fmt.Sprintf("Claude Code stopped at the $%.2f spending cap; Perch counts $%.2f spent.\n", b.limit(), b.state.Cost)
-		}
-		if err := b.terminal.Show(reached + "Answer raise <USD> to set a higher cap for this Run, or stop to pause it.\n"); err != nil {
-			return err
-		}
-		answer, err := b.terminal.Answer(ctx)
-		if err != nil {
-			return fmt.Errorf("%w: the Run is paused (%v); perch resume asks again", errSpendingCap, err)
-		}
-		answer = strings.TrimSpace(answer)
-		floor := max(b.state.Cost, b.limit())
-		if answer == "stop" {
-			return fmt.Errorf("%w: the Run is paused; perch resume asks again", errSpendingCap)
-		}
-		if amount, ok := strings.CutPrefix(answer, "raise "); ok {
-			if cap, err := strconv.ParseFloat(strings.TrimPrefix(strings.TrimSpace(amount), "$"), 64); err == nil && cap > floor {
-				b.state.Cap, b.state.BudgetPause = cap, nil
-				if err := saveState(b.stateFile, *b.state, b.redact); err != nil {
-					return err
-				}
-				continue
-			}
-		}
-		if err := b.terminal.Show(fmt.Sprintf("Not understood: %q. A raised cap must exceed $%.2f.\n", answer, floor)); err != nil {
-			return err
+// check asks the developer to raise the cap or pause the Run once the Run's
+// Cloud spend reaches it. The question is a Pause of stage, so its answer never
+// joins the Stage's dialogue.
+func (b *budgetRunner) check(ctx context.Context, stage string) error {
+	if b.state.BudgetPause == nil && b.state.Cost < b.limit() {
+		return nil
+	}
+	if b.state.BudgetPause == nil {
+		b.state.BudgetPause = &budgetPause{Spent: b.state.Cost, Cap: b.limit()}
+	}
+	reached := fmt.Sprintf("Spending cap of $%.2f reached: $%.2f spent.\n", b.limit(), b.state.Cost)
+	if b.state.BudgetPause.Backstop {
+		reached = fmt.Sprintf("Claude Code stopped at the $%.2f spending cap; Perch counts $%.2f spent.\n", b.limit(), b.state.Cost)
+	}
+	floor := max(b.state.Cost, b.limit())
+	cap, err := Ask(ctx, newQuestionLog(b.terminal, b.state, b.stateFile, b.redact),
+		Question{Stage: stage, Ask: reached, Hint: "Answer raise <USD> to set a higher cap for this Run, or stop to pause it.\n", Pause: true},
+		func(answer string) (float64, error) { return parseRaise(answer, floor) })
+	var input *inputError
+	if errors.As(err, &input) {
+		return fmt.Errorf("%w: the Run is paused (%v); perch resume asks again", errSpendingCap, input.err)
+	}
+	if err != nil {
+		return err
+	}
+	if cap == 0 {
+		return fmt.Errorf("%w: the Run is paused; perch resume asks again", errSpendingCap)
+	}
+	b.state.Cap, b.state.BudgetPause = cap, nil
+	return saveState(b.stateFile, *b.state, b.redact)
+}
+
+// parseRaise reads "raise <USD>" above floor as the new cap, and "stop" as 0.
+func parseRaise(answer string, floor float64) (float64, error) {
+	if answer == "stop" {
+		return 0, nil
+	}
+	if amount, ok := strings.CutPrefix(answer, "raise "); ok {
+		if cap, err := strconv.ParseFloat(strings.TrimPrefix(strings.TrimSpace(amount), "$"), 64); err == nil && cap > floor {
+			return cap, nil
 		}
 	}
-	return nil
+	return 0, fmt.Errorf("A raised cap must exceed $%.2f.", floor)
 }
 
 func (b *budgetRunner) charge(stage, slot string, usage Usage, elapsed time.Duration) {

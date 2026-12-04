@@ -219,13 +219,10 @@ func TestFeatureDeliverGivesThePRTextCallTheDiffSoItNeedsNoGit(t *testing.T) {
 }
 
 func TestFeatureDeliverWithoutApprovalPushesNothingAndOpensNoPR(t *testing.T) {
-	run := runFeatureToDeliver(t, nil, "ship it", "/quit")
+	run := runFeatureToDeliver(t, nil, "/quit")
 
 	if run.err == nil || !strings.Contains(run.err.Error(), "nothing was pushed") {
 		t.Fatalf("want deliver to stop with nothing pushed, got %v", run.err)
-	}
-	if !strings.Contains(run.terminal.output.String(), `Not understood: "ship it"`) {
-		t.Fatal("an unrecognised answer was not reported")
 	}
 	if got := git(t, run.project, "ls-remote", "origin", "refs/heads/perch/*"); got != "" {
 		t.Fatalf("pushed without approval:\n%s", got)

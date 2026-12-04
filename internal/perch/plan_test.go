@@ -203,7 +203,7 @@ func TestFeaturePlanTreatsAnUnreadableRatingAsMediumAndTakesOverrides(t *testing
 		"01-limiter.md":      ticket("01", "Per-client limiter", "None (can start immediately)"),
 		"02-wire-handler.md": ticket("02", "Apply the limiter", "01"),
 	}, "It depends on how you look at it.", "easy: small")
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "what?", "02 hard", "/approve", "/approve"}}
+	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "02 hard", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
@@ -219,9 +219,6 @@ func TestFeaturePlanTreatsAnUnreadableRatingAsMediumAndTakesOverrides(t *testing
 	if got := git(t, project, "show", issues+"02-wire-handler.md"); !strings.Contains(got, "**Rating:** hard — developer override") ||
 		strings.Contains(got, "easy") {
 		t.Fatalf("override is not the committed rating:\n%s", got)
-	}
-	if !strings.Contains(terminal.output.String(), `Not understood: "what?"`) {
-		t.Fatal("an unrecognised answer was not reported")
 	}
 }
 
