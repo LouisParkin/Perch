@@ -153,12 +153,12 @@ var stageRunners = map[string]stageRunner{
 // findingsOnly lets a review run read the worktree, including a diff file,
 // and write only its own findings file.
 func findingsOnly(request StageRequest) string {
-	return scratchFileOnly(request, findingsPath(request.Directory, request.Stage))
+	return scratchFileOnly(request, worktreeCheckpoints(request.Directory).scratch(request.Stage+".md"))
 }
 
 // prTextOnly lets the PR-text call write only pr.md.
 func prTextOnly(request StageRequest) string {
-	return scratchFileOnly(request, prPath(request.Directory))
+	return scratchFileOnly(request, worktreeCheckpoints(request.Directory).scratch("pr.md"))
 }
 
 func scratchFileOnly(request StageRequest, path string) string {

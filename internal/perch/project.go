@@ -44,8 +44,37 @@ func (d agentDoc) subSection(kept bool) string {
 	return "### " + d.heading + "\n\n" + summary + "See `" + d.path + "`.\n"
 }
 
+// projectConfig is the committed .perch.toml as a Run reads it.
 type projectConfig struct {
-	Commands commands `toml:"commands"`
+	Commands commands      `toml:"commands"`
+	Budget   projectBudget `toml:"budget"`
+}
+
+// readProjectConfig decodes the .perch.toml in dir. A missing file is an
+// error wrapping fs.ErrNotExist.
+func readProjectConfig(dir string) (projectConfig, error) {
+	var config projectConfig
+	data, err := os.ReadFile(filepath.Join(dir, ".perch.toml"))
+	if err != nil {
+		return config, fmt.Errorf("read the committed .perch.toml: %w", err)
+	}
+	if err := toml.Unmarshal(data, &config); err != nil {
+		return config, fmt.Errorf("parse the committed .perch.toml: %w", err)
+	}
+	return config, nil
+}
+
+func (c commands) test() string { return strings.TrimSpace(c.Test) }
+
+// allowed are the configured commands a Stage run may execute.
+func (c commands) allowed() []string {
+	var allowed []string
+	for _, command := range []string{c.Test, c.Build, c.Lint} {
+		if strings.TrimSpace(command) != "" {
+			allowed = append(allowed, strings.TrimSpace(command))
+		}
+	}
+	return allowed
 }
 
 // projectSetup is .perch.toml as perch init reads and writes it.

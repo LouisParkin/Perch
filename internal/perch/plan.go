@@ -40,13 +40,9 @@ type planTicket struct {
 	content   string
 }
 
-func issuesPath(worktree string) string {
-	return filepath.Join(".scratch", filepath.Base(worktree), "issues")
-}
-
 // readTickets reads the Ticket files to-tickets wrote, in number order.
 func readTickets(worktree string) ([]planTicket, error) {
-	rel := issuesPath(worktree)
+	rel := worktreeCheckpoints(worktree).scratch("issues")
 	full := worktree
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
 		full = filepath.Join(full, part)
@@ -163,7 +159,7 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 	request.Stage = "plan"
 	request.Prompt = fmt.Sprintf("Use /mattpocock-skills:to-tickets to break the approved Spec at %s into Tickets.\n"+
 		"Write one file per Ticket under %s, named NN-<slug>.md and numbered from 01 in dependency order.",
-		specPath(request.Directory), issuesPath(request.Directory))
+		worktreeCheckpoints(request.Directory).scratch("spec.md"), worktreeCheckpoints(request.Directory).scratch("issues"))
 	tickets, planReport, err := splitTickets(ctx, config, request, options, runDir, state, redact)
 	if err != nil {
 		return err
@@ -275,7 +271,7 @@ func splitTickets(ctx context.Context, config machineConfig, request StageReques
 		} else if !turn.Done {
 			failure = fmt.Errorf("plan: incomplete turn")
 		} else if tickets, failure = readTickets(request.Directory); failure == nil && len(tickets) == 0 {
-			failure = fmt.Errorf("plan: to-tickets wrote no Tickets in %s", issuesPath(request.Directory))
+			failure = fmt.Errorf("plan: to-tickets wrote no Tickets in %s", worktreeCheckpoints(request.Directory).scratch("issues"))
 		}
 		if failure == nil {
 			return tickets, report.String(), nil
@@ -294,7 +290,7 @@ func splitTickets(ctx context.Context, config machineConfig, request StageReques
 			return nil, "", err
 		}
 		// Projects often ignore .scratch, which git clean leaves alone.
-		if err := os.RemoveAll(filepath.Join(request.Directory, issuesPath(request.Directory))); err != nil {
+		if err := os.RemoveAll(filepath.Join(request.Directory, worktreeCheckpoints(request.Directory).scratch("issues"))); err != nil {
 			return nil, "", err
 		}
 		if err := resetToCheckpoint(ctx, request.Directory, "HEAD"); err != nil {
@@ -304,13 +300,17 @@ func splitTickets(ctx context.Context, config machineConfig, request StageReques
 	}
 }
 
+// checkpointPlan marks the plan Checkpoint with exactly the Tickets the
+// developer was shown.
 func checkpointPlan(ctx context.Context, request StageRequest, options Options, shown []planTicket, report string) error {
+	record := worktreeCheckpoints(request.Directory)
+	issues := record.scratch("issues")
 	current, err := readTickets(request.Directory)
 	if err != nil {
 		return err
 	}
 	if len(current) == 0 {
-		return fmt.Errorf("plan: no Tickets in %s", issuesPath(request.Directory))
+		return fmt.Errorf("plan: no Tickets in %s", issues)
 	}
 	for _, t := range current {
 		if t.rating == "" {
@@ -320,41 +320,27 @@ func checkpointPlan(ctx context.Context, request StageRequest, options Options, 
 	if len(current) != len(shown) {
 		return fmt.Errorf("plan: Tickets changed after they were shown; refusing to checkpoint unreviewed content")
 	}
+	var tickets []artefact
+	ticketFiles := map[string]bool{}
 	for i := range current {
-		if current[i].file != shown[i].file || current[i].content != shown[i].content {
+		if current[i].file != shown[i].file {
 			return fmt.Errorf("plan: Tickets changed after they were shown; refusing to checkpoint unreviewed content")
 		}
+		tickets = append(tickets, approved(shown[i].file, shown[i].content))
+		ticketFiles[filepath.ToSlash(shown[i].file)] = true
 	}
-	// Only the Tickets the developer saw may enter the Checkpoint; anything
-	// else in the folder was neither shown nor rated.
-	entries, err := os.ReadDir(filepath.Join(request.Directory, issuesPath(request.Directory)))
+	// Projects often ignore .scratch, so git can't see a stray file beside
+	// the Tickets; it was neither shown nor rated.
+	entries, err := os.ReadDir(filepath.Join(request.Directory, issues))
 	if err != nil {
 		return err
 	}
-	ticketFiles := map[string]bool{}
-	for _, t := range current {
-		ticketFiles[filepath.ToSlash(t.file)] = true
-	}
 	for _, entry := range entries {
-		if !ticketFiles[filepath.ToSlash(filepath.Join(issuesPath(request.Directory), entry.Name()))] {
+		if !ticketFiles[filepath.ToSlash(filepath.Join(issues, entry.Name()))] {
 			return fmt.Errorf("plan: %s is not a Ticket (want NN-<slug>.md); remove it before approving", entry.Name())
 		}
 	}
-	if err := refuseUnreviewedChanges(ctx, request.Directory, "plan", func(file string) bool {
-		return ticketFiles[file]
-	}); err != nil {
-		return err
-	}
-	// Projects often ignore .scratch; the approved Tickets must still be part
-	// of the Checkpoint, without force-adding other ignored files.
-	add := []string{"add", "--force", "--"}
-	for _, t := range current {
-		add = append(add, t.file)
-	}
-	if _, err := gitCommand(ctx, request.Directory, add...); err != nil {
-		return err
-	}
-	if err := checkpoint(ctx, request.Directory, "plan"); err != nil {
+	if err := record.mark(ctx, "plan", tickets...); err != nil {
 		return err
 	}
 	return options.Terminal.Show(report +
