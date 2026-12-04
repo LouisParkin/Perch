@@ -53,7 +53,8 @@ log="$work/out"
 
 card "Perch" "One sentence in, a reviewed draft pull request out." \
 	"Perch runs the whole Workflow — design, Spec, plan, test-first code, review, fix, PR —" \
-	"routing each step to a Local model on this laptop or a Cloud model, and shows the cost."
+	"sending short jobs, like Ticket ratings, to a Local model on this laptop and the rest" \
+	"to Cloud models, and shows what each step cost."
 
 card "1 · perch init" "Checks the machine: Claude Code, the pinned Skills, Cloud credentials," \
 	"the managed colibri with its Local model, and measures the Tier."
@@ -78,7 +79,7 @@ answer() { # kind marker
 }
 say() { sleep 1.5; typed "$1"; printf '%s\n' "$1" >&3; }
 
-grills=0 specs=0
+grills=0 specs=0 raises=0
 while kill -0 "$pid" 2>/dev/null; do
 	if answer grill "/approve to confirm our shared understanding"; then
 		if ((grills++ == 0)); then say "$design"; else say "/approve"; fi
@@ -89,7 +90,9 @@ while kill -0 "$pid" 2>/dev/null; do
 		card "3 · plan" "Tickets, each rated easy / medium / hard — on the Local model where it fits." \
 			"Next, unattended: implement (test-first, Perch runs the tests), then review on two axes, then fix."
 		say "/approve"
-	elif answer budget "Answer raise <USD>"; then say "raise 10"
+	elif answer budget "Answer raise <USD>"; then
+		# raise sets the cap rather than adding to it, so raise once, then stop.
+		if ((raises++ == 0)); then say "raise 10"; else say "stop"; fi
 	elif answer unchanged "changed nothing and the tests pass"; then say "mark done"
 	elif answer exhausted "Choose another attempt or stop."; then say "another attempt"
 	elif answer deliver "and open a draft pull request into"; then
@@ -100,8 +103,14 @@ while kill -0 "$pid" 2>/dev/null; do
 	fi
 	sleep 0.5
 done
-wait "$pid" || true
+status=0
+wait "$pid" || status=$?
 
+if [[ $status != 0 ]]; then
+	card "Stopped" "perch exited with status $status; its message is above." \
+		"Its work is kept: perch resume continues from the last Checkpoint."
+	exit "$status"
+fi
 url=$(grep -oE 'https://github\.com/[^ ]+/pull/[0-9]+' "$log" | tail -n1 || true)
 card "Done" "${url:+Draft PR: $url}" "The report above: each Stage's slot, tokens, cache share, Escalations and Cloud cost," \
 	"the Local calls, and the Cloud spend they avoided."
