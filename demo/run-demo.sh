@@ -5,19 +5,20 @@
 #   demo/run-demo.sh <project-dir>          press any key to advance
 #   DEMO_AUTO=1 demo/run-demo.sh <dir>      advance on its own (for recording)
 #
-# Environment: PERCH (binary, default perch), DEMO_FEATURE, DEMO_PAUSE
-# (seconds per card in auto mode), DEMO_TYPE_DELAY (seconds per character).
+# Environment: PERCH (binary, default perch), DEMO_SCENARIO (a file that sets
+# feature, design, revision, intro_title and intro; default: rate limiting on
+# perch-demo-api), DEMO_PAUSE (seconds per card in auto mode), DEMO_TYPE_DELAY
+# (seconds per character).
 set -euo pipefail
 
 project=${1:?usage: run-demo.sh <project-dir>}
 perch=${PERCH:-perch}
-feature=${DEMO_FEATURE:-add per-client rate limiting}
 auto=${DEMO_AUTO:-0}
 pause=${DEMO_PAUSE:-4}
 delay=${DEMO_TYPE_DELAY:-0.012}
 
-design="Use the direct client IP, with no trust in forwarded headers. Use an in-memory fixed window of 60 requests per minute per client for the existing Visit route GET /{code} only. Keep POST /links, GET /links/{code} and /health unrestricted. Return a JSON 429 error with Retry-After on excess requests; a rejected request must not count as a Visit. Start each client's window at its first request. Expire idle entries and cap tracked clients at 10000; evict expired entries first, otherwise reject a new client with 429 rather than losing a live counter. No distributed storage, authentication or new dependencies. Record Rate limit in GLOSSARY.md and an ADR explaining per-client versus global limiting and the fixed-window tradeoff. These answers settle the scope; summarize our shared understanding after writing those design records."
-revision="Make the HTTP test seams explicitly cover independent client limits, Retry-After, and rejected requests not incrementing Visits. Retain the agreed scope."
+# shellcheck source=demo/rate-limiting.sh
+source "${DEMO_SCENARIO:-$(dirname "$0")/rate-limiting.sh}"
 
 bold=$'\033[1m' dim=$'\033[2m' cyan=$'\033[36m' reset=$'\033[0m'
 
@@ -33,7 +34,7 @@ card() {
 	printf '\n  %s──────────────────────────────────────────────────────────────%s\n' "$dim" "$reset"
 	printf '  %s%s%s\n' "$bold$cyan" "$1" "$reset"
 	shift
-	for line in "$@"; do [[ -n $line ]] && printf '  %s\n' "$line"; done
+	for line in "$@"; do printf '  %s\n' "$line"; done
 	[[ $auto == 1 ]] || printf '  %spress any key%s\n' "$dim" "$reset"
 	printf '  %s──────────────────────────────────────────────────────────────%s\n\n' "$dim" "$reset"
 	advance
@@ -55,6 +56,8 @@ card "Perch" "One sentence in, a reviewed draft pull request out." \
 	"Perch runs the whole Workflow — design, Spec, plan, test-first code, review, fix, PR —" \
 	"sending short jobs, like Ticket ratings, to a Local model on this laptop and the rest" \
 	"to Cloud models, and shows what each step cost."
+
+card "The Project · $intro_title" "${intro[@]}"
 
 card "1 · perch init" "Checks the machine: Claude Code, the pinned Skills, Cloud credentials," \
 	"the managed colibri with its Local model, and measures the Tier."
