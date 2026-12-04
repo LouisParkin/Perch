@@ -159,12 +159,12 @@ func planTable(tickets []planTicket) string {
 
 // planStage splits the approved Spec into Tickets, rates each one, and lets
 // the developer override ratings before the plan Checkpoint.
-func planStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
+func planStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
 	request.Stage = "plan"
 	request.Prompt = fmt.Sprintf("Use /mattpocock-skills:to-tickets to break the approved Spec at %s into Tickets.\n"+
 		"Write one file per Ticket under %s, named NN-<slug>.md and numbered from 01 in dependency order.",
 		specPath(request.Directory), issuesPath(request.Directory))
-	tickets, planReport, err := splitTickets(ctx, config, request, options, runDir, state, redact)
+	tickets, planReport, err := splitTickets(ctx, config, local, request, options, runDir, state, redact)
 	if err != nil {
 		return err
 	}
@@ -172,7 +172,7 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 	if err != nil {
 		return err
 	}
-	short := newShortCalls(config, options, request, runDir, state, redact)
+	short := newShortCalls(config, local, options, request, runDir, state, redact)
 	for i := range tickets {
 		reply, err := short.call(ctx, shortCall{
 			stage: "rate", name: "rate-" + tickets[i].number, ticket: tickets[i].number,
@@ -238,7 +238,7 @@ func parsePlanAnswer(answer string, tickets []planTicket) (planAnswer, error) {
 
 // splitTickets runs to-tickets where the Router sends it. A Local run that
 // fails its check is retried once on workhorse from a clean worktree.
-func splitTickets(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) ([]planTicket, string, error) {
+func splitTickets(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) ([]planTicket, string, error) {
 	claude := filepath.Dir(request.ConfigDirectory)
 	var report strings.Builder
 	slot := route("plan", runTier(state), "", false)
@@ -247,7 +247,7 @@ func splitTickets(ctx context.Context, config machineConfig, request StageReques
 		run.Slot, run.Cloud, run.ConfigDirectory = slot, config.slot(slot), filepath.Join(claude, "plan")
 		name, label, release := "plan-001", slot, func() {}
 		if slot == routeLocal {
-			lease, done, err := localLease(ctx, config, options, state, redact)
+			lease, done, err := local.lease(ctx)
 			if err != nil {
 				return nil, "", err
 			}

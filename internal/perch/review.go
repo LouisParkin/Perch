@@ -228,7 +228,7 @@ var reviewDiffFile = filepath.Join(".perch", "review.diff")
 
 // reviewStage runs code-review once per axis against the diff implement
 // added since the plan Checkpoint, then commits both findings files.
-func reviewStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
+func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
 	claude := filepath.Dir(request.ConfigDirectory)
 	worktree := request.Directory
 	planned, err := gitCommand(ctx, worktree, "log", "-1", "--format=%H", "--grep=^Perch-Checkpoint: plan$")
@@ -246,7 +246,7 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 	}
 	var report strings.Builder
 	var written []string
-	short := newShortCalls(config, options, request, runDir, state, redact)
+	short := newShortCalls(config, local, options, request, runDir, state, redact)
 	for _, axis := range reviewAxes(worktree) {
 		slot := axis.slot
 		if axis.stage == "review-standards" {
@@ -274,7 +274,7 @@ func reviewStage(ctx context.Context, config machineConfig, request StageRequest
 			run.Prompt, diffFile = reviewPrompt(axis.axis, planned, diff, axis.brief, findingsPath(worktree, axis.stage))
 			name, label, release := axis.stage+"-001", slot, func() {}
 			if slot == routeLocal {
-				lease, done, err := localLease(ctx, config, options, state, redact)
+				lease, done, err := local.lease(ctx)
 				if err != nil {
 					return err
 				}

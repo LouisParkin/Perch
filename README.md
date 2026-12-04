@@ -210,7 +210,7 @@ decode speed and assign the Tier: **cloud-only** (unavailable, or decode below
 measurement is saved in `~/.local/state/perch/local-endpoint.json` (or under
 `$XDG_STATE_HOME`), never in the config, and is repeated when the external URL or the
 served model changes (for the managed colibri, checked at `perch init`), or on
-`perch init --remeasure`. Each Run snapshots the Tier into its
+`perch init --remeasure`. Each Run keeps its Tier measurement in its
 `state.json`. A Perch-built prompt goes to the Local model as a short call only when it
 fits the time budget × measured prefill speed (estimated at 3 characters per token plus
 25%), and is never split; otherwise it goes to `fast`. The short calls are:

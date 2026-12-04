@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -51,13 +50,6 @@ func route(stage, tier, difficulty string, fits bool) string {
 	panic("route: unknown Stage " + stage)
 }
 
-// localSnapshot is the Tier a Run took when it started.
-type localSnapshot struct {
-	localMeasurement
-	// Unavailable is why the endpoint stopped answering during the Run.
-	Unavailable string `json:"unavailable,omitempty"`
-}
-
 func estimateTokens(prompt string) float64 {
 	return float64((len(prompt)+charsPerToken-1)/charsPerToken) * fitMargin
 }
@@ -65,17 +57,18 @@ func estimateTokens(prompt string) float64 {
 // shortCalls sends Perch-built prompts to the Local model or a Cloud slot as
 // the Router decides, keeping the per-route usage for the Stage report.
 type shortCalls struct {
-	config  machineConfig
-	options Options
-	base    StageRequest
-	claude  string
-	runDir  string
-	state   *runState
-	redact  func(string) string
-	routes  []string
-	calls   map[string]int
-	usage   map[string]*Usage
-	elapsed map[string]time.Duration
+	config   machineConfig
+	endpoint *localEndpoint
+	options  Options
+	base     StageRequest
+	claude   string
+	runDir   string
+	state    *runState
+	redact   func(string) string
+	routes   []string
+	calls    map[string]int
+	usage    map[string]*Usage
+	elapsed  map[string]time.Duration
 }
 
 type shortCall struct {
@@ -90,13 +83,13 @@ type shortCall struct {
 	check func(string) bool
 }
 
-func newShortCalls(config machineConfig, options Options, base StageRequest, runDir string, state *runState, redact func(string) string) *shortCalls {
-	return &shortCalls{config: config, options: options, base: base, claude: filepath.Dir(base.ConfigDirectory),
+func newShortCalls(config machineConfig, endpoint *localEndpoint, options Options, base StageRequest, runDir string, state *runState, redact func(string) string) *shortCalls {
+	return &shortCalls{config: config, endpoint: endpoint, options: options, base: base, claude: filepath.Dir(base.ConfigDirectory),
 		runDir: runDir, state: state, redact: redact, calls: map[string]int{}, usage: map[string]*Usage{}, elapsed: map[string]time.Duration{}}
 }
 
-// runTier is the Run's Tier snapshot, or cloud-only once the Local endpoint
-// stopped answering.
+// runTier is the Run's Tier measurement, or cloud-only once the Local
+// endpoint was lost.
 func runTier(state *runState) string {
 	if state.Local == nil || state.Local.Unavailable != "" {
 		return tierCloudOnly
@@ -104,53 +97,18 @@ func runTier(state *runState) string {
 	return state.Tier
 }
 
-// localUnavailable moves the rest of the Run to the cloud-only column, which
-// is routing, not Escalation.
-func localUnavailable(options Options, snapshot *localSnapshot, redact func(string) string, err error) error {
-	snapshot.Unavailable = redact(err.Error())
-	return options.Terminal.Show(fmt.Sprintf(
-		"Local endpoint became unavailable (%s); the rest of the Run uses the cloud-only Tier.\n", snapshot.Unavailable))
-}
-
-// localLease holds the Run's Local endpoint for one agent run until release.
-// It is nil when the endpoint is unavailable.
-func localLease(ctx context.Context, config machineConfig, options Options, state *runState, redact func(string) string) (*LocalLease, func(), error) {
-	snapshot := state.Local
-	if runTier(state) == tierCloudOnly || config.Local == nil {
-		return nil, nil, nil
-	}
-	release := func() {}
-	var err error
-	if managed := config.Local.managed; managed != nil {
-		release, err = managed.use(ctx)
-	} else {
-		_, _, err = identify(ctx, config.Local)
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, localUnavailable(options, snapshot, redact, err)
-	}
-	token := config.Local.token
-	if token == "" && config.Local.APIKeyEnv != "" {
-		token = os.Getenv(config.Local.APIKeyEnv)
-	}
-	return &LocalLease{URL: config.Local.URL, Model: snapshot.Model, Token: token}, release, nil
-}
-
 // fits says whether a short call fits the time budget and, when the endpoint
 // reports one, its context.
 func (s *shortCalls) fits(c shortCall) bool {
-	local := s.state.Local
-	if local == nil || s.config.Local == nil {
+	local := s.endpoint.routing()
+	if !local.Available {
 		return false
 	}
 	tokens := estimateTokens(c.prompt)
 	if local.Context > 0 && tokens+float64(c.maxTokens) > float64(local.Context) {
 		return false
 	}
-	return tokens <= s.config.Local.TimeBudget.Seconds()*local.Prefill
+	return tokens <= local.TimeBudget.Seconds()*local.Prefill
 }
 
 func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
@@ -239,51 +197,23 @@ type localResult struct {
 	failure error
 }
 
-// local makes the Local call; err is fatal to the Run. An endpoint that stops
-// answering moves the rest of the Run to the cloud-only column, which is
-// routing, not Escalation.
+// local makes the Local call; err is fatal to the Run.
 func (s *shortCalls) local(ctx context.Context, c shortCall) (localResult, error) {
-	snapshot := s.state.Local
-	if managed := s.config.Local.managed; managed != nil {
-		release, err := managed.use(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return localResult{}, ctx.Err()
-			}
-			return localResult{failure: fmt.Errorf("%w: %v", errLocalUnavailable, err)}, localUnavailable(s.options, snapshot, s.redact, err)
+	local, err := s.endpoint.call(ctx, c.prompt, c.maxTokens)
+	if local.sent {
+		if !errors.Is(local.failure, errLocalUnavailable) {
+			s.tally(routeLocal+" "+s.state.Local.Model, local.reply.Usage, local.elapsed)
+			s.state.LocalCalls++
+			s.state.LocalUsage.add(local.reply.Usage)
 		}
-		defer release()
+		if err := recordTurn(s.runDir, c.name, Turn{Transcript: local.reply.Transcript, Usage: local.reply.Usage}, s.state, s.redact); err != nil {
+			return localResult{}, err
+		}
 	}
-	deadline := s.config.Local.TimeBudget.Duration +
-		time.Duration(float64(c.maxTokens)/snapshot.Decode*float64(time.Second))
-	callCtx, cancel := context.WithTimeout(ctx, deadline)
-	start := s.options.Clock.Now()
-	reply, failure := message(callCtx, s.config.Local, snapshot.Model, c.prompt, c.maxTokens)
-	elapsed := s.options.Clock.Now().Sub(start)
-	expired := errors.Is(callCtx.Err(), context.DeadlineExceeded) || elapsed > deadline
-	cancel()
-	unavailable := errors.Is(failure, errLocalUnavailable)
-	if !unavailable {
-		s.tally(routeLocal+" "+snapshot.Model, reply.Usage, elapsed)
-		s.state.LocalCalls++
-		s.state.LocalUsage.add(reply.Usage)
-	}
-	if err := recordTurn(s.runDir, c.name, Turn{Transcript: reply.Transcript, Usage: reply.Usage}, s.state, s.redact); err != nil {
+	if err != nil {
 		return localResult{}, err
 	}
-	if ctx.Err() != nil {
-		return localResult{}, ctx.Err()
-	}
-	switch {
-	case expired:
-		return localResult{failure: fmt.Errorf("deadline of %s exceeded", deadline.Round(time.Second))}, nil
-	case unavailable:
-		return localResult{failure: failure}, localUnavailable(s.options, snapshot, s.redact, failure)
-	}
-	if failure == nil && reply.Truncated {
-		failure = fmt.Errorf("reply cut off at the %d-token limit", c.maxTokens)
-	}
-	return localResult{reply: reply.Text, failure: failure}, nil
+	return localResult{reply: local.reply.Text, failure: local.failure}, nil
 }
 
 // report is one Stage report line per route, Local first.
