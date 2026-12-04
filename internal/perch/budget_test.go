@@ -2,8 +2,11 @@ package perch_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -205,6 +208,47 @@ func TestFeatureRerunsAnAttemptStoppedAtTheBackstopAfterARaise(t *testing.T) {
 	}
 	if tree := git(t, s.project, "ls-tree", "-r", "--name-only", "perch/add-rate-limiting"); strings.Contains(tree, "debris.txt") {
 		t.Fatalf("the rerun did not start from the Ticket's Checkpoint:\n%s", tree)
+	}
+}
+
+func TestFeatureRecordsTheGrillsSpendingCapQuestionButNeverSendsItToClaude(t *testing.T) {
+	s := pricedSession(t, "0.001")
+	if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets()),
+		[]string{"Use a per-client limit.", "stop"}, "feature", "Add rate limiting"); err == nil || !strings.Contains(err.Error(), "spending cap") {
+		t.Fatalf("want the grill paused at the spending cap, got %v", err)
+	}
+
+	runner := newPlanRunner(t, twoTickets())
+	grill := runner.spec.grill.(*replayRunner)
+	_, _ = s.execute(context.Background(), runner, []string{"raise 1000", "Use a per-client limit.", "/approve"}, "resume")
+
+	if len(grill.requests) == 0 || !strings.Contains(grill.requests[0].Prompt, "Use a per-client limit.") {
+		t.Fatalf("the rerun grill lacks the answers so far: %+v", grill.requests)
+	}
+	prompts := grill.requests[0].Prompt
+	for _, request := range runner.spec.requests {
+		prompts += request.Prompt
+	}
+	if strings.Contains(prompts, "Spending cap") || strings.Contains(prompts, "raise 1000") || strings.Contains(prompts, `"stop"`) {
+		t.Fatalf("a spending cap question reached Claude:\n%s", prompts)
+	}
+	var state struct {
+		Dialogue []struct {
+			Stage, Question, Answer string
+			Pause                   bool
+		}
+	}
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(s.project, ".perch/runs/add-rate-limiting/state.json"))), &state); err != nil {
+		t.Fatal(err)
+	}
+	var answers []string
+	for _, e := range state.Dialogue {
+		if e.Pause && e.Stage == "grill" && strings.HasPrefix(e.Question, "Spending cap of $0.00 reached") {
+			answers = append(answers, e.Answer)
+		}
+	}
+	if !slices.Equal(answers, []string{"stop", "raise 1000"}) {
+		t.Fatalf("want both spending cap answers recorded as grill pauses, got %v in %+v", answers, state.Dialogue)
 	}
 }
 

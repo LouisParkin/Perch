@@ -104,7 +104,8 @@ func openFeature(ctx context.Context, options Options, project, description stri
 		if stored == redacted {
 			why = fmt.Sprintf("A Run perch/%s matches this description only after credentials are redacted, so Perch can't tell whether it is the same request.", candidate)
 		}
-		choice, err := ask(ctx, options, why+"\nAnswer resume to continue that Run, or new to start another.\n", "resume", "new")
+		choice, err := Ask(ctx, newQuestionLog(options.Terminal, nil, "", redact),
+			Question{Stage: "start", Ask: why + "\n", Hint: "Answer resume to continue that Run, or new to start another.\n"}, OneOf("resume", "new"))
 		if err != nil {
 			return featureRun{}, err
 		}
@@ -160,32 +161,11 @@ func lockRun(runDir string) (func(), error) {
 	return func() { file.Close() }, nil
 }
 
-// ask shows a question until the answer is one of the choices.
-func ask(ctx context.Context, options Options, question string, choices ...string) (string, error) {
-	for {
-		if err := options.Terminal.Show(question); err != nil {
-			return "", err
-		}
-		answer, err := options.Terminal.Answer(ctx)
-		if err != nil {
-			return "", err
-		}
-		answer = strings.TrimSpace(answer)
-		for _, choice := range choices {
-			if answer == choice {
-				return choice, nil
-			}
-		}
-		if err := options.Terminal.Show(fmt.Sprintf("Not understood: %q.\n", answer)); err != nil {
-			return "", err
-		}
-	}
-}
-
 // reconcileWorktree asks the developer about anything in the worktree that
 // Perch didn't checkpoint: uncommitted changes, or commits after the last
-// Checkpoint. Nothing is discarded without an answer.
-func reconcileWorktree(ctx context.Context, options Options, worktree string) error {
+// Checkpoint. Nothing is discarded without an answer. The question is a Pause
+// of stage, the Stage the Run continues with.
+func reconcileWorktree(ctx context.Context, questions *questionLog, worktree, stage string) error {
 	// First-parent only: a merge into the Run branch can bring in another
 	// Run's Checkpoints, which are not this Run's progress (ADR-0005).
 	log, err := gitCommand(ctx, worktree, "log", "--first-parent", "--format=%H %(trailers:key=Perch-Checkpoint,valueonly,separator=%x2C)%(trailers:key=Perch-Kept,valueonly,separator=%x2C)")
@@ -220,8 +200,8 @@ func reconcileWorktree(ctx context.Context, options Options, worktree string) er
 	if len(foreign) > 0 {
 		b.WriteString("Commits after the last Checkpoint: " + strings.Join(foreign, ", ") + "\n")
 	}
-	b.WriteString("Answer keep to continue on top of them, or discard to reset to the last Checkpoint.\n")
-	choice, err := ask(ctx, options, b.String(), "keep", "discard")
+	choice, err := Ask(ctx, questions, Question{Stage: stage, Ask: b.String(), Pause: true,
+		Hint: "Answer keep to continue on top of them, or discard to reset to the last Checkpoint.\n"}, OneOf("keep", "discard"))
 	if err != nil {
 		return fmt.Errorf("resume: %w", err)
 	}
@@ -237,8 +217,7 @@ func reconcileWorktree(ctx context.Context, options Options, worktree string) er
 
 // answersSoFar is appended to a rerun interactive Stage's prompt so the
 // developer isn't asked again what they already answered.
-func answersSoFar(state runState, stage string) string {
-	answers := answered(state, stage)
+func answersSoFar(answers []exchange) string {
 	if len(answers) == 0 {
 		return ""
 	}
@@ -249,13 +228,18 @@ func answersSoFar(state runState, stage string) string {
 	return "\n\nThe Run was interrupted. Answers so far:\n" + string(data)
 }
 
-// answered lists the Stage's questions that have an answer, in order.
-func answered(state runState, stage string) []exchange {
-	var answers []exchange
-	for _, e := range state.Dialogue {
-		if e.Stage == stage && e.Answer != "" {
-			answers = append(answers, e)
+// nextStage is the Stage a resumed Run continues with.
+func nextStage(done map[string]bool) string {
+	for _, stage := range []string{"grill", "spec", "plan"} {
+		if !done[stage] {
+			return stage
 		}
 	}
-	return answers
+	if !done["review"] {
+		return "implement"
+	}
+	if !done["fix"] {
+		return "fix"
+	}
+	return "deliver"
 }
