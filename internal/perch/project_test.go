@@ -174,6 +174,12 @@ func useRealGo(t *testing.T, m *machineFixture) {
 		t.Fatal(err)
 	}
 	t.Setenv("GOCACHE", goToolchain.cache)
+	// HOME is a temp dir, so the module cache is too. Go writes module files
+	// read-only, which stops t.TempDir's cleanup; a fresh CI runner also
+	// downloads golang.org/x/telemetry there unless telemetry is off.
+	t.Setenv("GOFLAGS", "-modcacherw")
+	t.Setenv("GOTELEMETRY", "off")
+	t.Setenv("GOTOOLCHAIN", "local")
 }
 
 var goToolchain struct{ root, cache string }
