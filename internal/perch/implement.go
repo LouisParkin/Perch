@@ -1,18 +1,14 @@
 package perch
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 // attemptDeadline bounds one implement Attempt; exceeding it fails the Attempt.
@@ -92,31 +88,6 @@ func dependencyOrder(tickets []planTicket) ([]planTicket, error) {
 	return order, nil
 }
 
-// committedCommands reads the committed Project commands from the worktree for
-// the named Stage.
-func committedCommands(worktree, stage string) (test string, allowed []string, err error) {
-	var config struct {
-		Commands struct {
-			Test  string `toml:"test"`
-			Build string `toml:"build"`
-			Lint  string `toml:"lint"`
-		} `toml:"commands"`
-	}
-	data, err := os.ReadFile(filepath.Join(worktree, ".perch.toml"))
-	if err != nil {
-		return "", nil, fmt.Errorf("%s: read the committed .perch.toml: %w", stage, err)
-	}
-	if err := toml.NewDecoder(bytes.NewReader(data)).Decode(&config); err != nil {
-		return "", nil, fmt.Errorf("%s: parse the committed .perch.toml: %w", stage, err)
-	}
-	for _, command := range []string{config.Commands.Test, config.Commands.Build, config.Commands.Lint} {
-		if strings.TrimSpace(command) != "" {
-			allowed = append(allowed, strings.TrimSpace(command))
-		}
-	}
-	return strings.TrimSpace(config.Commands.Test), allowed, nil
-}
-
 // refusal returns the reason when the reply's final line is a Refusal.
 func refusal(reply string) (string, bool) {
 	lines := strings.Split(strings.TrimRight(reply, " \t\r\n"), "\n")
@@ -149,7 +120,7 @@ func runProjectTests(ctx context.Context, worktree, test string, deadline time.D
 
 // implementStage implements each Ticket test-first, one at a time, climbing
 // the Escalation ladder when an Attempt fails (#8, ADR-0005).
-func implementStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, done map[string]bool, redact func(string) string) error {
+func implementStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, progress history, redact func(string) string) error {
 	claude := filepath.Dir(request.ConfigDirectory)
 	worktree := request.Directory
 	stateFile := filepath.Join(runDir, "state.json")
@@ -161,10 +132,11 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	if err != nil {
 		return err
 	}
-	test, allowed, err := committedCommands(worktree, "implement")
+	project, err := readProjectConfig(worktree)
 	if err != nil {
-		return err
+		return fmt.Errorf("implement: %w", err)
 	}
+	test, allowed := project.Commands.test(), project.Commands.allowed()
 	if test == "" {
 		return fmt.Errorf("implement: configure commands.test in the committed .perch.toml")
 	}
@@ -176,7 +148,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 	attempts := 0
 	noted := false
 	for _, ticket := range tickets {
-		if done["implement/"+ticket.number] {
+		if progress.done("implement/" + ticket.number) {
 			continue
 		}
 		base, err := gitCommand(ctx, worktree, "rev-parse", "HEAD")
@@ -329,7 +301,7 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				}
 			}
 			if reason == "" {
-				if err := checkpoint(ctx, worktree, "implement/"+ticket.number); err != nil {
+				if err := worktreeCheckpoints(worktree).mark(ctx, "implement/"+ticket.number); err != nil {
 					return err
 				}
 				state.Position = nil
@@ -458,7 +430,7 @@ func implementPrompt(worktree string, ticket planTicket, test, slot string) stri
 	prompt := fmt.Sprintf("Use /mattpocock-skills:tdd to implement Ticket %s (%s).\n"+
 		"The approved Spec is %s; use the seams in its Test seams section.\n"+
 		"Perch runs the Project's tests with `%s` after you finish and makes the Checkpoint.",
-		ticket.file, ticket.title, specPath(worktree), test)
+		ticket.file, ticket.title, worktreeCheckpoints(worktree).scratch("spec.md"), test)
 	if slot != "frontier" {
 		prompt += "\nIf this Ticket is beyond you, make no changes and end your reply with exactly one final line: " +
 			refusalPrefix + " <reason>"

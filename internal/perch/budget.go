@@ -1,17 +1,13 @@
 package perch
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 const defaultCap = 10.0
@@ -53,21 +49,12 @@ func spendingCap(config machineConfig, worktree string) (float64, error) {
 	if config.Budget.Cap != nil {
 		cap = *config.Budget.Cap
 	}
-	var project struct {
-		Budget struct {
-			Cap *float64 `toml:"cap"`
-		} `toml:"budget"`
-	}
-	data, err := os.ReadFile(filepath.Join(worktree, ".perch.toml"))
-	if err == nil {
-		if err := toml.NewDecoder(bytes.NewReader(data)).Decode(&project); err != nil {
-			return 0, fmt.Errorf("parse the committed .perch.toml: %w", err)
-		}
-		if project.Budget.Cap != nil {
-			cap = *project.Budget.Cap
-		}
-	} else if !os.IsNotExist(err) {
+	project, err := readProjectConfig(worktree)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return 0, err
+	}
+	if project.Budget.Cap != nil {
+		cap = *project.Budget.Cap
 	}
 	if cap <= 0 {
 		return 0, fmt.Errorf("the spending cap must be positive")

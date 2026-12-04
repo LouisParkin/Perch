@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -364,39 +365,6 @@ func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 	}
 }
 
-func TestFeatureIgnoresTheCheckpointsOfARunMergedIntoTheBase(t *testing.T) {
-	for _, merge := range []string{"--ff-only", "--no-ff"} {
-		t.Run(merge, func(t *testing.T) {
-			s := newSession(t)
-			tickets, ratings := oneTicket("easy: small")
-			earlier := newPlanRunner(t, tickets, ratings...)
-			earlier.attempts = []attempt{green("limiter.go")}
-			if _, err := s.execute(context.Background(), earlier, append(throughPlan, "/approve"), "feature", "Add rate limiting"); err != nil {
-				t.Fatal(err)
-			}
-			git(t, s.project, "merge", "-q", merge, "-m", "Merge rate limiting", runBranch)
-			git(t, s.project, "push", "-q", "origin", "HEAD")
-
-			fresh := newPlanRunner(t, tickets, ratings...)
-			if _, err := s.execute(context.Background(), fresh, nil, "feature", "Add request logging"); err == nil || strings.Contains(err.Error(), "Tickets") {
-				t.Fatalf("want the fresh Run to stop at its first grill question, got %v", err)
-			}
-			if grill := fresh.spec.grill.(*replayRunner); len(grill.requests) != 1 {
-				t.Fatalf("the fresh Run skipped its grill: %d grill calls", len(grill.requests))
-			}
-
-			resumed := newPlanRunner(t, tickets, ratings...)
-			terminal, _ := s.execute(context.Background(), resumed, nil, "resume", "add-request-logging")
-
-			grill := resumed.spec.grill.(*replayRunner)
-			if len(grill.requests) != 1 || !strings.Contains(grill.requests[0].Prompt, "Add request logging") ||
-				strings.Contains(grill.requests[0].Prompt, "Add rate limiting") {
-				t.Fatalf("the resumed Run lost its own description: %+v\n%s", grill.requests, terminal.output.String())
-			}
-		})
-	}
-}
-
 func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.T) {
 	s := newSession(t)
 	tickets, ratings := oneTicket("hard: risky")
@@ -437,7 +405,7 @@ func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.
 	}
 }
 
-func TestResumeDiscardsOnlyBackToThisRunsOwnCheckpoint(t *testing.T) {
+func TestReviewAndDeliverUseThisRunsCheckpointsAfterAnotherRunIsMergedIn(t *testing.T) {
 	s := newSession(t)
 	tickets, ratings := oneTicket("easy: small")
 	first := newPlanRunner(t, tickets, ratings...)
@@ -445,24 +413,55 @@ func TestResumeDiscardsOnlyBackToThisRunsOwnCheckpoint(t *testing.T) {
 	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the Run paused")
 	}
-	own := git(t, s.worktree(), "rev-parse", "HEAD")
-	// Another Run's Checkpoint, newer than this Run's, arrives through a merge.
+	plan := git(t, s.worktree(), "rev-parse", "HEAD")
+	base := git(t, s.worktree(), "rev-parse", runBranch+"~4")
+	baseBranch := git(t, s.project, "branch", "--show-current")
+	// Another Run's start and plan Checkpoints, newer than this Run's, arrive
+	// through a merge into the Run's branch.
 	git(t, s.project, "checkout", "-q", "-b", "other-run")
 	write(t, filepath.Join(s.project, "other.txt"), "another Run\n")
 	git(t, s.project, "add", "other.txt")
-	os.Setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00Z")
-	git(t, s.project, "commit", "-qm", "Perch: plan\n\nPerch-Checkpoint: plan")
-	os.Unsetenv("GIT_COMMITTER_DATE")
+	future := []string{"GIT_COMMITTER_DATE=2099-01-01T00:00:00Z", "GIT_AUTHOR_DATE=2099-01-01T00:00:00Z"}
+	gitWith(t, s.project, future, "commit", "-qm", "Perch: start\n\nPerch-Checkpoint: start\nPerch-Description: \"Other\"\nPerch-Base: elsewhere")
+	gitWith(t, s.project, future, "commit", "-q", "--allow-empty", "-m", "Perch: plan\n\nPerch-Checkpoint: plan")
+	other := git(t, s.project, "rev-parse", "HEAD")
+	git(t, s.project, "checkout", "-q", baseBranch)
 	git(t, s.worktree(), "merge", "-q", "--no-ff", "-m", "Merge another Run", "other-run")
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{}
-	if _, err := s.execute(context.Background(), second, []string{"discard"}, "resume"); err == nil {
-		t.Fatal("want the Run to stop at the saved pause after discarding")
-	}
+	forge := &recordingForge{t: t}
+	terminal := &scriptedTerminal{answers: []string{"keep", "mark done", "/approve"}}
+	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
+		Directory: s.project, ConfigFile: s.config, Runner: second, Terminal: terminal, Clock: fixedClock{}, Forge: forge,
+	})
 
-	if got := git(t, s.worktree(), "rev-parse", "HEAD"); got != own {
-		t.Fatalf("discard reset to %s, not this Run's last Checkpoint %s", got, own)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, terminal.output.String())
+	}
+	if len(second.reviews) == 0 {
+		t.Fatal("review did not run")
+	}
+	for _, review := range second.reviews {
+		if !strings.Contains(review.Prompt, "fixed point "+plan) || strings.Contains(review.Prompt, other) {
+			t.Fatalf("%s did not review from this Run's plan Checkpoint %s:\n%s", review.Stage, plan, review.Prompt)
+		}
+	}
+	if len(forge.calls) != 1 || forge.calls[0].Base != baseBranch {
+		t.Fatalf("want one draft PR into %s, got %+v", baseBranch, forge.calls)
+	}
+	if !strings.Contains(terminal.output.String(), "Diff summary ("+base+"..HEAD)") {
+		t.Fatalf("deliver did not diff from this Run's base commit %s:\n%s", base, terminal.output.String())
+	}
+}
+
+// gitWith is git with extra environment variables.
+func gitWith(t *testing.T, dir string, env []string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %s: %v", args, out, err)
 	}
 }
 

@@ -134,7 +134,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	}
 	options.Runner = &budgetRunner{inner: options.Runner, config: config, cap: cap, state: &state,
 		clock: options.Clock, terminal: options.Terminal, stateFile: stateFile, redact: redact}
-	done, _, err := runCheckpoints(ctx, run.worktree, "HEAD")
+	progress, err := worktreeCheckpoints(run.worktree).read(ctx)
 	if err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		SkillsDirectory: config.Skills.Directory, Slot: "frontier", Cloud: config.frontier(),
 		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(state, "grill"),
 	}
-	if !done["grill"] {
+	if !progress.done("grill") {
 		if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
 			return err
 		}
@@ -156,25 +156,25 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	request.Stage = "spec"
 	request.ConfigDirectory = filepath.Join(claudeDirectory, "spec")
 	request.Prompt = fmt.Sprintf("Use /mattpocock-skills:to-spec to write %s with a Test seams section.\nFeature:\n%s\n\nApproved grill questions and answers:\n%s",
-		specPath(worktree), run.description, dialogue) + answersSoFar(state, "spec")
-	if !done["spec"] {
+		worktreeCheckpoints(worktree).scratch("spec.md"), run.description, dialogue) + answersSoFar(state, "spec")
+	if !progress.done("spec") {
 		if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
 			return err
 		}
 	}
-	if !done["plan"] {
+	if !progress.done("plan") {
 		if err := planStage(ctx, config, request, options, runDir, &state, redact); err != nil {
 			return err
 		}
 	}
-	if err := implementStage(ctx, config, request, options, runDir, &state, done, redact); err != nil {
+	if err := implementStage(ctx, config, request, options, runDir, &state, progress, redact); err != nil {
 		return err
 	}
 	for _, stage := range []struct {
 		name string
 		run  func(context.Context, machineConfig, StageRequest, Options, string, *runState, func(string) string) error
 	}{{"review", reviewStage}, {"fix", fixStage}, {"deliver", deliverStage}} {
-		if done[stage.name] {
+		if progress.done(stage.name) {
 			continue
 		}
 		if err := stage.run(ctx, config, request, options, runDir, &state, redact); err != nil {
@@ -251,12 +251,7 @@ func startRun(ctx context.Context, options Options, run featureRun, project stri
 		unlock()
 		return nil, err
 	}
-	description, err := json.Marshal(redact(run.description))
-	if err != nil {
-		unlock()
-		return nil, err
-	}
-	if err := checkpoint(ctx, run.worktree, "start", "Perch-Description: "+string(description), "Perch-Base: "+baseBranch); err != nil {
+	if err := worktreeCheckpoints(run.worktree).start(ctx, redact(run.description), baseBranch); err != nil {
 		unlock()
 		return nil, err
 	}
@@ -293,10 +288,6 @@ func resumeState(ctx context.Context, options Options, run featureRun, project s
 		return runState{}, err
 	}
 	return state, reconcileWorktree(ctx, options, run.worktree)
-}
-
-func specPath(worktree string) string {
-	return filepath.Join(".scratch", filepath.Base(worktree), "spec.md")
 }
 
 func interactiveStage(ctx context.Context, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
@@ -351,25 +342,12 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 		}
 		switch strings.TrimSpace(answer) {
 		case "/approve":
+			record := worktreeCheckpoints(request.Directory)
+			var with []artefact
 			if request.Stage == "spec" {
-				spec, err := readSpec(request.Directory)
-				if err != nil {
-					return err
-				}
-				if spec != question {
-					return fmt.Errorf("spec: Spec changed after it was shown; refusing to checkpoint unreviewed content")
-				}
-				reviewed := filepath.ToSlash(specPath(request.Directory))
-				if err := refuseUnreviewedChanges(ctx, request.Directory, "spec", func(file string) bool { return file == reviewed }); err != nil {
-					return err
-				}
-				// Projects often ignore .scratch; an approved Spec must still be
-				// part of its Checkpoint, without force-adding other ignored files.
-				if _, err := gitCommand(ctx, request.Directory, "add", "--force", "--", specPath(request.Directory)); err != nil {
-					return err
-				}
+				with = append(with, approved(record.scratch("spec.md"), question))
 			}
-			if err := checkpoint(ctx, request.Directory, request.Stage); err != nil {
+			if err := record.mark(ctx, request.Stage, with...); err != nil {
 				return err
 			}
 			noun := "calls"

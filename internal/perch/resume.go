@@ -33,42 +33,10 @@ func slugFor(redacted string) (string, error) {
 	return slug, nil
 }
 
-// storedDescription reads the redacted description from the Run's start
-// Checkpoint; exists reports whether the branch exists at all.
-func storedDescription(ctx context.Context, project, slug string) (description string, exists bool, err error) {
+// branchExists reports whether the Run's branch perch/<slug> exists.
+func branchExists(ctx context.Context, project, slug string) (bool, error) {
 	branch, err := gitCommand(ctx, project, "branch", "--list", "perch/"+slug)
-	if err != nil || branch == "" {
-		return "", false, err
-	}
-	_, description, err = runCheckpoints(ctx, project, "perch/"+slug)
-	return description, true, err
-}
-
-// runCheckpoints reads the Checkpoints of the Run at ref and the description
-// in its start Checkpoint. It follows first parents back to the nearest start
-// Checkpoint only, because an earlier Run merged into the base carries
-// trailers of its own.
-func runCheckpoints(ctx context.Context, dir, ref string) (done map[string]bool, description string, err error) {
-	out, err := gitCommand(ctx, dir, "log", "--first-parent",
-		"--format=%x1e%(trailers:key=Perch-Checkpoint,valueonly)%x1f%(trailers:key=Perch-Description,valueonly)", ref)
-	if err != nil {
-		return nil, "", err
-	}
-	done = map[string]bool{}
-	for _, commit := range strings.Split(out, "\x1e") {
-		checkpoint, trailer, _ := strings.Cut(commit, "\x1f")
-		if checkpoint = strings.TrimSpace(checkpoint); checkpoint == "" {
-			continue
-		}
-		done[checkpoint] = true
-		if checkpoint == "start" {
-			if err := json.Unmarshal([]byte(strings.TrimSpace(trailer)), &description); err != nil {
-				return nil, "", fmt.Errorf("read the Run identity of %s: %w", ref, err)
-			}
-			break
-		}
-	}
-	return done, description, nil
+	return branch != "", err
 }
 
 // openFeature finds the Run a feature description names. An exact match
@@ -86,7 +54,7 @@ func openFeature(ctx context.Context, options Options, project, description stri
 		if n > 1 {
 			candidate = fmt.Sprintf("%s-%d", slug, n)
 		}
-		stored, exists, err := storedDescription(ctx, project, candidate)
+		exists, err := branchExists(ctx, project, candidate)
 		if err != nil {
 			return featureRun{}, err
 		}
@@ -97,6 +65,11 @@ func openFeature(ctx context.Context, options Options, project, description stri
 		if _, err := os.Stat(run.runDir); os.IsNotExist(err) {
 			return featureRun{}, fmt.Errorf("branch perch/%s exists but no Run started it; Perch never adopts a branch it didn't create", candidate)
 		}
+		identity, err := branchCheckpoints(project, candidate).read(ctx)
+		if err != nil {
+			return featureRun{}, err
+		}
+		stored := identity.Description
 		if stored == redacted && redacted == description {
 			return run, nil
 		}
@@ -135,14 +108,19 @@ func findRun(ctx context.Context, project string, names []string) (featureRun, e
 	if _, err := slugFor(slug); err != nil || slug != strings.ToLower(slug) {
 		return featureRun{}, fmt.Errorf("unknown Run %q", slug)
 	}
-	stored, exists, err := storedDescription(ctx, project, slug)
+	exists, err := branchExists(ctx, project, slug)
 	if err != nil {
 		return featureRun{}, err
 	}
-	run := newFeatureRun(project, slug, stored, true)
+	run := newFeatureRun(project, slug, "", true)
 	if _, statErr := os.Stat(run.runDir); !exists || statErr != nil {
 		return featureRun{}, fmt.Errorf("unknown Run %q", slug)
 	}
+	identity, err := branchCheckpoints(project, slug).read(ctx)
+	if err != nil {
+		return featureRun{}, err
+	}
+	run.description = identity.Description
 	return run, nil
 }
 
@@ -186,24 +164,14 @@ func ask(ctx context.Context, options Options, question string, choices ...strin
 // Perch didn't checkpoint: uncommitted changes, or commits after the last
 // Checkpoint. Nothing is discarded without an answer.
 func reconcileWorktree(ctx context.Context, options Options, worktree string) error {
-	// First-parent only: a merge into the Run branch can bring in another
-	// Run's Checkpoints, which are not this Run's progress (ADR-0005).
-	log, err := gitCommand(ctx, worktree, "log", "--first-parent", "--format=%H %(trailers:key=Perch-Checkpoint,valueonly,separator=%x2C)%(trailers:key=Perch-Kept,valueonly,separator=%x2C)")
+	record := worktreeCheckpoints(worktree)
+	h, err := record.read(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("resume: %w", err)
 	}
-	var last string
 	var foreign []string
-	for _, line := range strings.Split(log, "\n") {
-		hash, trailers, _ := strings.Cut(line, " ")
-		if strings.TrimSpace(trailers) != "" {
-			last = hash
-			break
-		}
+	for _, hash := range h.Foreign {
 		foreign = append(foreign, hash[:12])
-	}
-	if last == "" {
-		return fmt.Errorf("resume: no Checkpoint on the Run's branch")
 	}
 	status, err := gitStdout(ctx, worktree, "status", "--porcelain", "--untracked-files=all")
 	if err != nil {
@@ -226,13 +194,9 @@ func reconcileWorktree(ctx context.Context, options Options, worktree string) er
 		return fmt.Errorf("resume: %w", err)
 	}
 	if choice == "discard" {
-		return resetToCheckpoint(ctx, worktree, last)
+		return resetToCheckpoint(ctx, worktree, h.Last)
 	}
-	if _, err := gitCommand(ctx, worktree, "add", "--all"); err != nil {
-		return err
-	}
-	_, err = gitCommand(ctx, worktree, "commit", "--allow-empty", "-m", "Perch: keep developer changes\n\nPerch-Kept: developer changes")
-	return err
+	return record.keep(ctx)
 }
 
 // answersSoFar is appended to a rerun interactive Stage's prompt so the

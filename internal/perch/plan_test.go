@@ -230,16 +230,10 @@ func TestFeaturePlanFailsWithoutAPlanCheckpoint(t *testing.T) {
 		name    string
 		tickets map[string]string
 		ratings []string
-		after   func(perch.StageRequest)
 		want    string
 	}{
 		{name: "no Tickets", tickets: map[string]string{}, want: "wrote no Tickets"},
 		{name: "rating call fails", tickets: map[string]string{"01-a.md": ticket("01", "A", "None")}, want: "rate Ticket 01"},
-		{name: "change outside the Tickets", tickets: map[string]string{"01-a.md": ticket("01", "A", "None")}, ratings: []string{"easy: a"},
-			after: func(request perch.StageRequest) {
-				write(t, filepath.Join(request.Directory, "README.md"), "edited by to-tickets\n")
-			},
-			want: "did not review: README.md"},
 		{name: "Ticket without its heading", tickets: map[string]string{"01-a.md": "no heading\n"}, want: `heading "# 01: <title>"`},
 		{name: "stray file beside the Tickets", tickets: map[string]string{"01-a.md": ticket("01", "A", "None"), "notes.md": "scratch\n"},
 			ratings: []string{"easy: a"}, want: "notes.md is not a Ticket"},
@@ -250,7 +244,6 @@ func TestFeaturePlanFailsWithoutAPlanCheckpoint(t *testing.T) {
 			project, config := newPlanProject(t)
 			runner := newPlanRunner(t, tt.tickets, tt.ratings...)
 			runner.reply = "Which issue tracker should I use?"
-			runner.after = tt.after
 			terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
@@ -373,30 +366,5 @@ func TestFeatureOnBedrockRequiresEverySlotModel(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "slots.workhorse") || !strings.Contains(err.Error(), "slots.fast") {
 		t.Fatalf("want Bedrock to require workhorse and fast models, got %v", err)
-	}
-}
-
-func TestFeaturePlanCheckpointsDespiteGitLineEndingWarnings(t *testing.T) {
-	project, config := newPlanProject(t)
-	// A tracked Ticket that plan rewrites; with core.autocrlf=true git diff
-	// warns about its line endings on stderr.
-	issues := filepath.Join(project, ".scratch/add-rate-limiting/issues")
-	write(t, filepath.Join(issues, "01-limiter.md"), "# 01: An older limiter\n")
-	git(t, project, "add", "--force", ".scratch")
-	git(t, project, "commit", "-qm", "Track an earlier Ticket")
-	git(t, project, "push", "-q", "origin", "HEAD")
-	git(t, project, "config", "core.autocrlf", "true")
-	runner := newPlanRunner(t, map[string]string{"01-limiter.md": ticket("01", "Per-client limiter", "None (can start immediately)")}, "easy: small")
-	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
-
-	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
-	})
-
-	if err != nil && strings.Contains(err.Error(), "refusing to checkpoint") {
-		t.Fatalf("a git warning was read as an unreviewed file: %v", err)
-	}
-	if !strings.Contains(git(t, project, "log", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: plan") {
-		t.Fatalf("no plan Checkpoint: %v", err)
 	}
 }

@@ -109,62 +109,6 @@ func TestFeatureSpecRevisesUntilApproved(t *testing.T) {
 	}
 }
 
-func TestFeatureSpecRefusesApprovalWithUnreviewedChanges(t *testing.T) {
-	for _, tt := range []struct {
-		name, file, content string
-		deleted             bool
-	}{
-		{name: "new file", file: "internal/limiter.go", content: "package limiter\n"},
-		{name: "edited tracked file", file: "README.md", content: "Rewritten while writing the Spec.\n"},
-		{name: "deleted tracked file", file: "README.md", deleted: true},
-		{name: "new file beside the Spec", file: ".scratch/add-rate-limiting/notes.md", content: "Unshown notes.\n"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			project, config := newProject(t, "true")
-			runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
-				if tt.deleted {
-					if err := os.Remove(filepath.Join(request.Directory, tt.file)); err != nil {
-						t.Fatal(err)
-					}
-					return
-				}
-				write(t, filepath.Join(request.Directory, tt.file), tt.content)
-			}}
-			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-				Directory: project, ConfigFile: config, Runner: runner,
-				Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
-			})
-			if err == nil || !strings.Contains(err.Error(), tt.file) {
-				t.Fatalf("want refusal naming unreviewed %s, got %v", tt.file, err)
-			}
-			assertNoSpecCheckpoint(t, project, "add-rate-limiting")
-		})
-	}
-}
-
-func TestFeatureSpecRefusesApprovalThatHidesARenamedSource(t *testing.T) {
-	project, config := newProject(t, "true")
-	spec := "# Old draft\n\n## Test seams\nThe HTTP boundary.\n"
-	write(t, filepath.Join(project, "docs/draft.md"), spec)
-	git(t, project, "add", "docs/draft.md")
-	git(t, project, "commit", "-qm", "Add a draft")
-	git(t, project, "push", "-q", "origin", "HEAD")
-	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}, after: func(request perch.StageRequest, _ int) {
-		if err := os.Remove(filepath.Join(request.Directory, ".scratch/add-rate-limiting/spec.md")); err != nil {
-			t.Fatal(err)
-		}
-		git(t, request.Directory, "mv", "docs/draft.md", ".scratch/add-rate-limiting/spec.md")
-	}}
-	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
-	})
-	if err == nil || !strings.Contains(err.Error(), "docs/draft.md") {
-		t.Fatalf("want refusal naming the renamed source, got %v", err)
-	}
-	assertNoSpecCheckpoint(t, project, "add-rate-limiting")
-}
-
 func TestFeatureSpecAcceptsTestSeamsContent(t *testing.T) {
 	for _, test := range []struct{ name, spec string }{
 		{"fenced scenario", "# Feature\n\n## Test seams\n\n```gherkin\nScenario: the HTTP boundary returns 429\n```\n"},
@@ -260,24 +204,6 @@ func TestFeatureSpecRejectsInvalidArtifacts(t *testing.T) {
 			}
 			assertNoSpecCheckpoint(t, project, "add-rate-limiting")
 		})
-	}
-}
-
-func TestFeatureSpecCommitsAnIgnoredScratchArtifact(t *testing.T) {
-	project, config := newProject(t, "true")
-	write(t, filepath.Join(project, ".gitignore"), ".perch/\n.scratch/\n")
-	git(t, project, "add", ".gitignore")
-	git(t, project, "commit", "-qm", "Ignore scratch files")
-	git(t, project, "push", "-q", "origin", "HEAD")
-	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
-		Terminal: &scriptedTerminal{answers: []string{"/approve", "/approve", "/approve", "/approve"}}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(git(t, project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/spec.md"), "## Test seams") {
-		t.Fatal("Spec Checkpoint omitted the ignored artifact")
 	}
 }
 

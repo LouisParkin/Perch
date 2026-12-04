@@ -1,7 +1,6 @@
 package perch
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +22,7 @@ const maxSpecBytes = 256 << 10
 var htmlMarkup = regexp.MustCompile(`(?s)<!--(?:>|->|.*?-->|.*)|<[^>]*>`)
 
 func readSpec(worktree string) (string, error) {
-	path := specPath(worktree)
+	path := worktreeCheckpoints(worktree).scratch("spec.md")
 	data, err := readWorktreeFile(worktree, path, "spec", "Spec", maxSpecBytes)
 	if err != nil {
 		return "", err
@@ -64,31 +63,6 @@ func readWorktreeFile(worktree, path, stage, label string, limit int) ([]byte, e
 		return nil, fmt.Errorf("%s: %s is larger than %d KiB", stage, path, limit>>10)
 	}
 	return data, nil
-}
-
-// refuseUnreviewedChanges fails if the worktree has changed or new files
-// other than those the developer reviewed for this Stage.
-func refuseUnreviewedChanges(ctx context.Context, worktree, stage string, reviewed func(file string) bool) error {
-	// Without --no-renames, a staged rename onto the Spec path would hide the
-	// source file's deletion behind the Spec's own name.
-	changed, err := gitStdout(ctx, worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD")
-	if err != nil {
-		return err
-	}
-	untracked, err := gitStdout(ctx, worktree, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return err
-	}
-	var unreviewed []string
-	for _, file := range strings.Split(changed+"\x00"+untracked, "\x00") {
-		if file != "" && !reviewed(file) {
-			unreviewed = append(unreviewed, file)
-		}
-	}
-	if len(unreviewed) > 0 {
-		return fmt.Errorf("%s: refusing to checkpoint changes the developer did not review: %s", stage, strings.Join(unreviewed, ", "))
-	}
-	return nil
 }
 
 // hasSection reports whether text, read as CommonMark, has a heading named
