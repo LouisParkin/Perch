@@ -54,7 +54,7 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 		reason = "incomplete turn"
 	}
 	if reason == "" {
-		if changed, err := gitCommand(ctx, worktree, "status", "--porcelain", "--", standards, spec); err != nil {
+		if changed, err := gitStdout(ctx, worktree, "status", "--porcelain", "--", standards, spec); err != nil {
 			return err
 		} else if changed != "" {
 			reason = "the findings files were changed"

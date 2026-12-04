@@ -205,7 +205,7 @@ func reconcileWorktree(ctx context.Context, options Options, worktree string) er
 	if last == "" {
 		return fmt.Errorf("resume: no Checkpoint on the Run's branch")
 	}
-	status, err := gitCommand(ctx, worktree, "status", "--porcelain", "--untracked-files=all")
+	status, err := gitStdout(ctx, worktree, "status", "--porcelain", "--untracked-files=all")
 	if err != nil {
 		return err
 	}

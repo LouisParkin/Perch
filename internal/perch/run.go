@@ -54,6 +54,21 @@ func gitCommand(ctx context.Context, dir string, args ...string) (string, error)
 	return strings.TrimSpace(string(output)), nil
 }
 
+// gitStdout is gitCommand reading stdout only. git prints warnings, such as
+// one about a missing directory in a pathspec, on stderr, and callers that
+// compare the output with "" must not read a warning as a change.
+func gitStdout(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := processCommand(ctx, "git", args...)
+	cmd.Dir, cmd.Env = dir, gitEnvironment()
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
 // gitEnvironment drops the parent's GIT_ variables, which could redirect a
 // command to another repository or index.
 func gitEnvironment() []string {

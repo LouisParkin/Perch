@@ -45,6 +45,8 @@ func TestInitSetsUpAFreshGoProjectThatPreflightAccepts(t *testing.T) {
 		"add.go":      "package fresh\n\nfunc Add(a, b int) int { return a + b }\n",
 		"add_test.go": "package fresh\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"wrong sum\")\n\t}\n}\n",
 		"README.md":   "A fresh Go service.\n",
+		// docs/ without docs/agents/ makes git warn about the missing directory.
+		"docs/adr/0001-first.md": "# 1. First\n",
 	})
 	useRealGo(t, m)
 	write(t, filepath.Join(m.directory, "unrelated.txt"), "staged by the developer\n")
@@ -58,6 +60,11 @@ func TestInitSetsUpAFreshGoProjectThatPreflightAccepts(t *testing.T) {
 		t.Fatalf("%v\n%s", err, m.terminal.output.String())
 	}
 	output := m.terminal.output.String()
+	// A fresh Project has no edits of the developer's; git's warning about the
+	// missing docs/agents/ directory must not read as one.
+	if strings.Contains(output, "including your uncommitted changes") {
+		t.Fatalf("a fresh Project was reported as having uncommitted changes:\n%s", output)
+	}
 	for _, want := range []string{"Test command [go test ./...]", "Build command [go build ./...]", "Lint command [go vet ./...]",
 		"Commit these Project setup files on main? [yes/no]"} {
 		if !strings.Contains(output, want) {
