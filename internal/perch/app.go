@@ -84,7 +84,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 		defer unlock()
-		if state, err = resumeState(ctx, options, run, project); err != nil {
+		if state, err = resumeState(ctx, options, run, project, redact); err != nil {
 			return err
 		}
 	} else {
@@ -139,24 +139,25 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		return err
 	}
 	worktree, runDir := run.worktree, run.runDir
+	questions := newQuestionLog(options.Terminal, &state, stateFile, redact)
 	request := StageRequest{
 		Stage: "grill", Directory: worktree, ConfigDirectory: filepath.Join(claudeDirectory, "grill"),
 		SkillsDirectory: config.Skills.Directory, Slot: "frontier", Cloud: config.frontier(),
-		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(state, "grill"),
+		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(questions.Answered("grill")),
 	}
 	if !progress.done("grill") {
 		if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
 			return err
 		}
 	}
-	dialogue, err := json.MarshalIndent(answered(state, "grill"), "", "  ")
+	dialogue, err := json.MarshalIndent(questions.Answered("grill"), "", "  ")
 	if err != nil {
 		return err
 	}
 	request.Stage = "spec"
 	request.ConfigDirectory = filepath.Join(claudeDirectory, "spec")
 	request.Prompt = fmt.Sprintf("Use /mattpocock-skills:to-spec to write %s with a Test seams section.\nFeature:\n%s\n\nApproved grill questions and answers:\n%s",
-		worktreeCheckpoints(worktree).scratch("spec.md"), run.description, dialogue) + answersSoFar(state, "spec")
+		worktreeCheckpoints(worktree).scratch("spec.md"), run.description, dialogue) + answersSoFar(questions.Answered("spec"))
 	if !progress.done("spec") {
 		if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
 			return err
@@ -261,7 +262,7 @@ func startRun(ctx context.Context, options Options, run featureRun, project stri
 // resumeState restores an interrupted Run: the worktree from the branch, the
 // ledger from state.json when it survived, and the developer's say over
 // anything Perch didn't checkpoint.
-func resumeState(ctx context.Context, options Options, run featureRun, project string) (runState, error) {
+func resumeState(ctx context.Context, options Options, run featureRun, project string, redact func(string) string) (runState, error) {
 	if _, err := os.Stat(run.worktree); os.IsNotExist(err) {
 		if _, err := gitCommand(ctx, project, "worktree", "prune"); err != nil {
 			return runState{}, err
@@ -287,11 +288,18 @@ func resumeState(ctx context.Context, options Options, run featureRun, project s
 	if err := options.Terminal.Show(fmt.Sprintf("Resuming Run perch/%s.\n", run.slug)); err != nil {
 		return runState{}, err
 	}
-	return state, reconcileWorktree(ctx, options, run.worktree)
+	progress, err := worktreeCheckpoints(run.worktree).read(ctx)
+	if err != nil {
+		return runState{}, fmt.Errorf("resume: %w", err)
+	}
+	questions := newQuestionLog(options.Terminal, &state, filepath.Join(run.runDir, "state.json"), redact)
+	err = reconcileWorktree(ctx, questions, run.worktree, nextStage(progress))
+	return state, err
 }
 
 func interactiveStage(ctx context.Context, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
 	stateFile := filepath.Join(runDir, "state.json")
+	questions := newQuestionLog(options.Terminal, state, stateFile, redact)
 	start := options.Clock.Now()
 	var calls int
 	var usage Usage
@@ -325,22 +333,12 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 			question = spec
 			instructions = "Request changes inline or with /edit, /approve to approve the Spec including its test seams, or /quit."
 		}
-		state.Dialogue = append(state.Dialogue, exchange{Stage: request.Stage, Question: question})
-		if err := saveState(stateFile, *state, redact); err != nil {
-			return err
-		}
-		if err := options.Terminal.Show(redact(question) + "\n\n" + instructions + "\n"); err != nil {
-			return err
-		}
-		answer, err := options.Terminal.Answer(ctx)
+		answer, err := Ask(ctx, questions, Question{Stage: request.Stage, Ask: question, Hint: "\n\n" + instructions + "\n"},
+			func(answer string) (string, error) { return answer, nil })
 		if err != nil {
-			return fmt.Errorf("%s input: %w", request.Stage, err)
-		}
-		state.Dialogue[len(state.Dialogue)-1].Answer = answer
-		if err := saveState(stateFile, *state, redact); err != nil {
 			return err
 		}
-		switch strings.TrimSpace(answer) {
+		switch answer {
 		case "/approve":
 			record := worktreeCheckpoints(request.Directory)
 			var with []artefact

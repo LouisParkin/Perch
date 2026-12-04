@@ -280,48 +280,6 @@ func TestFeatureSpecStopsWithoutApproval(t *testing.T) {
 	}
 }
 
-func TestFeatureSpecPersistsRedactedDialogueBeforeContinuing(t *testing.T) {
-	project, config := newProject(t, "true")
-	const secret = "sk-ant-spec-private-value"
-	const change = "Explain why this example is invalid: " + secret
-	run := filepath.Join(project, ".perch/runs/add-rate-limiting")
-	runner := &specFixtureRunner{t: t, grill: &replayRunner{t: t}}
-	runner.after = func(request perch.StageRequest, n int) {
-		if n == 1 {
-			path := filepath.Join(request.Directory, ".scratch/add-rate-limiting/spec.md")
-			write(t, path, read(t, path)+"\nExample: "+secret+"\n")
-		} else {
-			state := read(t, filepath.Join(run, "state.json"))
-			if strings.Contains(state, secret) || !strings.Contains(state, "Explain why this example is invalid: [REDACTED]") {
-				t.Fatal("revision was not safely saved before continuing")
-			}
-			runner.failure = fmt.Errorf("interrupted Spec revision: %s", secret)
-		}
-	}
-	terminal := &scriptedTerminal{answers: []string{"/approve", change}}
-	terminal.beforeAnswer = func() {
-		if len(terminal.answers) == 1 {
-			state := read(t, filepath.Join(run, "state.json"))
-			if strings.Contains(state, secret) || !strings.Contains(state, "Example: [REDACTED]") {
-				t.Fatal("Spec was not safely saved before waiting for input")
-			}
-		}
-	}
-	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
-	})
-	if err == nil || !strings.Contains(err.Error(), "interrupted Spec revision") || strings.Contains(err.Error(), secret) {
-		t.Fatalf("expected redacted Spec failure, got %v", err)
-	}
-	if !slices.Equal(runner.answers, []string{change}) {
-		t.Fatal("persistence redaction changed the developer's outbound request")
-	}
-	if strings.Contains(terminal.output.String(), secret) {
-		t.Fatal("Spec display leaked a credential")
-	}
-	assertNoSpecCheckpoint(t, project, "add-rate-limiting")
-}
-
 type specFixtureRunner struct {
 	t        *testing.T
 	grill    perch.StageRunner

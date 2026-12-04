@@ -243,30 +243,17 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 		}
 		return url, pushBranch(ctx, worktree, branch)
 	}
-	stateFile := filepath.Join(runDir, "state.json")
+	questions := newQuestionLog(options.Terminal, state, filepath.Join(runDir, "state.json"), redact)
 	for {
 		shown := instructions
 		if question != "" {
 			shown = question + "\n" + instructions
 		}
-		state.Dialogue = append(state.Dialogue, exchange{Stage: "deliver", Question: shown})
-		if err := saveState(stateFile, *state, redact); err != nil {
-			return err
-		}
-		if err := options.Terminal.Show(redact(shown)); err != nil {
-			return err
-		}
-		answer, err := options.Terminal.Answer(ctx)
+		answer, err := Ask(ctx, questions, Question{Stage: "deliver", Ask: shown}, OneOf("/approve", "/quit"))
 		if err != nil {
-			return fmt.Errorf("deliver input: %w", err)
-		}
-		state.Dialogue[len(state.Dialogue)-1].Answer = answer
-		if err := saveState(stateFile, *state, redact); err != nil {
 			return err
 		}
-		switch strings.TrimSpace(answer) {
-		case "/approve":
-		case "/quit":
+		if answer == "/quit" {
 			if committed {
 				return fmt.Errorf("deliver stopped: the draft pull request exists and the deliver Checkpoint is committed, but %s on %s may lack it; work is kept at %s", branch, deliverRemote, worktree)
 			}
@@ -274,12 +261,6 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 				return fmt.Errorf("deliver stopped: %s was pushed to %s, but no draft pull request was recorded; work is kept at %s", branch, deliverRemote, worktree)
 			}
 			return fmt.Errorf("deliver stopped without approval; nothing was pushed; work is kept at %s", worktree)
-		default:
-			if err := options.Terminal.Show(fmt.Sprintf("Not understood: %q.\n", redact(answer))); err != nil {
-				return err
-			}
-			question = ""
-			continue
 		}
 		if !committed {
 			if err := record.verify(ctx, "deliver", approved(reviewed, text)); err != nil {

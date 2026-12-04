@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -359,10 +358,11 @@ func askUnchanged(ctx context.Context, options Options, stateFile string, state 
 	if nextSlot(pause.Slot) != "" {
 		choices = append(choices, "escalate")
 	}
-	question := fmt.Sprintf("Ticket %s: %s Attempt %d changed nothing and the tests pass.\nChoose %s.\n",
-		pause.Ticket, pause.Slot, pause.Attempt, strings.Join(choices, ", "))
+	question := Question{Stage: "implement", Pause: true,
+		Ask:  fmt.Sprintf("Ticket %s: %s Attempt %d changed nothing and the tests pass.\n", pause.Ticket, pause.Slot, pause.Attempt),
+		Hint: fmt.Sprintf("Choose %s.\n", strings.Join(choices, ", "))}
 	state.Pause = &pause
-	choice, err := askSaved(ctx, options, stateFile, state, redact, question, choices...)
+	choice, err := Ask(ctx, newQuestionLog(options.Terminal, state, stateFile, redact), question, OneOf(choices...))
 	if err != nil {
 		return "", fmt.Errorf("implement: the Run is paused on Ticket %s, which changed nothing: %w", pause.Ticket, err)
 	}
@@ -387,7 +387,9 @@ func askExhausted(ctx context.Context, options Options, stateFile string, state 
 	paused := fmt.Sprintf("Ticket %s failed %s on %s (%s); the Run is paused at the Ticket's base Checkpoint in %s",
 		e.Ticket, how, e.Slot, reason, worktree)
 	history := escalationHistory(state.Escalations)
-	choice, err := askSaved(ctx, options, stateFile, state, redact, paused+"\n"+history+"Choose another attempt or stop.\n", "another attempt", "stop")
+	choice, err := Ask(ctx, newQuestionLog(options.Terminal, state, stateFile, redact),
+		Question{Stage: "implement", Ask: paused + "\n" + history, Hint: "Choose another attempt or stop.\n", Pause: true},
+		OneOf("another attempt", "stop"))
 	if err != nil {
 		return fmt.Errorf("implement: %s: %w\n%s", paused, err, history)
 	}
@@ -396,34 +398,6 @@ func askExhausted(ctx context.Context, options Options, stateFile string, state 
 	}
 	state.Exhausted = nil
 	return saveState(stateFile, *state, redact)
-}
-
-// askSaved asks a pause's question until the answer is one of the choices,
-// saving each question before waiting and each answer before going on.
-func askSaved(ctx context.Context, options Options, stateFile string, state *runState, redact func(string) string, question string, choices ...string) (string, error) {
-	for {
-		state.Dialogue = append(state.Dialogue, exchange{Stage: "implement", Question: question})
-		if err := saveState(stateFile, *state, redact); err != nil {
-			return "", err
-		}
-		if err := options.Terminal.Show(question); err != nil {
-			return "", err
-		}
-		answer, err := options.Terminal.Answer(ctx)
-		if err != nil {
-			return "", err
-		}
-		state.Dialogue[len(state.Dialogue)-1].Answer = answer
-		if err := saveState(stateFile, *state, redact); err != nil {
-			return "", err
-		}
-		if answer = strings.TrimSpace(answer); slices.Contains(choices, answer) {
-			return answer, nil
-		}
-		if err := options.Terminal.Show(fmt.Sprintf("Not understood: %q.\n", answer)); err != nil {
-			return "", err
-		}
-	}
 }
 
 func implementPrompt(worktree string, ticket planTicket, test, slot string) string {

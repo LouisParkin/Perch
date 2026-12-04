@@ -184,49 +184,52 @@ func planStage(ctx context.Context, config machineConfig, request StageRequest, 
 			return err
 		}
 	}
-	stateFile := filepath.Join(runDir, "state.json")
+	questions := newQuestionLog(options.Terminal, state, filepath.Join(runDir, "state.json"), redact)
 	for {
-		shown := planTable(tickets)
-		state.Dialogue = append(state.Dialogue, exchange{Stage: "plan", Question: shown})
-		if err := saveState(stateFile, *state, redact); err != nil {
-			return err
-		}
-		if err := options.Terminal.Show(redact(shown) + "\nOverride a rating with \"NN easy|medium|hard\", /approve to accept the plan, or /quit.\n"); err != nil {
-			return err
-		}
-		answer, err := options.Terminal.Answer(ctx)
+		answer, err := Ask(ctx, questions, Question{Stage: "plan", Ask: planTable(tickets),
+			Hint: "\nOverride a rating with \"NN easy|medium|hard\", /approve to accept the plan, or /quit.\n"},
+			func(answer string) (planAnswer, error) { return parsePlanAnswer(answer, tickets) })
 		if err != nil {
-			return fmt.Errorf("plan input: %w", err)
-		}
-		state.Dialogue[len(state.Dialogue)-1].Answer = answer
-		if err := saveState(stateFile, *state, redact); err != nil {
 			return err
 		}
-		answer = strings.TrimSpace(answer)
 		switch {
-		case answer == "/approve":
+		case answer.approve:
 			return checkpointPlan(ctx, request, options, tickets, planReport+short.report("rate"))
-		case answer == "/quit":
+		case answer.quit:
 			return fmt.Errorf("plan stopped without approval; work is kept at %s", request.Directory)
 		}
-		match := ratingOverride.FindStringSubmatch(answer)
-		index := -1
-		for i := range tickets {
-			if match != nil && tickets[i].number == match[1] {
-				index = i
-			}
-		}
-		if index < 0 {
-			if err := options.Terminal.Show(fmt.Sprintf("Not understood: %q.\n", answer)); err != nil {
-				return err
-			}
-			continue
-		}
-		tickets[index].rating, tickets[index].reason = match[2], "developer override"
-		if err := writeRating(request.Directory, &tickets[index]); err != nil {
+		tickets[answer.ticket].rating, tickets[answer.ticket].reason = answer.rating, "developer override"
+		if err := writeRating(request.Directory, &tickets[answer.ticket]); err != nil {
 			return err
 		}
 	}
+}
+
+// planAnswer is the developer's answer to the plan: approve, quit, or an
+// override of one Ticket's rating.
+type planAnswer struct {
+	approve, quit bool
+	ticket        int
+	rating        string
+}
+
+func parsePlanAnswer(answer string, tickets []planTicket) (planAnswer, error) {
+	switch answer {
+	case "/approve":
+		return planAnswer{approve: true}, nil
+	case "/quit":
+		return planAnswer{quit: true}, nil
+	}
+	match := ratingOverride.FindStringSubmatch(answer)
+	if match == nil {
+		return planAnswer{}, errors.New(`Override a rating with "NN easy|medium|hard".`)
+	}
+	for i := range tickets {
+		if tickets[i].number == match[1] {
+			return planAnswer{ticket: i, rating: match[2]}, nil
+		}
+	}
+	return planAnswer{}, fmt.Errorf("There is no Ticket %s.", match[1])
 }
 
 // splitTickets runs to-tickets where the Router sends it. A Local run that
