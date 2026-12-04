@@ -146,7 +146,7 @@ func TestFeatureRunsEveryStageAndDeliversAnApprovedDraftPR(t *testing.T) {
 	}
 	calls := run.forge.calls
 	if len(calls) != 1 || calls[0].Branch != "perch/add-rate-limiting" || calls[0].Remote != "origin" ||
-		calls[0].Title != "Rate-limit Visits per client" || !strings.HasPrefix(calls[0].Body, "## Summary") ||
+		calls[0].Title != "Add per-Client Rate Limit to the Visit route" || !strings.HasPrefix(calls[0].Body, "## Summary") ||
 		calls[0].Base != git(t, run.project, "branch", "--show-current") {
 		t.Fatalf("want one ensure-draft-PR call for the pushed branch with the approved description, got %+v", calls)
 	}
@@ -155,8 +155,8 @@ func TestFeatureRunsEveryStageAndDeliversAnApprovedDraftPR(t *testing.T) {
 	}
 	output := run.terminal.output.String()
 	shown := output[strings.Index(output, "Checkpoint: perch/add-rate-limiting (fix)."):]
-	for _, want := range []string{"limiter.go", "files changed", "# Rate-limit Visits per client", "**Door:** two-way", "/approve", "/quit",
-		"deliver: fast, 1 call, 4100 input tokens, 620 output tokens", "Draft PR: " + url, "Checkpoint: perch/add-rate-limiting (deliver)."} {
+	for _, want := range []string{"limiter.go", "files changed", "# Add per-Client Rate Limit to the Visit route", "**Door:** two-way", "/approve", "/quit",
+		"deliver: fast, 1 call, 10 input tokens, 3894 output tokens", "Draft PR: " + url, "Checkpoint: perch/add-rate-limiting (deliver)."} {
 		if !strings.Contains(shown, want) {
 			t.Errorf("deliver output lacks %q:\n%s", want, shown)
 		}
