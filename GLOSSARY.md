@@ -47,6 +47,22 @@ _Avoid_: try, retry
 Moving a call or **Ticket** from a **Local model** to a **Cloud slot**, or to a higher **Cloud slot**, after its output fails a check. An **Attempt** stopped by the spending cap is not a failure and does not escalate. Choosing a **Cloud slot** up front because no **Local model** is available is routing, not Escalation.
 _Avoid_: fallback, retry, upgrade
 
+**Router**:
+The decision that sends each call in a **Run** to the **Local model** or a **Cloud slot**, from the **Stage**, the **Tier** and the **Ticket**'s rated difficulty.
+_Avoid_: dispatcher, scheduler
+
+**Ledger**:
+A **Run**'s record of its calls, their usage and Cloud cost, and its **Escalations**, from which the **Run**'s report is made.
+_Avoid_: accounting, tally, usage log
+
+**Lease**:
+A **Run**'s use of the **Local endpoint**, valid only while the endpoint serves the model measured for the **Run**'s **Tier**.
+_Avoid_: session, connection
+
+**Question log**:
+The questions a **Run** asks the developer and the answers it receives, each recorded before the **Run** waits or continues.
+_Avoid_: Q&A log, dialogue, transcript
+
 **Refusal**:
 A model's statement, ending an **Attempt**, that the **Ticket** is beyond the **Local model** or **Cloud slot** it was routed to.
 _Avoid_: decline, self-escalation
