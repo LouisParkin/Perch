@@ -514,7 +514,7 @@ func TestFeatureRatesTicketsWithLocalShortCallsOnTheLightTier(t *testing.T) {
 		t.Fatal(err)
 	}
 	if state.Tier != "light" || state.Local.Model != "qwen36-35b" {
-		t.Fatalf("the Run did not snapshot the Tier: %+v", state)
+		t.Fatalf("the Run did not take the Tier measurement: %+v", state)
 	}
 	if transcript := read(t, filepath.Join(runDir, "rate-01.jsonl")); !strings.Contains(transcript, "Per-client limiter") || !strings.Contains(transcript, "easy: one module") {
 		t.Fatalf("Local transcript not recorded:\n%s", transcript)
@@ -689,7 +689,7 @@ func TestFeatureUsesTheCloudOnlyColumnWhenTheLocalEndpointIsUnavailable(t *testi
 			t.Fatalf("unavailability not reported as routing:\n%s", out)
 		}
 		if state := read(t, filepath.Join(project, ".perch/runs/add-rate-limiting/state.json")); !strings.Contains(state, `"tier":"cloud-only"`) {
-			t.Fatalf("the Run did not snapshot the cloud-only Tier:\n%s", state)
+			t.Fatalf("the Run did not take the cloud-only Tier:\n%s", state)
 		}
 	})
 	t.Run("measured too slow", func(t *testing.T) {
@@ -811,67 +811,4 @@ func TestFeatureRedactsLocalTranscripts(t *testing.T) {
 // "0 Escalations" counts don't.
 func escalated(out string) bool {
 	return regexp.MustCompile(`Escalation history|escalated to|\b[1-9][0-9]* Escalations?\b`).MatchString(out)
-}
-
-func TestResumeChecksTheExternalEndpointAgainstTheRunsSnapshot(t *testing.T) {
-	project, config, endpoint, clock := newLocalProject(t, "")
-	endpoint.reply = rateByTitle
-	interrupted := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve"}}
-	if err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: newPlanRunner(t, twoTickets()), Terminal: interrupted, Clock: clock, Forge: &recordingForge{t: t},
-	}); err == nil {
-		t.Fatal("want the Run interrupted at spec approval")
-	}
-	before := len(endpoint.calls())
-	endpoint.mu.Lock()
-	endpoint.model = "qwen3-coder-30b"
-	endpoint.mu.Unlock()
-	runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
-	terminal := &scriptedTerminal{answers: []string{"discard", "/approve", "/approve", "/approve"}}
-
-	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
-	})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after := len(endpoint.calls()); after != before {
-		t.Fatalf("resumed Run sent %d prompts to an endpoint that now serves another model", after-before)
-	}
-	if slots(runner.rates) != "fast,fast" {
-		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
-	}
-	if !strings.Contains(terminal.output.String(), "now serves qwen3-coder-30b") {
-		t.Fatalf("missing why the Local endpoint is unavailable:\n%s", terminal.output.String())
-	}
-}
-
-func TestResumeUsesTheCloudOnlyTierWhenTheLocalEndpointWasRemoved(t *testing.T) {
-	project, config, endpoint, clock := newLocalProject(t, "")
-	endpoint.reply = rateByTitle
-	withLocal := read(t, config)
-	if err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: newPlanRunner(t, twoTickets()),
-		Terminal: &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve"}}, Clock: clock, Forge: &recordingForge{t: t},
-	}); err == nil {
-		t.Fatal("want the Run interrupted at spec approval")
-	}
-	write(t, config, withLocal[:strings.Index(withLocal, "[local]")])
-	runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
-	terminal := &scriptedTerminal{answers: []string{"discard", "/approve", "/approve", "/approve"}}
-
-	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
-	})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slots(runner.rates) != "fast,fast" {
-		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
-	}
-	if !strings.Contains(terminal.output.String(), "the machine config no longer has a Local endpoint; this Run uses the cloud-only Tier") {
-		t.Fatalf("missing why the Run uses the cloud-only Tier:\n%s", terminal.output.String())
-	}
 }

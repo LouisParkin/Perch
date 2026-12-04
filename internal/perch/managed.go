@@ -33,9 +33,6 @@ type managedColibri struct {
 	config  *localConfig
 	// unusable is why this invocation cannot use the managed colibri.
 	unusable error
-	// measured is the Run's snapshot; a colibri serving another model or
-	// context must not be routed to on its Tier.
-	measured *localMeasurement
 
 	mu      sync.Mutex
 	server  *ColibriServer
@@ -136,8 +133,10 @@ func openManaged(config *localConfig, colibri Colibri, clock Clock) error {
 }
 
 // use starts colibri unless it is running, and points the config at the URL
-// colibri reports. release ends the use.
-func (m *managedColibri) use(ctx context.Context) (release func(), err error) {
+// colibri reports. A colibri it starts must serve want's model and context,
+// when want is set, or the Run must not route to it on that Tier. release
+// ends the use.
+func (m *managedColibri) use(ctx context.Context, want *localMeasurement) (release func(), err error) {
 	if m.unusable != nil {
 		return nil, m.unusable
 	}
@@ -152,10 +151,10 @@ func (m *managedColibri) use(ctx context.Context) (release func(), err error) {
 		m.config.URL = server.URL
 		go m.watch(server.PID)
 		model, contextLength, err := identify(ctx, m.config)
-		if served := (localMeasurement{Model: model, Context: contextLength}); err == nil && m.measured != nil &&
-			(model != m.measured.Model || contextLength != m.measured.Context) {
+		if served := (localMeasurement{Model: model, Context: contextLength}); err == nil && want != nil &&
+			(model != want.Model || contextLength != want.Context) {
 			err = fmt.Errorf("managed colibri now serves %s, not the measured %s; the next Run or perch init measures it again",
-				served.served(), m.measured.served())
+				served.served(), want.served())
 			if forget := updateLocalState(func(state *localState) {
 				if state.Managed {
 					state.localMeasurement = localMeasurement{}
