@@ -40,9 +40,13 @@ intro card. `DEMO_SCENARIO=<file>` selects one:
 - `rate-limiting.sh` (default): add per-client rate limiting to
   `LouisParkin/perch-demo-api`.
 - `hello.sh`: build a hello-world HTTP service from scratch in
-  `LouisParkin/perch-hello`. That repo starts with only a `go.mod`, an empty
-  `main.go` and a one-line README, because Perch's preflight needs a committed test
-  command that passes, and `go test ./...` fails when there are no packages.
+  `LouisParkin/perch-hello`. That repo starts with a `go.mod`, an empty `main.go`
+  and a one-line README, plus the Project setup commit from `perch init`. The empty
+  `main.go` is there because Perch's preflight needs a committed test command that
+  passes, and `go test ./...` fails when there are no packages.
+
+`DEMO_SCENARIO` takes a path, or a bare name such as `hello.sh` for a scenario in
+`demo/`.
 
 Other environment: `DEMO_PAUSE` (seconds per card in auto mode) and
 `DEMO_TYPE_DELAY` (seconds per typed character).

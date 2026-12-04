@@ -17,8 +17,11 @@ auto=${DEMO_AUTO:-0}
 pause=${DEMO_PAUSE:-4}
 delay=${DEMO_TYPE_DELAY:-0.012}
 
+# A bare name such as hello.sh is a scenario in this directory.
+scenario=${DEMO_SCENARIO:-rate-limiting.sh}
+[[ -f $scenario ]] || scenario="$(dirname "$0")/$scenario"
 # shellcheck source=demo/rate-limiting.sh
-source "${DEMO_SCENARIO:-$(dirname "$0")/rate-limiting.sh}"
+source "$scenario"
 
 bold=$'\033[1m' dim=$'\033[2m' cyan=$'\033[36m' reset=$'\033[0m'
 
@@ -115,5 +118,7 @@ if [[ $status != 0 ]]; then
 	exit "$status"
 fi
 url=$(grep -oE 'https://github\.com/[^ ]+/pull/[0-9]+' "$log" | tail -n1 || true)
-card "Done" "${url:+Draft PR: $url}" "The report above: each Stage's slot, tokens, cache share, Escalations and Cloud cost," \
-	"the Local calls, and the Cloud spend they avoided."
+done_lines=("The report above: each Stage's slot, tokens, cache share, Escalations and Cloud cost," \
+	"the Local calls, and the Cloud spend they avoided.")
+[[ -n $url ]] && done_lines=("Draft PR: $url" "${done_lines[@]}")
+card "Done" "${done_lines[@]}"
