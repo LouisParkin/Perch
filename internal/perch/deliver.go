@@ -19,13 +19,9 @@ const maxPRBytes = 64 << 10
 
 var deliverDiffFile = filepath.Join(".perch", "deliver.diff")
 
-func prPath(worktree string) string {
-	return filepath.Join(".scratch", filepath.Base(worktree), "pr.md")
-}
-
 // readPR reads the model-written pr.md as readSpec reads the Spec.
 func readPR(worktree string) (string, error) {
-	path := prPath(worktree)
+	path := worktreeCheckpoints(worktree).scratch("pr.md")
 	data, err := readWorktreeFile(worktree, path, "deliver", "PR text", maxPRBytes)
 	if err != nil {
 		return "", err
@@ -104,7 +100,7 @@ func prOnLocal(ctx context.Context, short *shortCalls, worktree, base string) (b
 	return short.standIn(ctx, func() (shortCall, bool, error) {
 		return prCall(ctx, short.base.SkillsDirectory, worktree, base)
 	}, func(reply string) error {
-		if err := os.WriteFile(filepath.Join(worktree, prPath(worktree)), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(worktree, worktreeCheckpoints(worktree).scratch("pr.md")), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
 			return fmt.Errorf("deliver: write pr.md: %w", err)
 		}
 		return nil
@@ -165,7 +161,7 @@ func draftPRText(ctx context.Context, config machineConfig, local *localEndpoint
 	head := fmt.Sprintf("Use /mattpocock-skills:pr to describe this branch's changes since the fixed point %s (the Run's base commit); "+
 		"the diff is what HEAD adds to it: ", base)
 	tail := fmt.Sprintf("\nThe approved Spec is %s.\nWrite the description to %s: the first line is \"# <title>\", then a blank line, then the body.",
-		specPath(worktree), prPath(worktree))
+		worktreeCheckpoints(worktree).scratch("spec.md"), worktreeCheckpoints(worktree).scratch("pr.md"))
 	var diffFile stageDiff
 	run.Prompt, diffFile = diffPrompt(head, fmt.Sprintf("`git diff %s...HEAD`", base), diff, tail, filepath.ToSlash(deliverDiffFile))
 	turn, err := startWithDiff(ctx, options.Runner, run, diffFile)
@@ -191,21 +187,12 @@ func deliverStage(ctx context.Context, config machineConfig, local *localEndpoin
 	worktree := request.Directory
 	slug := filepath.Base(worktree)
 	branch := "perch/" + slug
-	started, err := gitCommand(ctx, worktree, "log", "-1", "--format=%H", "--grep=^Perch-Checkpoint: start$")
+	record := worktreeCheckpoints(worktree)
+	h, err := record.read(ctx)
 	if err != nil {
 		return err
 	}
-	if started == "" {
-		return fmt.Errorf("deliver: no start Checkpoint")
-	}
-	base, err := gitCommand(ctx, worktree, "rev-parse", started+"^")
-	if err != nil {
-		return err
-	}
-	baseBranch, err := gitCommand(ctx, worktree, "log", "-1", "--format=%(trailers:key=Perch-Base,valueonly)", started)
-	if err != nil {
-		return err
-	}
+	base, baseBranch := h.Base, h.BaseBranch
 	if baseBranch == "" {
 		return fmt.Errorf("deliver: the start Checkpoint records no base branch")
 	}
@@ -217,14 +204,13 @@ func deliverStage(ctx context.Context, config machineConfig, local *localEndpoin
 	if err != nil {
 		return err
 	}
-	reviewed := filepath.ToSlash(prPath(worktree))
-	onlyPR := func(file string) bool { return file == reviewed }
-	if err := refuseUnreviewedChanges(ctx, worktree, "deliver", onlyPR); err != nil {
+	reviewed := record.scratch("pr.md")
+	if err := record.verify(ctx, "deliver", written(reviewed)); err != nil {
 		return fmt.Errorf("%w (the PR-text call may write only pr.md)", err)
 	}
 	// pr.md is committed and pushed, so it must hold what the developer sees.
 	if redacted := redact(text); redacted != text {
-		if err := os.WriteFile(filepath.Join(worktree, prPath(worktree)), []byte(redacted), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(worktree, reviewed), []byte(redacted), 0o644); err != nil {
 			return fmt.Errorf("deliver: redact pr.md: %w", err)
 		}
 		text = redacted
@@ -250,12 +236,7 @@ func deliverStage(ctx context.Context, config machineConfig, local *localEndpoin
 			return "", fmt.Errorf("the Forge returned no pull request URL: %q", url)
 		}
 		if !committed {
-			// Projects often ignore .scratch; the approved description must
-			// still be part of the Checkpoint.
-			if _, err := gitCommand(ctx, worktree, "add", "--force", "--", prPath(worktree)); err != nil {
-				return "", err
-			}
-			if err := checkpoint(ctx, worktree, "deliver", "Perch-PR: "+url); err != nil {
+			if err := record.delivered(ctx, url, approved(reviewed, text)); err != nil {
 				return "", err
 			}
 			committed = true
@@ -282,14 +263,7 @@ func deliverStage(ctx context.Context, config machineConfig, local *localEndpoin
 			return fmt.Errorf("deliver stopped without approval; nothing was pushed; work is kept at %s", worktree)
 		}
 		if !committed {
-			current, err := readPR(worktree)
-			if err != nil {
-				return err
-			}
-			if current != text {
-				return fmt.Errorf("deliver: pr.md changed after it was shown; refusing to deliver unreviewed content")
-			}
-			if err := refuseUnreviewedChanges(ctx, worktree, "deliver", onlyPR); err != nil {
+			if err := record.verify(ctx, "deliver", approved(reviewed, text)); err != nil {
 				return err
 			}
 		}

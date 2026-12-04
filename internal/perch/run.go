@@ -3,14 +3,13 @@ package perch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 var slugSeparators = regexp.MustCompile(`[^a-z0-9]+`)
@@ -114,13 +113,8 @@ func preflight(ctx context.Context, project, base, baseBranch string) (err error
 			return fmt.Errorf("the %s must ignore .perch/ before starting a Run: %w", checkout.name, err)
 		}
 	}
-	var config projectConfig
-	data, err := os.ReadFile(filepath.Join(dir, ".perch.toml"))
-	if err == nil {
-		if err := toml.Unmarshal(data, &config); err != nil {
-			return fmt.Errorf("parse committed .perch.toml: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
+	config, err := readProjectConfig(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	test := config.Commands.Test
@@ -156,18 +150,6 @@ func requireBaseOnRemote(ctx context.Context, project, base, baseBranch string) 
 // ignoresRunState fails unless git in dir ignores the .perch/ Run state.
 func ignoresRunState(ctx context.Context, dir string) error {
 	_, err := gitCommand(ctx, dir, "check-ignore", "--quiet", ".perch/")
-	return err
-}
-
-func checkpoint(ctx context.Context, worktree, stage string, trailers ...string) error {
-	if _, err := gitCommand(ctx, worktree, "add", "--all"); err != nil {
-		return err
-	}
-	message := "Perch: " + stage + "\n\nPerch-Checkpoint: " + stage
-	if len(trailers) > 0 {
-		message += "\n" + strings.Join(trailers, "\n")
-	}
-	_, err := gitCommand(ctx, worktree, "commit", "--allow-empty", "-m", message)
 	return err
 }
 

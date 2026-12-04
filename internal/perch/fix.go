@@ -12,10 +12,11 @@ import (
 // at the review Checkpoint.
 func fixStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
 	worktree := request.Directory
-	test, allowed, err := committedCommands(worktree, "fix")
+	project, err := readProjectConfig(worktree)
 	if err != nil {
-		return err
+		return fmt.Errorf("fix: %w", err)
 	}
+	test, allowed := project.Commands.test(), project.Commands.allowed()
 	if test == "" {
 		return fmt.Errorf("fix: configure commands.test in the committed .perch.toml")
 	}
@@ -23,7 +24,8 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 	if err != nil {
 		return err
 	}
-	standards, spec := findingsPath(worktree, "review-standards"), findingsPath(worktree, "review-spec")
+	record := worktreeCheckpoints(worktree)
+	standards, spec := record.scratch("review-standards.md"), record.scratch("review-spec.md")
 	start := options.Clock.Now()
 	run := request
 	run.Stage, run.Slot, run.Cloud = "fix", "workhorse", config.slot("workhorse")
@@ -33,7 +35,7 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 		"Address each finding that warrants a code change; leave both findings files unchanged.\n"+
 		"The approved Spec is %s.\n"+
 		"Perch runs the Project's tests with `%s` after you finish and makes the Checkpoint.",
-		standards, spec, specPath(worktree), test)
+		standards, spec, record.scratch("spec.md"), test)
 	runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
 	turn, runErr := options.Runner.Start(runCtx, run)
 	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
@@ -70,7 +72,7 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 		}
 		return fmt.Errorf("fix: %s; the Run stopped at the review Checkpoint in %s", reason, worktree)
 	}
-	if err := checkpoint(ctx, worktree, "fix"); err != nil {
+	if err := record.mark(ctx, "fix"); err != nil {
 		return err
 	}
 	return options.Terminal.Show(stageReport("fix", "workhorse", 1, turn.Usage, options.Clock.Now().Sub(start)) +

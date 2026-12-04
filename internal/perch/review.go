@@ -22,19 +22,15 @@ func reviewAxes(worktree string) []reviewAxis {
 		{"review-standards", "fast", "Standards",
 			"Review only whether the diff follows the Project's documented coding standards and the Skill's smell baseline."},
 		{"review-spec", "frontier", "Spec",
-			"Review only whether the diff faithfully implements the approved Spec at " + specPath(worktree) + "; it is the originating spec."},
+			"Review only whether the diff faithfully implements the approved Spec at " + worktreeCheckpoints(worktree).scratch("spec.md") + "; it is the originating spec."},
 	}
-}
-
-func findingsPath(worktree, stage string) string {
-	return filepath.Join(".scratch", filepath.Base(worktree), stage+".md")
 }
 
 // readFindings checks a review run's findings file: a regular file with
 // content under its axis heading, so a question, a Refusal or the other axis
 // fails the Stage check.
 func readFindings(worktree string, axis reviewAxis) error {
-	path := findingsPath(worktree, axis.stage)
+	path := worktreeCheckpoints(worktree).scratch(axis.stage + ".md")
 	data, err := readWorktreeFile(worktree, path, axis.stage, "findings", maxFindingsBytes)
 	if err != nil {
 		return err
@@ -86,7 +82,7 @@ func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned 
 		return standardsCall(ctx, short.base.SkillsDirectory, worktree, planned, axis)
 	}, func(reply string) error {
 		body, _ := standardsFindings(reply)
-		path := findingsPath(worktree, axis.stage)
+		path := worktreeCheckpoints(worktree).scratch(axis.stage + ".md")
 		if err := os.WriteFile(filepath.Join(worktree, path), []byte(redact("## "+axis.axis+"\n\n"+body+"\n")), 0o644); err != nil {
 			return fmt.Errorf("%s: write %s: %w", axis.stage, path, err)
 		}
@@ -130,7 +126,7 @@ func standardsCall(ctx context.Context, skills, worktree, planned string, axis r
 // reviewRun runs code-review on one axis and checks the findings. failure is
 // the Stage check it failed, show whether the model's reply explains it, and
 // err is fatal to the Run.
-func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name string, axis reviewAxis, written []string, diff stageDiff, release func()) (turn Turn, failure error, show bool, err error) {
+func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name string, axis reviewAxis, findings []artefact, diff stageDiff, release func()) (turn Turn, failure error, show bool, err error) {
 	runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
 	turn, runErr := startWithDiff(runCtx, short.options.Runner, run, diff)
 	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
@@ -154,10 +150,9 @@ func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name st
 	if err := readFindings(run.Directory, axis); err != nil {
 		return turn, err, true, nil
 	}
-	allowed := append(slices.Clone(written), filepath.ToSlash(findingsPath(run.Directory, axis.stage)))
-	if err := refuseUnreviewedChanges(ctx, run.Directory, axis.stage, func(file string) bool {
-		return slices.Contains(allowed, file)
-	}); err != nil {
+	record := worktreeCheckpoints(run.Directory)
+	allowed := append(slices.Clone(findings), written(record.scratch(axis.stage+".md")))
+	if err := record.verify(ctx, axis.stage, allowed...); err != nil {
 		return turn, fmt.Errorf("%w (review runs may write only their findings)", err), false, nil
 	}
 	return turn, nil, false, nil
@@ -231,10 +226,12 @@ var reviewDiffFile = filepath.Join(".perch", "review.diff")
 func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
 	claude := filepath.Dir(request.ConfigDirectory)
 	worktree := request.Directory
-	planned, err := gitCommand(ctx, worktree, "log", "-1", "--format=%H", "--grep=^Perch-Checkpoint: plan$")
+	record := worktreeCheckpoints(worktree)
+	h, err := record.read(ctx)
 	if err != nil {
 		return err
 	}
+	planned := h.commit("plan")
 	if planned == "" {
 		return fmt.Errorf("review: no plan Checkpoint to review from")
 	}
@@ -245,7 +242,7 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 		return err
 	}
 	var report strings.Builder
-	var written []string
+	var findings []artefact
 	short := newShortCalls(config, local, options, request, runDir, state, redact)
 	for _, axis := range reviewAxes(worktree) {
 		slot := axis.slot
@@ -258,7 +255,7 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 				}
 				report.WriteString(short.report(axis.stage))
 				if done {
-					written = append(written, filepath.ToSlash(findingsPath(worktree, axis.stage)))
+					findings = append(findings, written(record.scratch(axis.stage+".md")))
 					continue
 				}
 			case tierFull:
@@ -271,7 +268,7 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 			run.ConfigDirectory = filepath.Join(claude, axis.stage)
 			run.AllowedCommands = nil
 			var diffFile stageDiff
-			run.Prompt, diffFile = reviewPrompt(axis.axis, planned, diff, axis.brief, findingsPath(worktree, axis.stage))
+			run.Prompt, diffFile = reviewPrompt(axis.axis, planned, diff, axis.brief, record.scratch(axis.stage+".md"))
 			name, label, release := axis.stage+"-001", slot, func() {}
 			if slot == routeLocal {
 				lease, done, err := local.lease(ctx)
@@ -286,13 +283,13 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 				run.ConfigDirectory, name, label = filepath.Join(claude, axis.stage+"-local"), axis.stage+"-local", routeLocal+" "+lease.Model
 			}
 			start := options.Clock.Now()
-			turn, failure, show, err := reviewRun(ctx, short, run, name, axis, written, diffFile, release)
+			turn, failure, show, err := reviewRun(ctx, short, run, name, axis, findings, diffFile, release)
 			if err != nil {
 				return err
 			}
 			report.WriteString(stageReport(axis.stage, label, 1, turn.Usage, options.Clock.Now().Sub(start)))
 			if failure == nil {
-				written = append(written, filepath.ToSlash(findingsPath(worktree, axis.stage)))
+				findings = append(findings, written(record.scratch(axis.stage+".md")))
 				break
 			}
 			if slot != routeLocal {
@@ -309,7 +306,7 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 				return err
 			}
 			// The Standards axis runs first, so nothing else is uncommitted.
-			if err := os.Remove(filepath.Join(worktree, findingsPath(worktree, axis.stage))); err != nil && !os.IsNotExist(err) {
+			if err := os.Remove(filepath.Join(worktree, record.scratch(axis.stage+".md"))); err != nil && !os.IsNotExist(err) {
 				return err
 			}
 			if err := resetToCheckpoint(ctx, worktree, "HEAD"); err != nil {
@@ -318,12 +315,7 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 			slot = axis.slot
 		}
 	}
-	// Projects often ignore .scratch; the findings must still be part of the
-	// Checkpoint, without force-adding other ignored files.
-	if _, err := gitCommand(ctx, worktree, append([]string{"add", "--force", "--"}, written...)...); err != nil {
-		return err
-	}
-	if err := checkpoint(ctx, worktree, "review"); err != nil {
+	if err := record.mark(ctx, "review", findings...); err != nil {
 		return err
 	}
 	return options.Terminal.Show(report.String() + fmt.Sprintf("Checkpoint: perch/%s (review).\n", filepath.Base(worktree)))
