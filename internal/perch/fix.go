@@ -10,7 +10,7 @@ import (
 // fixStage makes one Perch-owned pass over the review findings on
 // workhorse. It never retries or escalates (#8): a failed pass stops the Run
 // at the review Checkpoint.
-func fixStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
+func fixStage(ctx context.Context, config machineConfig, request StageRequest, options Options, ledger *Ledger, redact func(string) string) error {
 	worktree := request.Directory
 	project, err := readProjectConfig(worktree)
 	if err != nil {
@@ -26,13 +26,13 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 	}
 	record := worktreeCheckpoints(worktree)
 	standards, spec := record.scratch("review-standards.md"), record.scratch("review-spec.md")
-	start := options.Clock.Now()
 	run := request
 	// fix takes the same slot in every column.
 	r := route(Call{Stage: "fix"}, localRouting{})
 	run.Stage, run.Slot, run.Cloud = "fix", r.Slot, config.slot(r.Slot)
 	run.ConfigDirectory = filepath.Join(filepath.Dir(request.ConfigDirectory), "fix")
 	run.AllowedCommands = allowed
+	run.transcript = "fix-001"
 	run.Prompt = fmt.Sprintf("Make one pass over the review findings in %s and %s.\n"+
 		"Address each finding that warrants a code change; leave both findings files unchanged.\n"+
 		"The approved Spec is %s.\n"+
@@ -42,8 +42,8 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 	turn, runErr := options.Runner.Start(runCtx, run)
 	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 	cancel()
-	if err := recordTurn(runDir, "fix-001", turn, state, redact); err != nil {
-		return err
+	if ledgerFailed(runErr) {
+		return runErr
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -77,6 +77,6 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 	if err := record.mark(ctx, "fix"); err != nil {
 		return err
 	}
-	return options.Terminal.Show(stageReport("fix", r.Label, 1, turn.Usage, options.Clock.Now().Sub(start)) +
+	return options.Terminal.Show(ledger.Report(Scope{Stage: "fix"}).Lines +
 		fmt.Sprintf("Checkpoint: perch/%s (fix).\n", filepath.Base(worktree)))
 }

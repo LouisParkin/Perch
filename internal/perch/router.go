@@ -179,8 +179,13 @@ func (r Route) climb() Route {
 }
 
 // Next is the route after an Attempt at r ended in o, and the Escalation
-// record for reason, if any. Next is set on the record only when the route
-// moves up a rung; an exhausted ladder has Slot "".
+// record for reason. Next is set on the record only when the route moves up
+// a rung; an exhausted ladder has Slot "".
+//
+// The record is nil when there is nothing to record: reason is "", o is
+// Unavailable, or r's ladder was already exhausted. Otherwise it is never
+// nil. Callers hand it to Ledger.Escalate, for which nil does nothing, and
+// read the rung an Attempt left from r, not from the record.
 func (r Route) Next(o Outcome, reason string) (Route, *failedAttempt) {
 	if r.Slot == "" {
 		return r, nil
