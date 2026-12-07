@@ -154,22 +154,18 @@ func planTable(tickets []planTicket) string {
 
 // planStage splits the approved Spec into Tickets, rates each one, and lets
 // the developer override ratings before the plan Checkpoint.
-func planStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, ledger *Ledger, questions *questionLog, redact func(string) string) error {
-	request.Stage = "plan"
-	request.Prompt = fmt.Sprintf("Use /mattpocock-skills:to-tickets to break the approved Spec at %s into Tickets.\n"+
-		"Write one file per Ticket under %s, named NN-<slug>.md and numbered from 01 in dependency order.",
-		worktreeCheckpoints(request.Directory).scratch("spec.md"), worktreeCheckpoints(request.Directory).scratch("issues"))
-	tickets, err := splitTickets(ctx, config, local, request, options, ledger, redact)
+func planStage(ctx context.Context, s *stages, questions *questionLog) error {
+	worktree := s.worktree()
+	tickets, err := splitTickets(ctx, s)
 	if err != nil {
 		return err
 	}
-	spec, err := readSpec(request.Directory)
+	spec, err := readSpec(worktree)
 	if err != nil {
 		return err
 	}
-	short := newShortCalls(config, local, options, request, ledger, redact)
 	for i := range tickets {
-		reply, err := short.call(ctx, shortCall{
+		reply, err := s.Short(ctx, shortCall{
 			stage: "rate", name: "rate-" + tickets[i].number, ticket: tickets[i].number,
 			prompt: ratingRubric + "\n\nThe approved Spec, for the risks it flags:\n" + spec +
 				"\n\nTicket " + tickets[i].file + ":\n" + tickets[i].content,
@@ -179,7 +175,7 @@ func planStage(ctx context.Context, config machineConfig, local *localEndpoint, 
 			return fmt.Errorf("plan: rate Ticket %s: %w", tickets[i].number, err)
 		}
 		tickets[i].rating, tickets[i].reason = parseRating(reply)
-		if err := writeRating(request.Directory, &tickets[i]); err != nil {
+		if err := writeRating(worktree, &tickets[i]); err != nil {
 			return err
 		}
 	}
@@ -192,12 +188,12 @@ func planStage(ctx context.Context, config machineConfig, local *localEndpoint, 
 		}
 		switch {
 		case answer.approve:
-			return checkpointPlan(ctx, request, options, tickets, ledger.Report(Scope{Stage: "plan"}).Lines+ledger.Report(Scope{Stage: "rate"}).Lines)
+			return checkpointPlan(ctx, s, tickets)
 		case answer.quit:
-			return fmt.Errorf("plan stopped without approval; work is kept at %s", request.Directory)
+			return fmt.Errorf("plan stopped without approval; work is kept at %s", worktree)
 		}
 		tickets[answer.ticket].rating, tickets[answer.ticket].reason = answer.rating, "developer override"
-		if err := writeRating(request.Directory, &tickets[answer.ticket]); err != nil {
+		if err := writeRating(worktree, &tickets[answer.ticket]); err != nil {
 			return err
 		}
 	}
@@ -232,74 +228,33 @@ func parsePlanAnswer(answer string, tickets []planTicket) (planAnswer, error) {
 
 // splitTickets runs to-tickets where the Router sends it. A Local run that
 // fails its check is retried once on the next rung from a clean worktree.
-func splitTickets(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, ledger *Ledger, redact func(string) string) ([]planTicket, error) {
-	claude := filepath.Dir(request.ConfigDirectory)
-	r := route(Call{Stage: "plan"}, local.routing())
-	for {
-		run := request
-		run.Slot, run.Cloud, run.ConfigDirectory = r.Slot, config.slot(r.Slot), filepath.Join(claude, "plan")
-		run.transcript = "plan-001"
-		release := func() {}
-		if r.Slot == routeLocal {
-			lease, done, err := local.lease(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if lease == nil {
-				r, _ = r.Next(Unavailable, "")
-				continue
-			}
-			run.Cloud, run.Local, release = CloudSlotConfig{}, lease, done
-			run.ConfigDirectory, run.transcript = filepath.Join(claude, "plan-local"), "plan-local"
-		}
-		turn, err := options.Runner.Start(ctx, run)
-		release()
-		if ledgerFailed(err) {
-			return nil, err
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		var tickets []planTicket
-		failure := err
-		if err != nil {
-			failure = fmt.Errorf("plan: %w", err)
-		} else if !turn.Done {
-			failure = fmt.Errorf("plan: incomplete turn")
-		} else if tickets, failure = readTickets(request.Directory); failure == nil && len(tickets) == 0 {
-			failure = fmt.Errorf("plan: to-tickets wrote no Tickets in %s", worktreeCheckpoints(request.Directory).scratch("issues"))
-		}
-		if failure == nil {
-			return tickets, nil
-		}
-		if r.Slot != routeLocal {
-			if err != nil {
-				return nil, failure
-			}
-			// The model may have asked or refused instead of writing Tickets.
-			return nil, errors.Join(failure, options.Terminal.Show(redact(turn.Text)+"\n"))
-		}
-		var f *failedAttempt
-		r, f = r.Next(Failed, redact(failure.Error()))
-		if err := ledger.Escalate(f); err != nil {
-			return nil, err
-		}
+func splitTickets(ctx context.Context, s *stages) ([]planTicket, error) {
+	record := worktreeCheckpoints(s.worktree())
+	var tickets []planTicket
+	_, err := s.Run(ctx, Skill{Stage: "plan",
+		Prompt: fmt.Sprintf("Use /mattpocock-skills:to-tickets to break the approved Spec at %s into Tickets.\n"+
+			"Write one file per Ticket under %s, named NN-<slug>.md and numbered from 01 in dependency order.",
+			record.scratch("spec.md"), record.scratch("issues")),
 		// Projects often ignore .scratch, which git clean leaves alone.
-		if err := os.RemoveAll(filepath.Join(request.Directory, worktreeCheckpoints(request.Directory).scratch("issues"))); err != nil {
-			return nil, err
-		}
-		if err := resetToCheckpoint(ctx, request.Directory, "HEAD"); err != nil {
-			return nil, err
-		}
-	}
+		Clean: []string{record.scratch("issues")},
+		Check: func(context.Context, Turn) error {
+			var err error
+			if tickets, err = readTickets(s.worktree()); err == nil && len(tickets) == 0 {
+				err = fmt.Errorf("plan: to-tickets wrote no Tickets in %s", record.scratch("issues"))
+			}
+			return err
+		},
+	})
+	return tickets, err
 }
 
 // checkpointPlan marks the plan Checkpoint with exactly the Tickets the
 // developer was shown.
-func checkpointPlan(ctx context.Context, request StageRequest, options Options, shown []planTicket, report string) error {
-	record := worktreeCheckpoints(request.Directory)
+func checkpointPlan(ctx context.Context, s *stages, shown []planTicket) error {
+	worktree := s.worktree()
+	record := worktreeCheckpoints(worktree)
 	issues := record.scratch("issues")
-	current, err := readTickets(request.Directory)
+	current, err := readTickets(worktree)
 	if err != nil {
 		return err
 	}
@@ -325,7 +280,7 @@ func checkpointPlan(ctx context.Context, request StageRequest, options Options, 
 	}
 	// Projects often ignore .scratch, so git can't see a stray file beside
 	// the Tickets; it was neither shown nor rated.
-	entries, err := os.ReadDir(filepath.Join(request.Directory, issues))
+	entries, err := os.ReadDir(filepath.Join(worktree, issues))
 	if err != nil {
 		return err
 	}
@@ -334,9 +289,5 @@ func checkpointPlan(ctx context.Context, request StageRequest, options Options, 
 			return fmt.Errorf("plan: %s is not a Ticket (want NN-<slug>.md); remove it before approving", entry.Name())
 		}
 	}
-	if err := record.mark(ctx, "plan", tickets...); err != nil {
-		return err
-	}
-	return options.Terminal.Show(report +
-		fmt.Sprintf("Checkpoint: perch/%s (plan).\n", filepath.Base(request.Directory)))
+	return s.Mark(ctx, "plan", tickets...)
 }

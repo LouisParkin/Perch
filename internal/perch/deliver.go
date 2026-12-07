@@ -2,7 +2,6 @@ package perch
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -93,20 +92,7 @@ func specSummary(spec string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// prOnLocal writes pr.md from one Perch-built short prompt when r offers the
-// Local model and the prompt fits; done is false when it belongs to the pr
-// Skill at the returned route.
-func prOnLocal(ctx context.Context, short *shortCalls, r Route, worktree, base string) (Route, bool, error) {
-	return short.standIn(ctx, r, func() (shortCall, bool, error) {
-		return prCall(ctx, short.base.SkillsDirectory, worktree, base)
-	}, func(reply string) error {
-		if err := os.WriteFile(filepath.Join(worktree, worktreeCheckpoints(worktree).scratch("pr.md")), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
-			return fmt.Errorf("deliver: write pr.md: %w", err)
-		}
-		return nil
-	})
-}
-
+// prCall writes pr.md from one Perch-built short prompt.
 func prCall(ctx context.Context, skills, worktree, base string) (shortCall, bool, error) {
 	stat, err := gitStdout(ctx, worktree, "diff", "--stat", base+"..HEAD")
 	if err != nil {
@@ -133,27 +119,19 @@ func prCall(ctx context.Context, skills, worktree, base string) (shortCall, bool
 	}
 	fmt.Fprintf(&prompt, "\nSpec summary:\n%s\n\nDiff summary (git diff --stat %s..HEAD):\n%s\n\n%s\n", specSummary(spec), base, stat, prReplyFormat)
 	return shortCall{stage: "deliver", name: "deliver-local", prompt: prompt.String(), maxTokens: prMaxTokens,
-		check: func(reply string) bool { _, _, err := splitPR(reply); return err == nil }}, true, nil
+		check: func(reply string) bool { _, _, err := splitPR(reply); return err == nil },
+		write: func(reply string) error {
+			if err := os.WriteFile(filepath.Join(worktree, worktreeCheckpoints(worktree).scratch("pr.md")), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
+				return fmt.Errorf("deliver: write pr.md: %w", err)
+			}
+			return nil
+		}}, true, nil
 }
 
 // draftPRText has pr.md written, by a Local short call when the Router
 // allows, else by the pr Skill on fast, and returns it with its report.
-func draftPRText(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, ledger *Ledger, redact func(string) string, base string) (string, string, error) {
-	worktree := request.Directory
-	short := newShortCalls(config, local, options, request, ledger, redact)
-	r, done, err := prOnLocal(ctx, short, route(Call{Stage: "deliver"}, local.routing()), worktree, base)
-	if err != nil {
-		return "", "", err
-	}
-	if done {
-		text, err := readPR(worktree)
-		return text, ledger.Report(Scope{Stage: "deliver"}).Lines, err
-	}
-	run := request
-	run.Stage, run.Slot, run.Cloud = "deliver", r.Slot, config.slot(r.Slot)
-	run.ConfigDirectory = filepath.Join(filepath.Dir(request.ConfigDirectory), "deliver")
-	run.AllowedCommands = nil
-	run.transcript = "deliver-001"
+func draftPRText(ctx context.Context, s *stages, base string) (string, string, error) {
+	worktree := s.worktree()
 	diff, err := plainDiff(ctx, worktree, base+"...HEAD")
 	if err != nil {
 		return "", "", err
@@ -162,29 +140,25 @@ func draftPRText(ctx context.Context, config machineConfig, local *localEndpoint
 		"the diff is what HEAD adds to it: ", base)
 	tail := fmt.Sprintf("\nThe approved Spec is %s.\nWrite the description to %s: the first line is \"# <title>\", then a blank line, then the body.",
 		worktreeCheckpoints(worktree).scratch("spec.md"), worktreeCheckpoints(worktree).scratch("pr.md"))
-	var diffFile stageDiff
-	run.Prompt, diffFile = diffPrompt(head, fmt.Sprintf("`git diff %s...HEAD`", base), diff, tail, filepath.ToSlash(deliverDiffFile))
-	turn, err := startWithDiff(ctx, options.Runner, run, diffFile)
-	if ledgerFailed(err) {
+	k := Skill{Stage: "deliver",
+		StandIn: func(ctx context.Context) (shortCall, bool, error) {
+			return prCall(ctx, s.base.SkillsDirectory, worktree, base)
+		},
+		Check: func(context.Context, Turn) error { _, err := readPR(worktree); return err }}
+	k.Prompt, k.Diff = diffPrompt(head, fmt.Sprintf("`git diff %s...HEAD`", base), diff, tail, filepath.ToSlash(deliverDiffFile))
+	if _, err := s.Run(ctx, k); err != nil {
 		return "", "", err
 	}
-	if err != nil {
-		return "", "", fmt.Errorf("deliver: %w", err)
-	}
 	text, err := readPR(worktree)
-	if err != nil {
-		// The model may have asked or refused instead of writing pr.md.
-		return "", "", errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
-	}
-	return text, ledger.Report(Scope{Stage: "deliver"}).Lines, nil
+	return text, s.ledger.Report(Scope{Stage: "deliver"}).Lines, err
 }
 
 // deliverStage shows the diff summary and the PR description and, only on
 // the developer's approval, pushes the Run's branch and has the Forge ensure
 // a draft pull request. The Checkpoint follows the PR, so it can record the
 // URL, and is pushed too.
-func deliverStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, ledger *Ledger, questions *questionLog, redact func(string) string) error {
-	worktree := request.Directory
+func deliverStage(ctx context.Context, s *stages, questions *questionLog) error {
+	worktree, options, redact := s.worktree(), s.options, s.redact
 	slug := filepath.Base(worktree)
 	branch := "perch/" + slug
 	record := worktreeCheckpoints(worktree)
@@ -196,7 +170,7 @@ func deliverStage(ctx context.Context, config machineConfig, local *localEndpoin
 	if baseBranch == "" {
 		return fmt.Errorf("deliver: the start Checkpoint records no base branch")
 	}
-	text, report, err := draftPRText(ctx, config, local, request, options, ledger, redact, base)
+	text, report, err := draftPRText(ctx, s, base)
 	if err != nil {
 		return err
 	}

@@ -420,33 +420,3 @@ func (l *Ledger) runLines() string {
 	fmt.Fprintf(&b, "Avoided spend: $%.4f (Local tokens at workhorse rates)\n", avoided)
 	return b.String()
 }
-
-// chargedRunner is the StageRunner Stages receive: each Start and Continue
-// is charged through the Ledger, so no call skips the spending cap. The
-// Stage names the transcript, and marks a short call, on the request.
-type chargedRunner struct {
-	ledger *Ledger
-	inner  StageRunner
-}
-
-func (r chargedRunner) Start(ctx context.Context, request StageRequest) (Turn, error) {
-	return r.ledger.Charge(ctx, request.charge(), func(budget float64) (Turn, error) {
-		request.MaxBudgetUSD = budget
-		return r.inner.Start(ctx, request)
-	})
-}
-
-func (r chargedRunner) Continue(ctx context.Context, request StageRequest, session, answer string) (Turn, error) {
-	return r.ledger.Charge(ctx, request.charge(), func(budget float64) (Turn, error) {
-		request.MaxBudgetUSD = budget
-		return r.inner.Continue(ctx, request, session, answer)
-	})
-}
-
-func (r StageRequest) charge() Charge {
-	label := r.Slot
-	if r.Slot == routeLocal && r.Local != nil {
-		label = routeLocal + " " + r.Local.Model
-	}
-	return Charge{Stage: r.Stage, Route: Route{Slot: r.Slot, Label: label}, Short: r.short, Transcript: r.transcript}
-}

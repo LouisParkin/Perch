@@ -122,19 +122,15 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	worktree, runDir := run.worktree, run.runDir
 	questions := newQuestionLog(options.Terminal, &state, stateFile, redact)
 	ledger := newLedger(&state, runDir, redact, config, cap, options.Clock, questions)
-	options.Runner = chargedRunner{ledger: ledger, inner: options.Runner}
+	s := newStages(options.Runner, ledger, local, config,
+		StageRequest{Directory: worktree, ConfigDirectory: claudeDirectory, SkillsDirectory: config.Skills.Directory}, options, redact)
 	progress, err := worktreeCheckpoints(run.worktree).read(ctx)
 	if err != nil {
 		return err
 	}
-	grill := route(Call{Stage: "grill"}, local.routing())
-	request := StageRequest{
-		Stage: "grill", Directory: worktree, ConfigDirectory: filepath.Join(claudeDirectory, "grill"),
-		SkillsDirectory: config.Skills.Directory, Slot: grill.Slot, Cloud: config.slot(grill.Slot),
-		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(questions.Answered("grill")),
-	}
 	if !progress.done("grill") {
-		if err := interactiveStage(ctx, request, options, ledger, questions, redact); err != nil {
+		prompt := "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(questions.Answered("grill"))
+		if err := interactiveStage(ctx, s, questions, "grill", prompt); err != nil {
 			return err
 		}
 	}
@@ -142,30 +138,28 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
-	request.Stage = "spec"
-	request.ConfigDirectory = filepath.Join(claudeDirectory, "spec")
-	request.Prompt = fmt.Sprintf("Use /mattpocock-skills:to-spec to write %s with a Test seams section.\nFeature:\n%s\n\nApproved grill questions and answers:\n%s",
-		worktreeCheckpoints(worktree).scratch("spec.md"), run.description, dialogue) + answersSoFar(questions.Answered("spec"))
 	if !progress.done("spec") {
-		if err := interactiveStage(ctx, request, options, ledger, questions, redact); err != nil {
+		prompt := fmt.Sprintf("Use /mattpocock-skills:to-spec to write %s with a Test seams section.\nFeature:\n%s\n\nApproved grill questions and answers:\n%s",
+			worktreeCheckpoints(worktree).scratch("spec.md"), run.description, dialogue) + answersSoFar(questions.Answered("spec"))
+		if err := interactiveStage(ctx, s, questions, "spec", prompt); err != nil {
 			return err
 		}
 	}
 	if !progress.done("plan") {
-		if err := planStage(ctx, config, local, request, options, ledger, questions, redact); err != nil {
+		if err := planStage(ctx, s, questions); err != nil {
 			return err
 		}
 	}
-	if err := implementStage(ctx, config, local, request, options, ledger, questions, &state, progress, redact); err != nil {
+	if err := implementStage(ctx, s, questions, &state, progress); err != nil {
 		return err
 	}
 	for _, stage := range []struct {
 		name string
 		run  func() error
 	}{
-		{"review", func() error { return reviewStage(ctx, config, local, request, options, ledger, redact) }},
-		{"fix", func() error { return fixStage(ctx, config, request, options, ledger, redact) }},
-		{"deliver", func() error { return deliverStage(ctx, config, local, request, options, ledger, questions, redact) }},
+		{"review", func() error { return reviewStage(ctx, s) }},
+		{"fix", func() error { return fixStage(ctx, s) }},
+		{"deliver", func() error { return deliverStage(ctx, s, questions) }},
 	} {
 		if progress.done(stage.name) {
 			continue
@@ -260,55 +254,48 @@ func resumeState(ctx context.Context, options Options, run featureRun, project s
 	return state, err
 }
 
-func interactiveStage(ctx context.Context, request StageRequest, options Options, ledger *Ledger, questions *questionLog, redact func(string) string) error {
-	calls := 1
-	request.transcript = fmt.Sprintf("%s-%03d", request.Stage, calls)
-	turn, turnErr := options.Runner.Start(ctx, request)
+// interactiveStage runs grill or spec, one turn per developer answer, until
+// the developer approves or quits.
+func interactiveStage(ctx context.Context, s *stages, questions *questionLog, stage, prompt string) error {
+	worktree := s.worktree()
+	var spec string
+	k := Skill{Stage: stage, Prompt: prompt, Number: 1}
+	if stage == "spec" {
+		k.Check = func(context.Context, Turn) error {
+			var err error
+			spec, err = readSpec(worktree)
+			return err
+		}
+	}
 	for {
-		if ledgerFailed(turnErr) {
-			return turnErr
-		}
-		if turnErr != nil {
-			return fmt.Errorf("%s: %w", request.Stage, turnErr)
-		}
-		if !turn.Done || turn.SessionID == "" {
-			return fmt.Errorf("%s: incomplete turn or missing session ID", request.Stage)
+		turn, err := s.Run(ctx, k)
+		if err != nil {
+			return err
 		}
 		question := turn.Text
 		instructions := "Answer inline, /edit for $EDITOR, /approve to confirm our shared understanding, or /quit."
-		if request.Stage == "spec" {
-			spec, err := readSpec(request.Directory)
-			if err != nil {
-				// The model may have asked or refused instead of writing.
-				return errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
-			}
+		if stage == "spec" {
 			question = spec
 			instructions = "Request changes inline or with /edit, /approve to approve the Spec including its test seams, or /quit."
 		}
-		answer, err := Ask(ctx, questions, Question{Stage: request.Stage, Ask: question, Hint: "\n\n" + instructions + "\n"},
+		answer, err := Ask(ctx, questions, Question{Stage: stage, Ask: question, Hint: "\n\n" + instructions + "\n"},
 			func(answer string) (string, error) { return answer, nil })
 		if err != nil {
 			return err
 		}
 		switch answer {
 		case "/approve":
-			record := worktreeCheckpoints(request.Directory)
 			var with []artefact
-			if request.Stage == "spec" {
-				with = append(with, approved(record.scratch("spec.md"), question))
+			if stage == "spec" {
+				with = append(with, approved(worktreeCheckpoints(worktree).scratch("spec.md"), question))
 			}
-			if err := record.mark(ctx, request.Stage, with...); err != nil {
-				return err
-			}
-			return options.Terminal.Show(ledger.Report(Scope{Stage: request.Stage}).Lines +
-				fmt.Sprintf("Checkpoint: perch/%s (%s).\n", filepath.Base(request.Directory), request.Stage))
+			return s.Mark(ctx, stage, with...)
 		case "/quit":
-			return fmt.Errorf("%s stopped without approval; work is kept at %s", request.Stage, request.Directory)
+			return fmt.Errorf("%s stopped without approval; work is kept at %s", stage, worktree)
 		case "":
-			return fmt.Errorf("%s answer must not be empty", request.Stage)
+			return fmt.Errorf("%s answer must not be empty", stage)
 		}
-		calls++
-		request.transcript = fmt.Sprintf("%s-%03d", request.Stage, calls)
-		turn, turnErr = options.Runner.Continue(ctx, request, turn.SessionID, answer)
+		k.Number++
+		k.Reply = &Reply{Session: turn.SessionID, Answer: answer}
 	}
 }

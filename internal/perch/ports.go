@@ -101,12 +101,6 @@ type StageRequest struct {
 	// MaxBudgetUSD is the spending cap left for this Cloud run; zero means no
 	// backstop.
 	MaxBudgetUSD float64
-
-	// transcript and short are for the Ledger's chargedRunner, not the
-	// StageRunner: the transcript's name, and whether the run is a
-	// Perch-built short call.
-	transcript string
-	short      bool
 }
 
 type CloudSlotConfig struct {

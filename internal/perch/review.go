@@ -73,25 +73,10 @@ func standardsFindings(reply string) (string, bool) {
 	return body, findingsStart.MatchString(body)
 }
 
-// standardsOnLocal reviews the Standards axis with one Perch-built short
-// prompt, the Project's standards and the whole diff, when r offers the
-// Local model and the prompt fits, and writes the findings under the axis
-// heading. done is false when the axis belongs to the Skill run at the
-// returned route.
-func standardsOnLocal(ctx context.Context, short *shortCalls, r Route, worktree, planned string, axis reviewAxis, redact func(string) string) (Route, bool, error) {
-	return short.standIn(ctx, r, func() (shortCall, bool, error) {
-		return standardsCall(ctx, short.base.SkillsDirectory, worktree, planned, axis)
-	}, func(reply string) error {
-		body, _ := standardsFindings(reply)
-		path := worktreeCheckpoints(worktree).scratch(axis.stage + ".md")
-		if err := os.WriteFile(filepath.Join(worktree, path), []byte(redact("## "+axis.axis+"\n\n"+body+"\n")), 0o644); err != nil {
-			return fmt.Errorf("%s: write %s: %w", axis.stage, path, err)
-		}
-		return readFindings(worktree, axis)
-	})
-}
-
-func standardsCall(ctx context.Context, skills, worktree, planned string, axis reviewAxis) (shortCall, bool, error) {
+// standardsCall reviews the Standards axis with one Perch-built short
+// prompt, the Project's standards and the whole diff, and writes the findings
+// under the axis heading.
+func standardsCall(ctx context.Context, skills, worktree, planned string, axis reviewAxis, redact func(string) string) (shortCall, bool, error) {
 	diff, err := plainDiff(ctx, worktree, planned+"...HEAD")
 	if err != nil {
 		return shortCall{}, false, err
@@ -121,42 +106,31 @@ func standardsCall(ctx context.Context, skills, worktree, planned string, axis r
 	}
 	fmt.Fprintf(&prompt, "\nThe diff (git diff %s...HEAD):\n%s\n\n%s\n", planned, diff, standardsReplyFormat)
 	return shortCall{stage: axis.stage, name: axis.stage + "-local", prompt: prompt.String(), maxTokens: standardsMaxTokens,
-		check: func(reply string) bool { _, ok := standardsFindings(reply); return ok }}, true, nil
+		check: func(reply string) bool { _, ok := standardsFindings(reply); return ok },
+		write: func(reply string) error {
+			body, _ := standardsFindings(reply)
+			path := worktreeCheckpoints(worktree).scratch(axis.stage + ".md")
+			if err := os.WriteFile(filepath.Join(worktree, path), []byte(redact("## "+axis.axis+"\n\n"+body+"\n")), 0o644); err != nil {
+				return fmt.Errorf("%s: write %s: %w", axis.stage, path, err)
+			}
+			return readFindings(worktree, axis)
+		}}, true, nil
 }
 
-// reviewRun runs code-review on one axis and checks the findings. failure is
-// the Stage check it failed, show whether the model's reply explains it, and
-// err is fatal to the Run.
-func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, axis reviewAxis, findings []artefact, diff stageDiff, release func()) (turn Turn, failure error, show bool, err error) {
-	runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
-	turn, runErr := startWithDiff(runCtx, short.options.Runner, run, diff)
-	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
-	cancel()
-	release()
-	if ledgerFailed(runErr) {
-		return turn, nil, false, runErr
+// checkFindings is a review run's Check: its findings, and nothing else
+// changed since the review started but the findings of the axes before it.
+func checkFindings(worktree string, axis reviewAxis, findings []artefact) func(context.Context, Turn) error {
+	return func(ctx context.Context, _ Turn) error {
+		if err := readFindings(worktree, axis); err != nil {
+			return err
+		}
+		record := worktreeCheckpoints(worktree)
+		allowed := append(slices.Clone(findings), written(record.scratch(axis.stage+".md")))
+		if err := record.verify(ctx, axis.stage, allowed...); err != nil {
+			return quiet(fmt.Errorf("%w (review runs may write only their findings)", err))
+		}
+		return nil
 	}
-	if ctx.Err() != nil {
-		return turn, nil, false, ctx.Err()
-	}
-	switch {
-	case expired:
-		return turn, fmt.Errorf("%s: deadline of %s exceeded", axis.stage, attemptDeadline), false, nil
-	case runErr != nil:
-		return turn, fmt.Errorf("%s: %w", axis.stage, runErr), false, nil
-	case !turn.Done:
-		// Partial findings from a turn cut off at its limit must not pass.
-		return turn, fmt.Errorf("%s: incomplete turn", axis.stage), true, nil
-	}
-	if err := readFindings(run.Directory, axis); err != nil {
-		return turn, err, true, nil
-	}
-	record := worktreeCheckpoints(run.Directory)
-	allowed := append(slices.Clone(findings), written(record.scratch(axis.stage+".md")))
-	if err := record.verify(ctx, axis.stage, allowed...); err != nil {
-		return turn, fmt.Errorf("%w (review runs may write only their findings)", err), false, nil
-	}
-	return turn, nil, false, nil
 }
 
 // maxDiffPrompt is the largest prompt that carries a diff. It bounds token
@@ -180,23 +154,6 @@ func diffPrompt(head, label, diff, tail, file string) (string, stageDiff) {
 	}
 	return head + fmt.Sprintf("it is too large to include, so read it in parts from %s, which holds exactly that diff.", file) + tail,
 		stageDiff{file: file, diff: diff}
-}
-
-// startWithDiff starts run with its diff file written, and removes the file
-// before returning, so no change check or Checkpoint sees it.
-func startWithDiff(ctx context.Context, runner StageRunner, run StageRequest, diff stageDiff) (Turn, error) {
-	if diff.file == "" {
-		return runner.Start(ctx, run)
-	}
-	path := filepath.Join(run.Directory, diff.file)
-	if err := writeDiffFile(path, diff.diff); err != nil {
-		return Turn{}, fmt.Errorf("write %s: %w", diff.file, err)
-	}
-	turn, err := runner.Start(ctx, run)
-	if removeErr := os.Remove(path); removeErr != nil {
-		err = errors.Join(err, fmt.Errorf("remove %s: %w", diff.file, removeErr))
-	}
-	return turn, err
 }
 
 // writeDiffFile refuses to follow a symlink the Project's tests may have left
@@ -224,9 +181,8 @@ var reviewDiffFile = filepath.Join(".perch", "review.diff")
 
 // reviewStage runs code-review once per axis against the diff implement
 // added since the plan Checkpoint, then commits both findings files.
-func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, ledger *Ledger, redact func(string) string) error {
-	claude := filepath.Dir(request.ConfigDirectory)
-	worktree := request.Directory
+func reviewStage(ctx context.Context, s *stages) error {
+	worktree := s.worktree()
 	record := worktreeCheckpoints(worktree)
 	h, err := record.read(ctx)
 	if err != nil {
@@ -243,77 +199,23 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 		return err
 	}
 	var findings []artefact
-	short := newShortCalls(config, local, options, request, ledger, redact)
 	for _, axis := range reviewAxes(worktree) {
-		r := route(Call{Stage: axis.stage}, local.routing())
-		if r.Offer {
-			var done bool
-			if r, done, err = standardsOnLocal(ctx, short, r, worktree, planned, axis, redact); err != nil {
-				return err
-			}
-			if done {
-				findings = append(findings, written(record.scratch(axis.stage+".md")))
-				continue
-			}
-		}
-		for {
-			run := request
-			run.Stage, run.Slot, run.Cloud = axis.stage, r.Slot, config.slot(r.Slot)
-			run.ConfigDirectory = filepath.Join(claude, axis.stage)
-			run.AllowedCommands = nil
-			var diffFile stageDiff
-			run.Prompt, diffFile = reviewPrompt(axis.axis, planned, diff, axis.brief, record.scratch(axis.stage+".md"))
-			run.transcript = axis.stage + "-001"
-			release := func() {}
-			if r.Slot == routeLocal {
-				lease, done, err := local.lease(ctx)
-				if err != nil {
-					return err
-				}
-				if lease == nil {
-					r, _ = r.Next(Unavailable, "")
-					continue
-				}
-				run.Cloud, run.Local, release = CloudSlotConfig{}, lease, done
-				run.ConfigDirectory, run.transcript = filepath.Join(claude, axis.stage+"-local"), axis.stage+"-local"
-			}
-			turn, failure, show, err := reviewRun(ctx, short, run, axis, findings, diffFile, release)
-			if err != nil {
-				return err
-			}
-			if failure == nil {
-				findings = append(findings, written(record.scratch(axis.stage+".md")))
-				break
-			}
-			if r.Slot != routeLocal {
-				if show {
-					// The model may have asked or refused instead of writing findings.
-					return errors.Join(failure, options.Terminal.Show(redact(turn.Text)+"\n"))
-				}
-				return failure
-			}
-			var f *failedAttempt
-			r, f = r.Next(Failed, redact(failure.Error()))
-			if err := ledger.Escalate(f); err != nil {
-				return err
-			}
+		path := record.scratch(axis.stage + ".md")
+		k := Skill{Stage: axis.stage, Check: checkFindings(worktree, axis, findings),
 			// The Standards axis runs first, so nothing else is uncommitted.
-			if err := os.Remove(filepath.Join(worktree, record.scratch(axis.stage+".md"))); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-			if err := resetToCheckpoint(ctx, worktree, "HEAD"); err != nil {
-				return err
+			Clean: []string{path}}
+		k.Prompt, k.Diff = reviewPrompt(axis.axis, planned, diff, axis.brief, path)
+		if axis.stage == "review-standards" {
+			k.StandIn = func(ctx context.Context) (shortCall, bool, error) {
+				return standardsCall(ctx, s.base.SkillsDirectory, worktree, planned, axis, s.redact)
 			}
 		}
+		if _, err := s.Run(ctx, k); err != nil {
+			return err
+		}
+		findings = append(findings, written(path))
 	}
-	if err := record.mark(ctx, "review", findings...); err != nil {
-		return err
-	}
-	var report strings.Builder
-	for _, axis := range reviewAxes(worktree) {
-		report.WriteString(ledger.Report(Scope{Stage: axis.stage}).Lines)
-	}
-	return options.Terminal.Show(report.String() + fmt.Sprintf("Checkpoint: perch/%s (review).\n", filepath.Base(worktree)))
+	return s.Mark(ctx, "review", findings...)
 }
 
 func reviewPrompt(axis, planned, diff, brief, findings string) (string, stageDiff) {

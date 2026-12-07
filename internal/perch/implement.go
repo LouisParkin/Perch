@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// attemptDeadline bounds one implement Attempt; exceeding it fails the Attempt.
-const attemptDeadline = 30 * time.Minute
-
 // defaultTestDeadline bounds one run of the Project's tests by Perch.
 const defaultTestDeadline = 10 * time.Minute
 
@@ -106,9 +103,8 @@ func runProjectTests(ctx context.Context, worktree, test string, deadline time.D
 
 // implementStage implements each Ticket test-first, one at a time, climbing
 // the Escalation ladder when an Attempt fails (#8, ADR-0005).
-func implementStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, ledger *Ledger, questions *questionLog, state *runState, progress history, redact func(string) string) error {
-	claude := filepath.Dir(request.ConfigDirectory)
-	worktree := request.Directory
+func implementStage(ctx context.Context, s *stages, questions *questionLog, state *runState, progress history) error {
+	worktree, ledger, local, redact := s.worktree(), s.ledger, s.local, s.redact
 	stateFile := questions.stateFile
 	tickets, err := readTickets(worktree)
 	if err != nil {
@@ -126,7 +122,18 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 	if test == "" {
 		return fmt.Errorf("implement: configure commands.test in the committed .perch.toml")
 	}
-	testDeadline := testDeadline(options)
+	testDeadline := testDeadline(s.options)
+	tests := func(ctx context.Context, turn Turn) error {
+		if why, ok := refusal(turn.Text); ok {
+			return refused(why)
+		}
+		if passed, expired := runProjectTests(ctx, worktree, test, testDeadline); expired {
+			return fmt.Errorf("tests exceeded the deadline of %s when Perch ran them", testDeadline)
+		} else if !passed {
+			return errors.New("tests failed when Perch ran them")
+		}
+		return nil
+	}
 	var outcomes []string
 	noted := false
 	for _, ticket := range tickets {
@@ -147,7 +154,7 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 		r := route(call, local.routing())
 		if r.Note != "" && !noted {
 			noted = true
-			if err := options.Terminal.Show(r.Note + "\n"); err != nil {
+			if err := s.options.Terminal.Show(r.Note + "\n"); err != nil {
 				return err
 			}
 		}
@@ -166,79 +173,33 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 			pause = nil
 		}
 		for {
-			reason, refused, unchanged := "", false, pause != nil
+			reason, refusedAttempt, unchanged := "", false, pause != nil
 			if pause == nil {
-				var lease *LocalLease
-				release := func() {}
-				if r.Slot == routeLocal {
-					if lease, release, err = local.lease(ctx); err != nil {
-						return err
-					}
-					if lease == nil {
-						r, _ = r.Next(Unavailable, "")
-					}
-				}
-				total++
 				state.Position = &attemptPosition{Ticket: ticket.number, Slot: r.Slot, Attempt: r.Attempt}
 				if err := saveState(stateFile, *state, redact); err != nil {
-					release()
 					return err
 				}
-				if err := resetToCheckpoint(ctx, worktree, base); err != nil {
-					release()
+				a, err := s.Attempt(ctx, r, Skill{Stage: "implement", Ticket: ticket.number, Number: total + 1,
+					Prompt: implementPrompt(worktree, ticket, test, !r.Top), Allowed: allowed, Checkpoint: base, Check: tests})
+				if err != nil {
 					return err
 				}
-				attempt := request
-				attempt.Stage, attempt.Slot, attempt.Cloud, attempt.Local = "implement", r.Slot, config.slot(r.Slot), lease
-				if r.Slot == routeLocal {
-					attempt.Cloud = CloudSlotConfig{}
-				}
-				attempt.ConfigDirectory = filepath.Join(claude, fmt.Sprintf("implement-%s-%d", ticket.number, total))
-				attempt.AllowedCommands = allowed
-				attempt.Prompt = implementPrompt(worktree, ticket, test, r.Slot)
-				attempt.transcript = fmt.Sprintf("implement-%s-%03d", ticket.number, total)
-				attemptCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
-				turn, runErr := options.Runner.Start(attemptCtx, attempt)
-				expired := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
-				cancel()
-				release()
-				if ledgerFailed(runErr) {
-					return runErr
-				}
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				// A budget stop is not a strike; the saved position resumes this
-				// Attempt from the Ticket's Checkpoint.
-				if errors.Is(runErr, errSpendingCap) {
-					return errors.Join(runErr, resetToCheckpoint(ctx, worktree, base))
-				}
-				// A raised cap reruns the stopped Attempt from the Checkpoint.
-				if errors.Is(runErr, errBudgetRaised) {
-					r, _ = r.Next(Retry, "")
+				if a.Outcome == Unavailable {
+					r, _ = r.Next(Unavailable, "")
 					continue
 				}
-				switch {
-				case expired:
-					reason = fmt.Sprintf("deadline of %s exceeded", attemptDeadline)
-				case runErr != nil:
-					reason = "the Stage runner failed: " + redact(runErr.Error())
-				case !turn.Done:
-					reason = "incomplete turn"
-				}
-				if reason == "" {
-					if why, ok := refusal(turn.Text); ok {
-						reason, refused = "Refusal: "+redact(why), true
-					} else if passed, expired := runProjectTests(ctx, worktree, test, testDeadline); expired {
-						reason = fmt.Sprintf("tests exceeded the deadline of %s when Perch ran them", testDeadline)
-					} else if !passed {
-						reason = "tests failed when Perch ran them"
-					}
-				}
-				if reason == "" {
+				total++
+				switch a.Outcome {
+				case Retry:
+					// A raised cap reruns the stopped Attempt from the Checkpoint.
+					r, _ = r.Next(Retry, "")
+					continue
+				case Done:
 					if unchanged, err = unchangedSince(ctx, worktree, base); err != nil {
 						return err
 					}
+				default:
+					reason, refusedAttempt = a.Reason, a.Outcome == Refused
 				}
 			}
 			passed := "passed"
@@ -274,7 +235,7 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 				break
 			}
 			outcome := Failed
-			if refused {
+			if refusedAttempt {
 				outcome = Refused
 			}
 			var failure *failedAttempt
@@ -307,7 +268,7 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 	}
 	b.WriteString(report.History)
 	fmt.Fprintf(&b, "Checkpoint: perch/%s (implement).\n", filepath.Base(worktree))
-	return options.Terminal.Show(b.String())
+	return s.options.Terminal.Show(b.String())
 }
 
 func unchangedSince(ctx context.Context, worktree, base string) (bool, error) {
@@ -366,12 +327,13 @@ func askExhausted(ctx context.Context, questions *questionLog, ledger *Ledger, s
 	return saveState(questions.stateFile, *state, questions.redact)
 }
 
-func implementPrompt(worktree string, ticket planTicket, test, slot string) string {
+// implementPrompt offers the Refusal line below the ladder's top rung.
+func implementPrompt(worktree string, ticket planTicket, test string, offerRefusal bool) string {
 	prompt := fmt.Sprintf("Use /mattpocock-skills:tdd to implement Ticket %s (%s).\n"+
 		"The approved Spec is %s; use the seams in its Test seams section.\n"+
 		"Perch runs the Project's tests with `%s` after you finish and makes the Checkpoint.",
 		ticket.file, ticket.title, worktreeCheckpoints(worktree).scratch("spec.md"), test)
-	if slot != "frontier" {
+	if offerRefusal {
 		prompt += "\nIf this Ticket is beyond you, make no changes and end your reply with exactly one final line: " +
 			refusalPrefix + " <reason>"
 	}
