@@ -448,3 +448,24 @@ func TestLedgerFailsFatallyWhenItCannotWrite(t *testing.T) {
 		t.Fatalf("want a ledgerError, got %v", err)
 	}
 }
+
+func TestLedgerRefusesAChargeWithoutATranscriptName(t *testing.T) {
+	f := newLedgerFixture(t, pricedConfig, 1000)
+	if _, err := f.charge(call{stage: "fix", slot: "workhorse", usage: tokens(10, 10), transcript: "fix-001"}); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+
+	_, err := f.ledger.Charge(context.Background(), Charge{Stage: "fix", Route: Route{Slot: "workhorse", Label: "workhorse"}},
+		func(float64) (Turn, error) { called = true; return Turn{Transcript: []byte("unnamed")}, nil })
+
+	if !ledgerFailed(err) || called {
+		t.Fatalf("want a ledgerError before the call, got %v (called: %v)", err, called)
+	}
+	if _, err := os.Stat(filepath.Join(f.runDir, ".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("an unnamed transcript was written: %v", err)
+	}
+	if f.state.Calls != 1 {
+		t.Fatalf("the refused call was counted: %d calls", f.state.Calls)
+	}
+}
