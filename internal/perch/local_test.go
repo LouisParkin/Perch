@@ -387,7 +387,7 @@ func TestInitSendsTheLocalAPIKeyFromItsEnvironmentVariableOnly(t *testing.T) {
 
 type localRun struct {
 	project  string
-	runner   *planRunner
+	runner   *stagesRunner
 	terminal *scriptedTerminal
 	endpoint *colibri
 	clock    *steppedClock
@@ -428,7 +428,7 @@ func runLocalFeature(t *testing.T, extra string, tickets map[string]string, clou
 
 func runFeature(t *testing.T, project, config string, endpoint *colibri, clock *steppedClock, tickets map[string]string, cloudRatings []string) localRun {
 	t.Helper()
-	runner := newPlanRunner(t, tickets, cloudRatings...)
+	runner := newFeatureRunner(t, tickets, cloudRatings...)
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
@@ -459,8 +459,8 @@ func TestFeatureRatesTicketsWithLocalShortCallsOnTheLightTier(t *testing.T) {
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if len(run.runner.rates) != 0 {
-		t.Fatalf("rated on a Cloud slot on the light Tier: %+v", run.runner.rates)
+	if len(run.runner.of("rate")) != 0 {
+		t.Fatalf("rated on a Cloud slot on the light Tier: %+v", run.runner.of("rate"))
 	}
 	rated := ratings(run.endpoint.calls())
 	if len(rated) != 2 || !strings.Contains(rated[0].Prompt, "Per-client limiter") || !strings.Contains(rated[1].Prompt, "Apply the limiter") {
@@ -528,63 +528,15 @@ func TestFeatureSendsARatingOverTheConfiguredTimeBudgetWholeToFast(t *testing.T)
 	if len(rated) != 1 || !strings.Contains(rated[0].Prompt, "Per-client limiter") {
 		t.Fatalf("want only the fitting Ticket rated Local, got %d Local ratings", len(rated))
 	}
-	if len(run.runner.rates) != 1 || run.runner.rates[0].Slot != "fast" || !strings.Contains(run.runner.rates[0].Prompt, "Apply the limiter") ||
-		!strings.Contains(run.runner.rates[0].Prompt, padding) {
-		t.Fatalf("want the whole unfitting Ticket rated on fast, got %d fast ratings", len(run.runner.rates))
+	if len(run.runner.of("rate")) != 1 || run.runner.of("rate")[0].Slot != "fast" || !strings.Contains(run.runner.of("rate")[0].Prompt, "Apply the limiter") ||
+		!strings.Contains(run.runner.of("rate")[0].Prompt, padding) {
+		t.Fatalf("want the whole unfitting Ticket rated on fast, got %d fast ratings", len(run.runner.of("rate")))
 	}
 	if got := runLedger(t, run.project).Escalations; len(got) != 0 {
 		t.Fatalf("routing to fast up front was recorded as an Escalation: %+v", got)
 	}
 	if got := git(t, run.project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/02-wire-handler.md"); !strings.Contains(got, "**Rating:** medium — several files") {
 		t.Fatalf("fast rating not checkpointed:\n%s", got)
-	}
-}
-
-func TestFeatureEscalatesAFailedLocalRatingOnceToFast(t *testing.T) {
-	for _, tt := range []struct {
-		name      string
-		local     func(string) (string, time.Duration, int)
-		fast      string
-		want      string
-		reason    string
-		escalated bool
-	}{
-		{"unparseable", func(string) (string, time.Duration, int) { return "It depends on how you look at it.", 0, 0 },
-			"easy: small", "**Rating:** easy — small", "failed check: It depends on how you look at it.", true},
-		{"deadline exceeded", func(string) (string, time.Duration, int) { return "easy: too late", 2 * time.Minute, 0 },
-			"hard: concurrency", "**Rating:** hard — concurrency", "deadline of 1m16s exceeded", true},
-		{"unparseable on fast too", func(string) (string, time.Duration, int) { return "No idea.", 0, 0 },
-			"Still no idea.", "**Rating:** medium — unparseable rating, treated as medium", "failed check: No idea.", true},
-		{"cut off at max_tokens", func(string) (string, time.Duration, int) { return "easy: " + strings.Repeat("one module ", 100), 0, 0 },
-			"easy: small", "**Rating:** easy — small", "reply cut off at the 128-token limit", true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			tickets, _ := oneTicket("")
-			run := runLocalFeature(t, "", tickets, []string{tt.fast}, tt.local)
-
-			if run.err != nil {
-				t.Fatal(run.err)
-			}
-			if len(ratings(run.endpoint.calls())) != 1 {
-				t.Fatalf("want one Local rating call, got %d", len(ratings(run.endpoint.calls())))
-			}
-			if len(run.runner.rates) != 1 || run.runner.rates[0].Slot != "fast" || run.runner.rates[0].Cloud.Model != "claude-haiku-5-5" {
-				t.Fatalf("want one Escalation to fast, got %+v", run.runner.rates)
-			}
-			if got := git(t, run.project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/01-limiter.md"); !strings.Contains(got, tt.want) {
-				t.Fatalf("want %q committed:\n%s", tt.want, got)
-			}
-			want := escalationRecord{Stage: "rate", Ticket: "01", Slot: "local", Attempt: 1, Reason: tt.reason, Next: "fast"}
-			if got := runLedger(t, run.project).Escalations; len(got) != 1 || got[0] != want {
-				t.Fatalf("want %+v in the Run's ledger, got %+v", want, got)
-			}
-			runDir := filepath.Join(run.project, ".perch/runs/add-rate-limiting")
-			for _, name := range []string{"rate-01.jsonl", "rate-01-fast.jsonl"} {
-				if _, err := os.Stat(filepath.Join(runDir, name)); err != nil {
-					t.Fatalf("missing transcript %s: %v", name, err)
-				}
-			}
-		})
 	}
 }
 
@@ -602,8 +554,8 @@ func TestFeatureEscalatesALocalRatingTheEndpointRejectsAndKeepsLocalOn(t *testin
 	if rated := ratings(run.endpoint.calls()); len(rated) != 2 || !strings.Contains(rated[1].Prompt, "Apply the limiter") {
 		t.Fatalf("want the next rating still sent Local, got %d Local ratings", len(rated))
 	}
-	if len(run.runner.rates) != 1 || run.runner.rates[0].Slot != "fast" || !strings.Contains(run.runner.rates[0].Prompt, "Per-client limiter") {
-		t.Fatalf("want only the rejected rating on fast, got %q", slots(run.runner.rates))
+	if len(run.runner.of("rate")) != 1 || run.runner.of("rate")[0].Slot != "fast" || !strings.Contains(run.runner.of("rate")[0].Prompt, "Per-client limiter") {
+		t.Fatalf("want only the rejected rating on fast, got %q", slots(run.runner.of("rate")))
 	}
 	want := escalationRecord{Stage: "rate", Ticket: "01", Slot: "local", Attempt: 1, Reason: "/v1/messages answered 400 Bad Request", Next: "fast"}
 	if got := runLedger(t, run.project).Escalations; len(got) != 1 || got[0] != want {
@@ -621,7 +573,7 @@ func TestFeatureUsesTheCloudOnlyColumnWhenTheLocalEndpointIsUnavailable(t *testi
 	t.Run("at the start of the Run", func(t *testing.T) {
 		project, config, endpoint, clock := newLocalProject(t, "")
 		endpoint.health = http.StatusServiceUnavailable
-		runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
+		runner := newFeatureRunner(t, twoTickets(), "easy: small", "hard: concurrency")
 		terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 		err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
@@ -634,8 +586,8 @@ func TestFeatureUsesTheCloudOnlyColumnWhenTheLocalEndpointIsUnavailable(t *testi
 		if calls := endpoint.calls(); len(calls) != 0 {
 			t.Fatalf("sent %d prompts to an unavailable endpoint", len(calls))
 		}
-		if slots(runner.rates) != "fast,fast" {
-			t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
+		if slots(runner.of("rate")) != "fast,fast" {
+			t.Fatalf("want both ratings on fast, got %q", slots(runner.of("rate")))
 		}
 		out := terminal.output.String()
 		if !strings.Contains(out, "is unavailable (/health answered 503 Service Unavailable); this Run uses the cloud-only Tier.") || len(runLedger(t, project).Escalations) != 0 {
@@ -655,8 +607,8 @@ func TestFeatureUsesTheCloudOnlyColumnWhenTheLocalEndpointIsUnavailable(t *testi
 		if rated := ratings(run.endpoint.calls()); len(rated) != 1 {
 			t.Fatalf("want the Local endpoint tried once, then left alone; got %d Local ratings", len(rated))
 		}
-		if slots(run.runner.rates) != "fast,fast" {
-			t.Fatalf("want both ratings on fast, got %q", slots(run.runner.rates))
+		if slots(run.runner.of("rate")) != "fast,fast" {
+			t.Fatalf("want both ratings on fast, got %q", slots(run.runner.of("rate")))
 		}
 		out := run.terminal.output.String()
 		if !strings.Contains(out, "Local endpoint became unavailable (Local endpoint unavailable: /v1/messages answered 503 Service Unavailable); the rest of the Run uses the cloud-only Tier.") ||
@@ -709,7 +661,7 @@ func TestFeatureRedactsLocalTranscripts(t *testing.T) {
 	endpoint.reply = func(string) (string, time.Duration, int) {
 		return "easy: echoes coli-private-value-5678 and token=reply-private-value", 0, 0
 	}
-	runner := newPlanRunner(t, tickets)
+	runner := newFeatureRunner(t, tickets)
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{

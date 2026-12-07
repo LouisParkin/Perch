@@ -151,7 +151,7 @@ type managedMachine struct {
 	clock    *steppedClock
 	colibri  *fakeColibri
 	tickets  map[string]string
-	runner   func(*planRunner)
+	runner   func(*stagesRunner)
 	terminal *scriptedTerminal
 }
 
@@ -165,9 +165,9 @@ func newManagedMachine(t *testing.T, local string) *managedMachine {
 	return &managedMachine{t: t, project: project, config: config, clock: clock, colibri: fake, tickets: twoTickets()}
 }
 
-func (m *managedMachine) feature(description string) (*planRunner, error) {
+func (m *managedMachine) feature(description string) (*stagesRunner, error) {
 	m.t.Helper()
-	plan := newPlanRunner(m.t, m.tickets)
+	plan := newFeatureRunner(m.t, m.tickets)
 	if m.runner != nil {
 		m.runner(plan)
 	}
@@ -181,14 +181,14 @@ func (m *managedMachine) featureAnswering(description string, answers ...string)
 	m.t.Helper()
 	m.terminal = &scriptedTerminal{answers: answers}
 	return perch.Execute(context.Background(), []string{"feature", description}, perch.Options{
-		Directory: m.project, ConfigFile: m.config, Runner: newPlanRunner(m.t, m.tickets), Terminal: m.terminal,
+		Directory: m.project, ConfigFile: m.config, Runner: newFeatureRunner(m.t, m.tickets), Terminal: m.terminal,
 		Clock: m.clock, Forge: &recordingForge{t: m.t}, Colibri: m.colibri,
 	})
 }
 
 type managedRun struct {
 	*managedMachine
-	runner *planRunner
+	runner *stagesRunner
 	err    error
 }
 
@@ -222,8 +222,8 @@ func TestFeatureStartsManagedColibriAndUsesTheURLItReports(t *testing.T) {
 	if rated := ratings(server.calls()); len(rated) != 2 {
 		t.Fatalf("want both ratings on the managed endpoint, got %d", len(rated))
 	}
-	if len(run.runner.rates) != 0 {
-		t.Fatalf("rated on a Cloud slot: %+v", run.runner.rates)
+	if len(run.runner.of("rate")) != 0 {
+		t.Fatalf("rated on a Cloud slot: %+v", run.runner.of("rate"))
 	}
 	if out := run.terminal.output.String(); !strings.Contains(out, "managed colibri at "+server.url+" serves qwen36-35b") {
 		t.Fatalf("the discovered URL is not reported:\n%s", out)
@@ -298,7 +298,7 @@ func TestFeatureStopsTheManagedColibriItStartedWhenItExits(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				m.terminal = &scriptedTerminal{beforeAnswer: cancel}
 				err = perch.Execute(ctx, []string{"feature", "Add rate limiting"}, perch.Options{
-					Directory: m.project, ConfigFile: m.config, Runner: newPlanRunner(t, m.tickets),
+					Directory: m.project, ConfigFile: m.config, Runner: newFeatureRunner(t, m.tickets),
 					Terminal: m.terminal, Clock: m.clock, Forge: &recordingForge{t: t}, Colibri: m.colibri,
 				})
 			default:
@@ -331,8 +331,8 @@ func (f *fakeColibri) stopCount() int {
 
 func TestFeatureStopsTheManagedColibriAfterTenIdleMinutesAndRestartsItWhenNeeded(t *testing.T) {
 	run := runManagedFeature(t, "", func(m *managedMachine) {
-		m.runner = func(r *planRunner) {
-			r.after = func(perch.StageRequest) {
+		m.runner = func(r *stagesRunner) {
+			r.then("plan", func(perch.StageRequest, int) {
 				m.clock.Advance(10*time.Minute - time.Second)
 				time.Sleep(time.Second)
 				if m.colibri.stopCount() != 0 {
@@ -345,7 +345,7 @@ func TestFeatureStopsTheManagedColibriAfterTenIdleMinutesAndRestartsItWhenNeeded
 				if m.colibri.stopCount() != 1 || m.colibri.running() != nil {
 					t.Error("colibri was not stopped after 10 idle minutes while Perch ran")
 				}
-			}
+			})
 		}
 	})
 
@@ -429,11 +429,11 @@ func TestFeatureNeverStartsOrStopsAnExternalEndpoint(t *testing.T) {
 		external = newColibri(t, m.clock)
 		external.reply = rateByTitle
 		write(t, m.config, strings.TrimSuffix(read(t, m.config), "[local]\n")+fmt.Sprintf("[local]\nmode = \"external\"\nurl = %q\n", external.url))
-		m.runner = func(r *planRunner) {
-			r.after = func(perch.StageRequest) {
+		m.runner = func(r *stagesRunner) {
+			r.then("plan", func(perch.StageRequest, int) {
 				m.clock.Advance(11 * time.Minute)
 				time.Sleep(500 * time.Millisecond)
-			}
+			})
 		}
 	})
 
@@ -453,7 +453,7 @@ func TestFeatureNeverAdoptsOrStopsAColibriItDidNotStart(t *testing.T) {
 	foreign := newColibri(t, m.clock)
 	foreign.pid = 777
 	m.colibri.server = foreign
-	m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+	m.runner = func(r *stagesRunner) { r.with("rate", rates(m.t, "easy: small", "hard: concurrency")) }
 
 	_, err := m.feature("Add rate limiting")
 
@@ -477,8 +477,8 @@ func TestFeatureStartsTheMeasuredManagedColibriOnlyWhenALocalCallNeedsIt(t *test
 		t.Fatal(err)
 	}
 	var runningBeforeRatings bool
-	m.runner = func(r *planRunner) {
-		r.after = func(perch.StageRequest) { runningBeforeRatings = m.colibri.running() != nil }
+	m.runner = func(r *stagesRunner) {
+		r.then("plan", func(perch.StageRequest, int) { runningBeforeRatings = m.colibri.running() != nil })
 	}
 
 	if _, err := m.feature("Add request logging"); err != nil {
@@ -551,14 +551,14 @@ func TestInitMeasuresTheManagedColibriAndStopsItWhenDone(t *testing.T) {
 func TestFeatureFallsBackToFastWhenTheManagedColibriExitsWhileLoading(t *testing.T) {
 	run := runManagedFeature(t, "", func(m *managedMachine) {
 		m.colibri.crashWhileLoading = true
-		m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+		m.runner = func(r *stagesRunner) { r.with("rate", rates(m.t, "easy: small", "hard: concurrency")) }
 	})
 
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if slots(run.runner.rates) != "fast,fast" {
-		t.Fatalf("want both ratings on fast, got %q", slots(run.runner.rates))
+	if slots(run.runner.of("rate")) != "fast,fast" {
+		t.Fatalf("want both ratings on fast, got %q", slots(run.runner.of("rate")))
 	}
 	if out := run.terminal.output.String(); !strings.Contains(out, "managed colibri is unavailable (colibri stopped while loading); this Run uses the cloud-only Tier.") {
 		t.Fatalf("missing why the managed colibri is unavailable:\n%s", out)
@@ -577,7 +577,7 @@ func TestACorruptMachineStateFileDoesNotBreakPerch(t *testing.T) {
 		m := newManagedMachine(t, "")
 		write(t, m.config, strings.TrimSuffix(read(t, m.config), "[local]\n"))
 		write(t, m.stateFile(), "{not json")
-		m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+		m.runner = func(r *stagesRunner) { r.with("rate", rates(m.t, "easy: small", "hard: concurrency")) }
 
 		if _, err := m.feature("Add rate limiting"); err != nil {
 			t.Fatal(err)
@@ -622,7 +622,7 @@ func TestFeatureWarnsAndCarriesOnWhenTheOrphanCannotBeStopped(t *testing.T) {
 	m := newManagedMachine(t, "")
 	m.crashedPerch(exitedPID(t))
 	m.colibri.stopErr = fmt.Errorf("coli stop: permission denied")
-	m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+	m.runner = func(r *stagesRunner) { r.with("rate", rates(m.t, "easy: small", "hard: concurrency")) }
 
 	if _, err := m.feature("Add rate limiting"); err != nil {
 		t.Fatal(err)
@@ -641,7 +641,7 @@ func TestAnUnreadableMachineStateFileMakesTheManagedColibriUnavailable(t *testin
 	if err := os.Chmod(m.stateFile(), 0); err != nil {
 		t.Fatal(err)
 	}
-	m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+	m.runner = func(r *stagesRunner) { r.with("rate", rates(m.t, "easy: small", "hard: concurrency")) }
 
 	runner, err := m.feature("Add rate limiting")
 
@@ -653,8 +653,8 @@ func TestAnUnreadableMachineStateFileMakesTheManagedColibriUnavailable(t *testin
 		!strings.Contains(out, "managed colibri is unavailable (machine state: unreadable machine state") {
 		t.Fatalf("missing why the managed colibri is unavailable:\n%s", out)
 	}
-	if slots(runner.rates) != "fast,fast" || len(m.colibri.events) != 0 {
-		t.Fatalf("want both ratings on fast without colibri, got %q and %v", slots(runner.rates), m.colibri.events)
+	if slots(runner.of("rate")) != "fast,fast" || len(m.colibri.events) != 0 {
+		t.Fatalf("want both ratings on fast without colibri, got %q and %v", slots(runner.of("rate")), m.colibri.events)
 	}
 }
 
@@ -664,7 +664,7 @@ func TestFeatureRemeasuresTheManagedColibriWhenItsModelChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.colibri.script = func(c *colibri) { c.reply, c.model, c.context = rateByTitle, "qwen3-coder-30b", 262144 }
-	m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+	m.runner = func(r *stagesRunner) { r.with("rate", rates(m.t, "easy: small", "hard: concurrency")) }
 
 	runner, err := m.feature("Add request logging")
 
@@ -674,8 +674,8 @@ func TestFeatureRemeasuresTheManagedColibriWhenItsModelChanged(t *testing.T) {
 	if calls := m.colibri.started[1].calls(); len(calls) != 0 {
 		t.Fatalf("sent %d prompts to a colibri measured with another model", len(calls))
 	}
-	if slots(runner.rates) != "fast,fast" {
-		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
+	if slots(runner.of("rate")) != "fast,fast" {
+		t.Fatalf("want both ratings on fast, got %q", slots(runner.of("rate")))
 	}
 	if out := m.terminal.output.String(); !strings.Contains(out, "Local endpoint became unavailable (managed colibri now serves qwen3-coder-30b with a 262144-token context, "+
 		"not the measured qwen36-35b with a 65536-token context; the next Run or perch init measures it again); the rest of the Run uses the cloud-only Tier.") {
@@ -703,7 +703,7 @@ func TestConcurrentPerchProcessesNeverBothClaimOneColibriStart(t *testing.T) {
 	second := newManagedMachine(t, "")
 	fake := first.colibri
 	second.colibri = fake
-	cloudRatings := func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
+	cloudRatings := func(r *stagesRunner) { r.with("rate", rates(t, "easy: small", "hard: concurrency")) }
 	first.runner, second.runner = cloudRatings, cloudRatings
 	gate := make(chan struct{})
 	fake.startGate, fake.starting, fake.statuses = gate, make(chan struct{}, 1), make(chan struct{}, 64)

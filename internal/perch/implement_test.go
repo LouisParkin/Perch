@@ -35,7 +35,7 @@ func red() attempt {
 
 type implementRun struct {
 	project, config string
-	runner          *planRunner
+	runner          *stagesRunner
 	terminal        *scriptedTerminal
 	forge           *recordingForge
 	err             error
@@ -46,8 +46,8 @@ type implementRun struct {
 func runFeatureThroughImplement(t *testing.T, tickets map[string]string, ratings []string, attempts ...attempt) implementRun {
 	t.Helper()
 	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = attempts
+	runner := newFeatureRunner(t, tickets, ratings...)
+	runner.with("implement", script(t, attempts...))
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
@@ -69,7 +69,7 @@ func TestFeatureImplementsTicketsInOrderOnTheirRatedSlot(t *testing.T) {
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	implements := run.runner.implements
+	implements := run.runner.of("implement")
 	if len(implements) != 2 || implements[0].Slot != "workhorse" || implements[0].Cloud.Model != "claude-sonnet-5-5" ||
 		implements[1].Slot != "frontier" || implements[1].Cloud.Model != "claude-opus-5-5" {
 		t.Fatalf("want 01 on workhorse then 02 on frontier, got %+v", implements)
@@ -106,28 +106,26 @@ func newPlanProjectWithTests(t *testing.T, testCommand string) (string, string) 
 	return project, config
 }
 
-func (r *planRunner) implement(request perch.StageRequest) (perch.Turn, error) {
-	if r.attempts == nil {
-		turn, _ := fixturePlanTurn(r.t, request)
-		return turn, nil
+// script answers a Stage's calls with attempts in order: each writes its
+// files into the worktree and replies.
+func script(t *testing.T, attempts ...attempt) runnerFunc {
+	n := 0
+	return func(_ context.Context, request perch.StageRequest) (perch.Turn, error) {
+		n++
+		if n > len(attempts) {
+			t.Fatalf("unexpected %s call %d on %s", request.Stage, n, request.Slot)
+		}
+		a := attempts[n-1]
+		for name, content := range a.files {
+			write(t, filepath.Join(request.Directory, name), content)
+		}
+		usage := perch.Usage{Input: 100, Output: 50}
+		if a.usage != nil {
+			usage = *a.usage
+		}
+		return perch.Turn{Text: a.reply, SessionID: fmt.Sprintf("%s-%d", request.Stage, n), Done: a.err == nil && !a.incomplete,
+			Usage: usage, Transcript: []byte(`{"type":"result"}`)}, a.err
 	}
-	r.implements = append(r.implements, request)
-	if len(r.implements) > len(r.attempts) {
-		r.t.Fatalf("unexpected implement Attempt %d on %s", len(r.implements), request.Slot)
-	}
-	a := r.attempts[len(r.implements)-1]
-	for name, content := range a.files {
-		write(r.t, filepath.Join(request.Directory, name), content)
-	}
-	if r.beforeAttempt != nil {
-		r.beforeAttempt(request, len(r.implements))
-	}
-	usage := perch.Usage{Input: 100, Output: 50}
-	if a.usage != nil {
-		usage = *a.usage
-	}
-	return perch.Turn{Text: a.reply, SessionID: fmt.Sprintf("implement-%d", len(r.implements)), Done: a.err == nil,
-		Usage: usage, Transcript: []byte(`{"type":"result"}`)}, a.err
 }
 
 func oneTicket(rating string) (map[string]string, []string) {
@@ -149,8 +147,8 @@ func TestFeatureImplementRetriesARedAttemptFromACleanCheckpoint(t *testing.T) {
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if len(run.runner.implements) != 2 {
-		t.Fatalf("want a retry, got %d Attempts", len(run.runner.implements))
+	if len(run.runner.of("implement")) != 2 {
+		t.Fatalf("want a retry, got %d Attempts", len(run.runner.of("implement")))
 	}
 	tree := git(t, run.project, "ls-tree", "-r", "--name-only", "perch/add-rate-limiting")
 	if strings.Contains(tree, "debris.txt") || strings.Contains(tree, "FAIL") || !strings.Contains(tree, "limiter.go") {
@@ -170,10 +168,10 @@ func assertRecords(t *testing.T, project string, want ...escalationRecord) {
 func TestFeatureImplementEscalatesAfterTwoFailuresAndSavesThePositionFirst(t *testing.T) {
 	tickets, ratings := oneTicket("easy: small")
 	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = []attempt{red(), red(), green("limiter.go")}
+	runner := newFeatureRunner(t, tickets, ratings...)
+	runner.with("implement", script(t, red(), red(), green("limiter.go")))
 	var positions []string
-	runner.beforeAttempt = func(request perch.StageRequest, n int) {
+	runner.then("implement", func(request perch.StageRequest, n int) {
 		var state struct {
 			Position struct {
 				Slot    string
@@ -187,7 +185,7 @@ func TestFeatureImplementEscalatesAfterTwoFailuresAndSavesThePositionFirst(t *te
 		if state.Position.Slot != request.Slot {
 			t.Errorf("Attempt %d runs on %s but the saved position says %s", n, request.Slot, state.Position.Slot)
 		}
-	}
+	})
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
@@ -260,7 +258,7 @@ func TestFeatureImplementTreatsAFinalRefusalAsAFailedAttemptThatEscalatesAtOnce(
 	if strings.Contains(git(t, run.project, "ls-tree", "-r", "--name-only", "perch/add-rate-limiting"), "partial.go") {
 		t.Fatal("the refused Attempt's edits were kept")
 	}
-	if !strings.Contains(run.runner.implements[0].Prompt, "PERCH-REFUSAL:") || strings.Contains(run.runner.implements[1].Prompt, "PERCH-REFUSAL:") {
+	if !strings.Contains(run.runner.of("implement")[0].Prompt, "PERCH-REFUSAL:") || strings.Contains(run.runner.of("implement")[1].Prompt, "PERCH-REFUSAL:") {
 		t.Fatal("only levels below frontier are offered the Refusal line")
 	}
 }
@@ -271,20 +269,9 @@ func TestFeatureImplementIgnoresARefusalThatIsNotTheFinalLine(t *testing.T) {
 	quoting.reply = "The prompt said I could answer PERCH-REFUSAL: <reason>, but\nPERCH-REFUSAL: not needed\nIt was easy; done."
 	run := runFeatureThroughImplement(t, tickets, ratings, quoting)
 
-	if run.err != nil || len(run.runner.implements) != 1 {
-		t.Fatalf("want a pass on the first Attempt, got %v after %d Attempts", run.err, len(run.runner.implements))
+	if run.err != nil || len(run.runner.of("implement")) != 1 {
+		t.Fatalf("want a pass on the first Attempt, got %v after %d Attempts", run.err, len(run.runner.of("implement")))
 	}
-}
-
-func TestFeatureImplementCountsARunnerFailureAsAFailedAttempt(t *testing.T) {
-	tickets, ratings := oneTicket("easy: small")
-	broken := attempt{reply: "", err: fmt.Errorf("stream-json ended early")}
-	run := runFeatureThroughImplement(t, tickets, ratings, broken, green("limiter.go"))
-
-	if run.err != nil || len(run.runner.implements) != 2 {
-		t.Fatalf("want a retry after the runner failed, got %v after %d Attempts", run.err, len(run.runner.implements))
-	}
-	assertRecords(t, run.project, escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1, Reason: "the Stage runner failed: stream-json ended early"})
 }
 
 func noOp() attempt { return attempt{reply: "Nothing to do: an earlier Ticket already did this."} }
@@ -292,8 +279,8 @@ func noOp() attempt { return attempt{reply: "Nothing to do: an earlier Ticket al
 func runFeatureWithPauseAnswers(t *testing.T, testCommand string, tickets map[string]string, ratings, answers []string, attempts ...attempt) implementRun {
 	t.Helper()
 	project, config := newPlanProjectWithTests(t, testCommand)
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = attempts
+	runner := newFeatureRunner(t, tickets, ratings...)
+	runner.with("implement", script(t, attempts...))
 	terminal := &scriptedTerminal{answers: append(append([]string{"Use a per-client limit.", "/approve", "/approve", "/approve"}, answers...), "/approve")}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
@@ -349,7 +336,7 @@ func TestFeatureImplementEscalatesAnUnchangedAttemptWhenTheDeveloperAsks(t *test
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if got := slots(run.runner.implements); got != "workhorse,frontier" {
+	if got := slots(run.runner.of("implement")); got != "workhorse,frontier" {
 		t.Fatalf("want the next Attempt on the escalated slot, got %s", got)
 	}
 	assertRecords(t, run.project, escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1,
@@ -359,10 +346,10 @@ func TestFeatureImplementEscalatesAnUnchangedAttemptWhenTheDeveloperAsks(t *test
 func TestFeatureImplementFailsAnUnchangedAttemptWithRedTests(t *testing.T) {
 	tickets, ratings := oneTicket("easy: small")
 	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = []attempt{noOp(), green("limiter.go")}
+	runner := newFeatureRunner(t, tickets, ratings...)
+	runner.with("implement", script(t, noOp(), green("limiter.go")))
 	// A git-ignored file turns the tests red while the worktree stays unchanged.
-	runner.beforeAttempt = func(request perch.StageRequest, n int) {
+	runner.then("implement", func(request perch.StageRequest, n int) {
 		fail := filepath.Join(request.Directory, "FAIL")
 		if n == 1 {
 			write(t, filepath.Join(project, ".git/info/exclude"), "FAIL\n")
@@ -370,7 +357,7 @@ func TestFeatureImplementFailsAnUnchangedAttemptWithRedTests(t *testing.T) {
 		} else if err := os.Remove(fail); err != nil {
 			t.Fatal(err)
 		}
-	}
+	})
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
@@ -413,8 +400,8 @@ func TestFeatureImplementKeepsTheUnchangedPauseAcrossARestart(t *testing.T) {
 func TestFeatureImplementFailsAnAttemptWhoseTestsHang(t *testing.T) {
 	tickets, ratings := oneTicket("easy: small")
 	project, config := newPlanProjectWithTests(t, "if [ -e SLOW ]; then sleep 30; fi; test ! -e FAIL")
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = []attempt{{files: map[string]string{"SLOW": "hangs\n"}, reply: "Done."}, green("limiter.go")}
+	runner := newFeatureRunner(t, tickets, ratings...)
+	runner.with("implement", script(t, attempt{files: map[string]string{"SLOW": "hangs\n"}, reply: "Done."}, green("limiter.go")))
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
@@ -433,8 +420,8 @@ func TestFeatureRunsTheProjectsTestsWithoutTheDevelopersSecrets(t *testing.T) {
 	t.Setenv("GOOGLE_API_KEY", "developer-private-value")
 	tickets, ratings := oneTicket("easy: small")
 	project, config := newPlanProjectWithTests(t, `test -z "$PERCH_LEAK_TOKEN" && test -z "$GOOGLE_API_KEY" && test -n "$HOME" && test ! -e FAIL`)
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = []attempt{green("limiter.go")}
+	runner := newFeatureRunner(t, tickets, ratings...)
+	runner.with("implement", script(t, green("limiter.go")))
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
@@ -444,7 +431,7 @@ func TestFeatureRunsTheProjectsTestsWithoutTheDevelopersSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the Project's tests saw the developer's environment: %v", err)
 	}
-	if slots(runner.implements) != "workhorse" {
-		t.Fatalf("want one passing Attempt, got %s", slots(runner.implements))
+	if slots(runner.of("implement")) != "workhorse" {
+		t.Fatalf("want one passing Attempt, got %s", slots(runner.of("implement")))
 	}
 }

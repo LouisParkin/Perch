@@ -48,22 +48,6 @@ func (f *recordingForge) EnsureDraftPR(_ context.Context, pr perch.DraftPR) (str
 	return url, nil
 }
 
-func (r *planRunner) deliver(request perch.StageRequest) (perch.Turn, error) {
-	r.delivers = append(r.delivers, request)
-	if r.beforeDeliver != nil {
-		r.beforeDeliver(request)
-	}
-	if r.deliverRun == nil {
-		turn, _ := fixturePlanTurn(r.t, request)
-		return turn, nil
-	}
-	for name, content := range r.deliverRun.files {
-		write(r.t, filepath.Join(request.Directory, name), content)
-	}
-	return perch.Turn{Text: r.deliverRun.reply, SessionID: "deliver-session", Done: r.deliverRun.err == nil,
-		Usage: perch.Usage{Input: 20, Output: 10}, Transcript: []byte(`{"type":"result"}`)}, r.deliverRun.err
-}
-
 // replayDeliverFixture answers the PR-text call by writing the recorded pr.md.
 func replayDeliverFixture(t *testing.T, request perch.StageRequest) perch.Turn {
 	t.Helper()
@@ -74,22 +58,22 @@ func replayDeliverFixture(t *testing.T, request perch.StageRequest) perch.Turn {
 
 // runFeatureToDeliver drives every Stage for one easy Ticket whose Attempt
 // writes limiter.go; deliverAnswers answer the deliver approval.
-func runFeatureToDeliver(t *testing.T, configure func(*planRunner, *recordingForge, *scriptedTerminal), deliverAnswers ...string) implementRun {
+func runFeatureToDeliver(t *testing.T, configure func(*stagesRunner, *recordingForge, *scriptedTerminal), deliverAnswers ...string) implementRun {
 	t.Helper()
 	return runFeatureToDeliverFrom(t, nil, configure, deliverAnswers...)
 }
 
 // runFeatureToDeliverFrom is runFeatureToDeliver with prepare run on the
 // developer's checkout before the Run starts.
-func runFeatureToDeliverFrom(t *testing.T, prepare func(project string), configure func(*planRunner, *recordingForge, *scriptedTerminal), deliverAnswers ...string) implementRun {
+func runFeatureToDeliverFrom(t *testing.T, prepare func(project string), configure func(*stagesRunner, *recordingForge, *scriptedTerminal), deliverAnswers ...string) implementRun {
 	t.Helper()
 	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
 	if prepare != nil {
 		prepare(project)
 	}
 	tickets, ratings := oneTicket("easy: small")
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = []attempt{green("limiter.go")}
+	runner := newFeatureRunner(t, tickets, ratings...)
+	runner.with("implement", script(t, green("limiter.go")))
 	forge := &recordingForge{t: t}
 	terminal := &scriptedTerminal{answers: append([]string{"Use a per-client limit.", "/approve", "/approve", "/approve"}, deliverAnswers...)}
 	if configure != nil {
@@ -112,7 +96,7 @@ func TestFeatureRunsEveryStageAndDeliversAnApprovedDraftPR(t *testing.T) {
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	delivers := run.runner.delivers
+	delivers := run.runner.of("deliver")
 	if len(delivers) != 1 || delivers[0].Stage != "deliver" || delivers[0].Slot != "fast" || delivers[0].Cloud.Model != "claude-haiku-5-5" {
 		t.Fatalf("want one PR-text call on fast, got %+v", delivers)
 	}
@@ -174,13 +158,13 @@ func TestFeatureDeliverGivesThePRTextCallTheDiffSoItNeedsNoGit(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var diffFile string
-			run := runFeatureToDeliver(t, func(r *planRunner, _ *recordingForge, _ *scriptedTerminal) {
-				r.attempts = []attempt{{files: tt.files, reply: "Done."}}
-				r.beforeDeliver = func(request perch.StageRequest) {
+			run := runFeatureToDeliver(t, func(r *stagesRunner, _ *recordingForge, _ *scriptedTerminal) {
+				r.with("implement", script(t, attempt{files: tt.files, reply: "Done."}))
+				r.then("deliver", func(request perch.StageRequest, _ int) {
 					if tt.file {
 						diffFile = read(t, filepath.Join(request.Directory, ".perch/deliver.diff"))
 					}
-				}
+				})
 			}, "/approve")
 
 			if run.err != nil {
@@ -193,7 +177,7 @@ func TestFeatureDeliverGivesThePRTextCallTheDiffSoItNeedsNoGit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			prompt := run.runner.delivers[0].Prompt
+			prompt := run.runner.of("deliver")[0].Prompt
 			if !tt.file {
 				if !strings.Contains(prompt, strings.TrimRight(string(diff), "\n")) {
 					t.Fatalf("deliver prompt lacks the diff:\n%s", prompt)
@@ -239,7 +223,7 @@ func TestFeatureDeliverWithoutApprovalPushesNothingAndOpensNoPR(t *testing.T) {
 }
 
 func TestFeatureDeliverRetriedAfterAForgeFailureOpensExactlyOnePR(t *testing.T) {
-	run := runFeatureToDeliver(t, func(_ *planRunner, forge *recordingForge, _ *scriptedTerminal) {
+	run := runFeatureToDeliver(t, func(_ *stagesRunner, forge *recordingForge, _ *scriptedTerminal) {
 		forge.failures = []error{fmt.Errorf("gh: request timed out")}
 	}, "/approve", "/approve")
 
@@ -266,7 +250,7 @@ func TestFeatureDeliverRetriedAfterAForgeFailureOpensExactlyOnePR(t *testing.T) 
 }
 
 func TestFeatureDeliverStageCheckRequiresAPullRequestURL(t *testing.T) {
-	run := runFeatureToDeliver(t, func(_ *planRunner, forge *recordingForge, _ *scriptedTerminal) {
+	run := runFeatureToDeliver(t, func(_ *stagesRunner, forge *recordingForge, _ *scriptedTerminal) {
 		forge.url = "Created a pull request."
 	}, "/approve", "/quit")
 
@@ -282,8 +266,8 @@ func TestFeatureDeliverStageCheckRequiresAPullRequestURL(t *testing.T) {
 }
 
 func TestFeatureDeliverRetriedAfterTheCheckpointPushFailsKeepsOneCheckpoint(t *testing.T) {
-	run := runFeatureToDeliver(t, func(r *planRunner, _ *recordingForge, _ *scriptedTerminal) {
-		r.beforeDeliver = func(request perch.StageRequest) {
+	run := runFeatureToDeliver(t, func(r *stagesRunner, _ *recordingForge, _ *scriptedTerminal) {
+		r.then("deliver", func(request perch.StageRequest, _ int) {
 			hooks := filepath.Join(git(t, request.Directory, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks")
 			// Reject the first push that carries the deliver Checkpoint.
 			hook := filepath.Join(hooks, "pre-push")
@@ -293,7 +277,7 @@ func TestFeatureDeliverRetriedAfterTheCheckpointPushFailsKeepsOneCheckpoint(t *t
 			if err := os.Chmod(hook, 0700); err != nil {
 				t.Fatal(err)
 			}
-		}
+		})
 	}, "/approve", "/approve")
 
 	if run.err != nil {
@@ -316,8 +300,8 @@ func TestFeatureDeliverRetriedAfterTheCheckpointPushFailsKeepsOneCheckpoint(t *t
 func TestFeatureDeliverCommitsTheRedactedDescription(t *testing.T) {
 	pr := ".scratch/add-rate-limiting/pr.md"
 	secret := "sk-ant-private-example"
-	run := runFeatureToDeliver(t, func(r *planRunner, _ *recordingForge, _ *scriptedTerminal) {
-		r.deliverRun = &attempt{files: map[string]string{pr: "# Rate-limit Visits\n\n## Summary\n\nTested with " + secret + ".\n"}, reply: "Done."}
+	run := runFeatureToDeliver(t, func(r *stagesRunner, _ *recordingForge, _ *scriptedTerminal) {
+		r.with("deliver", script(t, attempt{files: map[string]string{pr: "# Rate-limit Visits\n\n## Summary\n\nTested with " + secret + ".\n"}, reply: "Done."}))
 	}, "/approve")
 
 	if run.err != nil {
@@ -349,13 +333,13 @@ func TestFeatureDeliverRefusesAnUnusableDescription(t *testing.T) {
 			edit: "# Title\n\nA different body.\n", want: "changed after it was shown"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			run := runFeatureToDeliver(t, func(r *planRunner, _ *recordingForge, terminal *scriptedTerminal) {
-				r.deliverRun = &tt.run
-				r.beforeDeliver = func(request perch.StageRequest) {
+			run := runFeatureToDeliver(t, func(r *stagesRunner, _ *recordingForge, terminal *scriptedTerminal) {
+				r.with("deliver", script(t, tt.run))
+				r.then("deliver", func(request perch.StageRequest, _ int) {
 					if tt.edit != "" {
 						terminal.beforeAnswer = func() { write(t, filepath.Join(request.Directory, pr), tt.edit) }
 					}
-				}
+				})
 			}, "/approve")
 
 			if run.err == nil || !strings.Contains(run.err.Error(), tt.want) {

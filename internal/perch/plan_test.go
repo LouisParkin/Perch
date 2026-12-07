@@ -6,16 +6,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
 func TestFeaturePlanRatesTicketsAndCheckpointsAfterApproval(t *testing.T) {
 	project, config := newPlanProject(t)
-	runner := newPlanRunner(t, map[string]string{
+	runner := newFeatureRunner(t, map[string]string{
 		"01-limiter.md":      ticket("01", "Per-client limiter", "None (can start immediately)"),
 		"02-wire-handler.md": ticket("02", "Apply the limiter to GET /{code}", "01"),
 	}, "easy: one module, no new dependency", "hard: touches concurrency")
@@ -28,26 +29,26 @@ func TestFeaturePlanRatesTicketsAndCheckpointsAfterApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runner.plans) != 1 || runner.plans[0].Slot != "workhorse" || runner.plans[0].Cloud.Model != "claude-sonnet-5-5" {
-		t.Fatalf("want one to-tickets call on workhorse, got %+v", runner.plans)
+	if len(runner.of("plan")) != 1 || runner.of("plan")[0].Slot != "workhorse" || runner.of("plan")[0].Cloud.Model != "claude-sonnet-5-5" {
+		t.Fatalf("want one to-tickets call on workhorse, got %+v", runner.of("plan"))
 	}
 	for _, want := range []string{"mattpocock-skills:to-tickets", ".scratch/add-rate-limiting/spec.md", ".scratch/add-rate-limiting/issues"} {
-		if !strings.Contains(runner.plans[0].Prompt, want) {
+		if !strings.Contains(runner.of("plan")[0].Prompt, want) {
 			t.Errorf("plan prompt lacks %q", want)
 		}
 	}
-	if len(runner.rates) != 2 {
-		t.Fatalf("want one rating call per Ticket, got %d", len(runner.rates))
+	if len(runner.of("rate")) != 2 {
+		t.Fatalf("want one rating call per Ticket, got %d", len(runner.of("rate")))
 	}
 	for i, title := range []string{"Per-client limiter", "Apply the limiter to GET /{code}"} {
-		rate := runner.rates[i]
+		rate := runner.of("rate")[i]
 		if rate.Slot != "fast" || rate.Cloud.Model != "claude-haiku-5-5" || !strings.Contains(rate.Prompt, title) {
 			t.Fatalf("rating call %d not on fast for %q: %+v", i, title, rate)
 		}
 	}
 	branch := "perch/add-rate-limiting"
 	spec := git(t, project, "show", branch+":.scratch/add-rate-limiting/spec.md")
-	for i, rate := range runner.rates {
+	for i, rate := range runner.of("rate") {
 		if !strings.Contains(rate.Prompt, spec) {
 			t.Fatalf("rating call %d can't see the Spec, so its risks can't make a Ticket hard", i)
 		}
@@ -84,91 +85,114 @@ func ticket(number, title, blockedBy string) string {
 		number, title, title, blockedBy)
 }
 
-// planRunner replays grill and spec from their fixtures, writes the given
-// Ticket files when plan runs, and answers rating calls in order.
-type planRunner struct {
-	t       *testing.T
-	spec    *specFixtureRunner
-	tickets map[string]string
-	ratings []string
-	reply   string
-	// rateUsage overrides each rating call's usage.
-	rateUsage *perch.Usage
-	plans     []perch.StageRequest
-	rates     []perch.StageRequest
-	after     func(perch.StageRequest)
+// runnerFunc is a fake for one Stage: it answers that Stage's Start calls.
+type runnerFunc func(ctx context.Context, request perch.StageRequest) (perch.Turn, error)
 
-	attempts      []attempt
-	implements    []perch.StageRequest
-	beforeAttempt func(perch.StageRequest, int)
-
-	// reviewRuns and fixRun script those Stages; without them the review
-	// fixtures answer.
-	reviewRuns  map[string]attempt
-	fixRun      *attempt
-	reviews     []perch.StageRequest
-	reviewHeads []string
-	// reviewBudgets is the time each review run had before its deadline, or 0.
-	reviewBudgets []time.Duration
-	beforeReview  func(perch.StageRequest)
-	fixes         []perch.StageRequest
-
-	// deliverRun scripts the PR-text call; without it the deliver fixture
-	// answers.
-	deliverRun    *attempt
-	delivers      []perch.StageRequest
-	beforeDeliver func(perch.StageRequest)
+// stagesRunner is the Stage runner for feature tests. It records every
+// request; a Stage the scenario fakes runs its fake, grill and spec replay
+// their fixtures, and every other Stage answers from its fixture.
+type stagesRunner struct {
+	t        *testing.T
+	spec     *specFixtureRunner
+	fakes    map[string]runnerFunc
+	mu       sync.Mutex
+	requests []perch.StageRequest
 }
 
-func newPlanRunner(t *testing.T, tickets map[string]string, ratings ...string) *planRunner {
-	return &planRunner{t: t, spec: &specFixtureRunner{t: t, grill: &replayRunner{t: t}},
-		tickets: tickets, ratings: ratings, reply: "Wrote the Tickets."}
+// newFeatureRunner fakes plan writing tickets and the Cloud rating calls
+// answering ratings in order.
+func newFeatureRunner(t *testing.T, tickets map[string]string, ratings ...string) *stagesRunner {
+	r := &stagesRunner{t: t, spec: &specFixtureRunner{t: t, grill: &replayRunner{t: t}}, fakes: map[string]runnerFunc{}}
+	return r.with("plan", writesTickets(t, tickets, "Wrote the Tickets.")).with("rate", rates(t, ratings...))
 }
 
-func (r *planRunner) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
-	switch request.Stage {
-	case "plan":
-		r.plans = append(r.plans, request)
-		dir := filepath.Join(request.Directory, ".scratch", filepath.Base(request.Directory), "issues")
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			r.t.Fatal(err)
-		}
-		for name, content := range r.tickets {
-			write(r.t, filepath.Join(dir, name), content)
-		}
-		if r.after != nil {
-			r.after(request)
-		}
-		return perch.Turn{Text: r.reply, SessionID: "plan-fixture-session", Done: true,
-			Usage: perch.Usage{Input: 40, Output: 20}, Transcript: []byte(`{"type":"result"}`)}, nil
-	case "implement":
-		return r.implement(request)
-	case "review-standards", "review-spec":
-		return r.review(ctx, request)
-	case "fix":
-		return r.fix(request)
-	case "deliver":
-		return r.deliver(request)
-	case "rate":
-		r.rates = append(r.rates, request)
-		if len(r.rates) > len(r.ratings) {
-			r.t.Fatalf("unexpected rating call %d", len(r.rates))
-		}
-		usage := perch.Usage{Input: 8, Output: 4}
-		if r.rateUsage != nil {
-			usage = *r.rateUsage
-		}
-		return perch.Turn{Text: r.ratings[len(r.rates)-1], SessionID: fmt.Sprintf("rate-%d", len(r.rates)), Done: true,
-			Usage: usage, Transcript: []byte(`{"type":"result"}`)}, nil
+// with fakes stage.
+func (r *stagesRunner) with(stage string, fake runnerFunc) *stagesRunner {
+	r.fakes[stage] = fake
+	return r
+}
+
+// then runs hook after each call that answers stage, with the call's
+// 1-based number, before the turn returns to Perch.
+func (r *stagesRunner) then(stage string, hook func(request perch.StageRequest, n int)) *stagesRunner {
+	answer, n := r.answerer(stage), 0
+	return r.with(stage, func(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
+		turn, err := answer(ctx, request)
+		n++
+		hook(request, n)
+		return turn, err
+	})
+}
+
+func (r *stagesRunner) answerer(stage string) runnerFunc {
+	if fake, ok := r.fakes[stage]; ok {
+		return fake
 	}
-	return r.spec.Start(ctx, request)
+	return func(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
+		if turn, ok := fixturePlanTurn(r.t, request); ok {
+			return turn, nil
+		}
+		return r.spec.Start(ctx, request)
+	}
 }
 
-func (r *planRunner) Continue(ctx context.Context, request perch.StageRequest, session, answer string) (perch.Turn, error) {
+func (r *stagesRunner) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
+	r.mu.Lock()
+	r.requests = append(r.requests, request)
+	r.mu.Unlock()
+	return r.answerer(request.Stage)(ctx, request)
+}
+
+func (r *stagesRunner) Continue(ctx context.Context, request perch.StageRequest, session, answer string) (perch.Turn, error) {
 	if request.Stage != "grill" && request.Stage != "spec" {
 		return perch.Turn{}, fmt.Errorf("%s must not be continued", request.Stage)
 	}
+	r.mu.Lock()
+	r.requests = append(r.requests, request)
+	r.mu.Unlock()
 	return r.spec.Continue(ctx, request, session, answer)
+}
+
+// of is the requests for any of stages, in order.
+func (r *stagesRunner) of(stages ...string) []perch.StageRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var requests []perch.StageRequest
+	for _, request := range r.requests {
+		if slices.Contains(stages, request.Stage) {
+			requests = append(requests, request)
+		}
+	}
+	return requests
+}
+
+// writesTickets is a plan run that writes tickets under the Run's issues
+// directory and replies reply.
+func writesTickets(t *testing.T, tickets map[string]string, reply string) runnerFunc {
+	return func(_ context.Context, request perch.StageRequest) (perch.Turn, error) {
+		dir := filepath.Join(request.Directory, ".scratch", filepath.Base(request.Directory), "issues")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range tickets {
+			write(t, filepath.Join(dir, name), content)
+		}
+		return perch.Turn{Text: reply, SessionID: "plan-fixture-session", Done: true,
+			Usage: perch.Usage{Input: 40, Output: 20}, Transcript: []byte(`{"type":"result"}`)}, nil
+	}
+}
+
+// rates answers Cloud rating calls with ratings in order.
+func rates(t *testing.T, ratings ...string) runnerFunc {
+	n := 0
+	return func(context.Context, perch.StageRequest) (perch.Turn, error) {
+		n++
+		if n > len(ratings) {
+			t.Fatalf("unexpected rating call %d", n)
+		}
+		return perch.Turn{Text: ratings[n-1], SessionID: fmt.Sprintf("rate-%d", n), Done: true,
+			Usage: perch.Usage{Input: 8, Output: 4}, Transcript: []byte(`{"type":"result"}`)}, nil
+	}
 }
 
 // fixturePlanTurn answers the Stages after spec for tests about earlier
@@ -199,7 +223,7 @@ func fixturePlanTurn(t *testing.T, request perch.StageRequest) (perch.Turn, bool
 
 func TestFeaturePlanTreatsAnUnreadableRatingAsMediumAndTakesOverrides(t *testing.T) {
 	project, config := newPlanProject(t)
-	runner := newPlanRunner(t, map[string]string{
+	runner := newFeatureRunner(t, map[string]string{
 		"01-limiter.md":      ticket("01", "Per-client limiter", "None (can start immediately)"),
 		"02-wire-handler.md": ticket("02", "Apply the limiter", "01"),
 	}, "It depends on how you look at it.", "easy: small")
@@ -239,12 +263,12 @@ func TestFeaturePlanFailsWithoutAPlanCheckpoint(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project, config := newPlanProject(t)
-			runner := newPlanRunner(t, tt.tickets, tt.ratings...)
-			runner.reply = "Which issue tracker should I use?"
+			runner := newFeatureRunner(t, tt.tickets).with("plan", writesTickets(t, tt.tickets, "Which issue tracker should I use?")).
+				with("rate", failingRates(tt.ratings...))
 			terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 			err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-				Directory: project, ConfigFile: config, Runner: &failingRates{planRunner: runner}, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+				Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 			})
 
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -263,7 +287,7 @@ func TestFeaturePlanFailsWithoutAPlanCheckpoint(t *testing.T) {
 func TestFeaturePlanRatesTicketsAgainstASpecOverTheArgumentLimitOnACloudSlot(t *testing.T) {
 	t.Setenv("PERCH_TEST_API_KEY", "sk-ant-plan-private-value")
 	project, config := newPlanProject(t)
-	runner := newPlanRunner(t, map[string]string{
+	runner := newFeatureRunner(t, map[string]string{
 		"01-limiter.md":      ticket("01", "Per-client limiter", "None (can start immediately)"),
 		"02-wire-handler.md": ticket("02", "Apply the limiter", "01"),
 	})
@@ -286,18 +310,18 @@ func TestFeaturePlanRatesTicketsAgainstASpecOverTheArgumentLimitOnACloudSlot(t *
 	}
 	stream[len(stream)-1] = string(last)
 	write(t, filepath.Join(records, "response.jsonl"), strings.Join(stream, "\n")+"\n")
-	rates := &claudeRates{planRunner: runner, claude: &perch.ClaudeRunner{Executable: fakeClaude(t, records, records)}}
+	runner.with("rate", (&perch.ClaudeRunner{Executable: fakeClaude(t, records, records)}).Start)
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err = perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: rates, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runner.rates) != 2 || runner.rates[0].Slot != "fast" || len(runner.rates[0].Prompt) <= 128<<10 {
-		t.Fatalf("want two Cloud rating calls with prompts over 128 KiB, got %d", len(runner.rates))
+	if len(runner.of("rate")) != 2 || runner.of("rate")[0].Slot != "fast" || len(runner.of("rate")[0].Prompt) <= 128<<10 {
+		t.Fatalf("want two Cloud rating calls with prompts over 128 KiB, got %d", len(runner.of("rate")))
 	}
 	issues := "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/"
 	for _, name := range []string{"01-limiter.md", "02-wire-handler.md"} {
@@ -305,39 +329,27 @@ func TestFeaturePlanRatesTicketsAgainstASpecOverTheArgumentLimitOnACloudSlot(t *
 			t.Fatalf("Ticket %s not rated by the Cloud call:\n%s", name, got)
 		}
 	}
-	if record := processRecord(t, records); record.Stdin != runner.rates[1].Prompt {
+	if record := processRecord(t, records); record.Stdin != runner.of("rate")[1].Prompt {
 		t.Fatal("the rating call did not receive its whole prompt on stdin")
 	}
 }
 
-// claudeRates makes rating calls through a ClaudeRunner and its fake claude.
-type claudeRates struct {
-	*planRunner
-	claude *perch.ClaudeRunner
-}
-
-func (r *claudeRates) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
-	if request.Stage == "rate" {
-		r.rates = append(r.rates, request)
-		return r.claude.Start(ctx, request)
+// failingRates answers ratings in order, then fails each further rating call.
+func failingRates(ratings ...string) runnerFunc {
+	n := 0
+	return func(context.Context, perch.StageRequest) (perch.Turn, error) {
+		n++
+		if n > len(ratings) {
+			return perch.Turn{Transcript: []byte(`{"type":"result"}`)}, fmt.Errorf("Bedrock throttled the request")
+		}
+		return perch.Turn{Text: ratings[n-1], SessionID: fmt.Sprintf("rate-%d", n), Done: true,
+			Usage: perch.Usage{Input: 8, Output: 4}, Transcript: []byte(`{"type":"result"}`)}, nil
 	}
-	return r.planRunner.Start(ctx, request)
-}
-
-// failingRates fails a rating call when no rating was scripted for it.
-type failingRates struct{ *planRunner }
-
-func (r *failingRates) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
-	if request.Stage == "rate" && len(r.rates) >= len(r.ratings) {
-		r.rates = append(r.rates, request)
-		return perch.Turn{Transcript: []byte(`{"type":"result"}`)}, fmt.Errorf("Bedrock throttled the request")
-	}
-	return r.planRunner.Start(ctx, request)
 }
 
 func TestFeaturePlanUsesTheSpecSlotDefaultsWithAnAPIKey(t *testing.T) {
 	project, config := newProject(t, "true")
-	runner := newPlanRunner(t, map[string]string{"01-a.md": ticket("01", "A", "None")}, "easy: a")
+	runner := newFeatureRunner(t, map[string]string{"01-a.md": ticket("01", "A", "None")}, "easy: a")
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
@@ -347,8 +359,8 @@ func TestFeaturePlanUsesTheSpecSlotDefaultsWithAnAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runner.plans[0].Cloud.Model != "claude-sonnet-5-5" || runner.rates[0].Cloud.Model != "claude-haiku-5-5" {
-		t.Fatalf("want the Spec's workhorse and fast defaults, got %q and %q", runner.plans[0].Cloud.Model, runner.rates[0].Cloud.Model)
+	if runner.of("plan")[0].Cloud.Model != "claude-sonnet-5-5" || runner.of("rate")[0].Cloud.Model != "claude-haiku-5-5" {
+		t.Fatalf("want the Spec's workhorse and fast defaults, got %q and %q", runner.of("plan")[0].Cloud.Model, runner.of("rate")[0].Cloud.Model)
 	}
 }
 
@@ -358,7 +370,7 @@ func TestFeatureOnBedrockRequiresEverySlotModel(t *testing.T) {
 		"[slots.frontier]\nmodel = \"eu.anthropic.claude-opus-5-5\"\n[skills]\ndirectory = \"/fixture/skills\"\n")
 
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
-		Directory: project, ConfigFile: config, Runner: newPlanRunner(t, nil), Terminal: &scriptedTerminal{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
+		Directory: project, ConfigFile: config, Runner: newFeatureRunner(t, nil), Terminal: &scriptedTerminal{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
 	})
 
 	if err == nil || !strings.Contains(err.Error(), "slots.workhorse") || !strings.Contains(err.Error(), "slots.fast") {

@@ -42,36 +42,36 @@ func (s session) worktree() string {
 var throughPlan = []string{"Use a per-client limit.", "/approve", "/approve", "/approve"}
 
 // crashOnAttempt cancels the Run while the given implement Attempt is running.
-func crashOnAttempt(runner *planRunner, n int) context.Context {
+func crashOnAttempt(runner *stagesRunner, n int) context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
-	runner.beforeAttempt = func(_ perch.StageRequest, got int) {
+	runner.then("implement", func(_ perch.StageRequest, got int) {
 		if got == n {
 			cancel()
 		}
-	}
+	})
 	return ctx
 }
 
 func TestResumeContinuesImplementAtTheSavedPosition(t *testing.T) {
 	s := newSession(t)
 	ratings := []string{"easy: small", "easy: wiring"}
-	first := newPlanRunner(t, twoTickets(), ratings...)
-	first.attempts = []attempt{green("limiter.go"), red(), red()}
+	first := newFeatureRunner(t, twoTickets(), ratings...)
+	first.with("implement", script(t, green("limiter.go"), red(), red()))
 	if _, err := s.execute(crashOnAttempt(first, 3), first, throughPlan, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the interrupted Run to stop")
 	}
 
-	second := newPlanRunner(t, twoTickets(), ratings...)
-	second.attempts = []attempt{red(), green("handler.go")}
+	second := newFeatureRunner(t, twoTickets(), ratings...)
+	second.with("implement", script(t, red(), green("handler.go")))
 	terminal, err := s.execute(context.Background(), second, append([]string{"discard"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := slots(second.implements); got != "workhorse,frontier" {
+	if got := slots(second.of("implement")); got != "workhorse,frontier" {
 		t.Fatalf("want Ticket 02 resumed at workhorse Attempt 2, then escalated; got %s", got)
 	}
-	if len(second.plans) != 0 || len(second.rates) != 0 {
+	if len(second.of("plan")) != 0 || len(second.of("rate")) != 0 {
 		t.Fatal("resume reran a checkpointed Stage")
 	}
 	if !strings.Contains(terminal.output.String(), "Ticket 02, workhorse Attempt 2: tests failed when Perch ran them; escalated to frontier") {
@@ -84,12 +84,12 @@ func TestResumeContinuesImplementAtTheSavedPosition(t *testing.T) {
 
 func TestResumeReranTheGrillWithTheAnswersSoFar(t *testing.T) {
 	s := newSession(t)
-	if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets(), "easy: a", "easy: b"),
+	if _, err := s.execute(context.Background(), newFeatureRunner(t, twoTickets(), "easy: a", "easy: b"),
 		[]string{"Use a per-client limit."}, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the interrupted grill to stop")
 	}
 
-	runner := newPlanRunner(t, twoTickets(), "easy: a", "easy: b")
+	runner := newFeatureRunner(t, twoTickets(), "easy: a", "easy: b")
 	grill := runner.spec.grill.(*replayRunner)
 	terminal, err := s.execute(context.Background(), runner, append(append([]string{"discard"}, throughPlan...), "/approve"), "feature", "Add rate limiting")
 
@@ -112,12 +112,12 @@ func TestResumeReranTheGrillWithTheAnswersSoFar(t *testing.T) {
 func TestResumeRerunsAnInterruptedSpecWithTheAnswersSoFar(t *testing.T) {
 	s := newSession(t)
 	change := "Require Retry-After."
-	if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets()),
+	if _, err := s.execute(context.Background(), newFeatureRunner(t, twoTickets()),
 		[]string{"Use a per-client limit.", "/approve", change}, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the interrupted Spec to stop")
 	}
 
-	runner := newPlanRunner(t, twoTickets(), "easy: a", "easy: b")
+	runner := newFeatureRunner(t, twoTickets(), "easy: a", "easy: b")
 	_, err := s.execute(context.Background(), runner, append([]string{"discard", "/approve", "/approve"}, "/approve"), "resume")
 
 	if err != nil {
@@ -137,12 +137,12 @@ func TestResumeRerunsAnInterruptedSpecWithTheAnswersSoFar(t *testing.T) {
 
 func TestResumeRerunsAnInterruptedPlanAfterTheSpec(t *testing.T) {
 	s := newSession(t)
-	if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets(), "easy: a", "easy: b"),
+	if _, err := s.execute(context.Background(), newFeatureRunner(t, twoTickets(), "easy: a", "easy: b"),
 		throughPlan[:3], "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the interrupted plan to stop")
 	}
 
-	runner := newPlanRunner(t, twoTickets(), "easy: a", "easy: b")
+	runner := newFeatureRunner(t, twoTickets(), "easy: a", "easy: b")
 	terminal, err := s.execute(context.Background(), runner, append([]string{"discard", "/approve"}, "/approve"), "resume")
 
 	if err != nil {
@@ -151,8 +151,8 @@ func TestResumeRerunsAnInterruptedPlanAfterTheSpec(t *testing.T) {
 	if grill := runner.spec.grill.(*replayRunner); len(grill.requests) != 0 || len(runner.spec.requests) != 0 {
 		t.Fatal("resume reran a checkpointed Stage before the plan")
 	}
-	if len(runner.plans) != 1 || len(runner.rates) != 2 {
-		t.Fatalf("want the plan rerun once with its ratings, got %d plans and %d ratings", len(runner.plans), len(runner.rates))
+	if len(runner.of("plan")) != 1 || len(runner.of("rate")) != 2 {
+		t.Fatalf("want the plan rerun once with its ratings, got %d plans and %d ratings", len(runner.of("plan")), len(runner.of("rate")))
 	}
 	if !strings.Contains(terminal.output.String(), "Uncommitted:") {
 		t.Fatalf("resume did not ask about the interrupted plan's Tickets:\n%s", terminal.output.String())
@@ -165,14 +165,14 @@ func TestResumeRerunsAnInterruptedPlanAfterTheSpec(t *testing.T) {
 func TestResumeAsksASavedUnchangedPauseAgain(t *testing.T) {
 	s := newSession(t)
 	tickets, ratings := oneTicket("easy: small")
-	first := newPlanRunner(t, tickets, ratings...)
-	first.attempts = []attempt{noOp()}
+	first := newFeatureRunner(t, tickets, ratings...)
+	first.with("implement", script(t, noOp()))
 	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the Run paused")
 	}
 
-	second := newPlanRunner(t, tickets, ratings...)
-	second.attempts = []attempt{}
+	second := newFeatureRunner(t, tickets, ratings...)
+	second.with("implement", script(t))
 	terminal, err := s.execute(context.Background(), second, append([]string{"mark done"}, "/approve"), "resume", "add-rate-limiting")
 
 	if err != nil {
@@ -189,8 +189,8 @@ func TestResumeAsksASavedUnchangedPauseAgain(t *testing.T) {
 func TestResumeWithoutStateJSONLosesDetailButNoProgress(t *testing.T) {
 	s := newSession(t)
 	ratings := []string{"easy: small", "easy: wiring"}
-	first := newPlanRunner(t, twoTickets(), ratings...)
-	first.attempts = []attempt{green("limiter.go"), red()}
+	first := newFeatureRunner(t, twoTickets(), ratings...)
+	first.with("implement", script(t, green("limiter.go"), red()))
 	if _, err := s.execute(crashOnAttempt(first, 2), first, throughPlan, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the interrupted Run to stop")
 	}
@@ -198,15 +198,15 @@ func TestResumeWithoutStateJSONLosesDetailButNoProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	second := newPlanRunner(t, twoTickets(), ratings...)
-	second.attempts = []attempt{green("handler.go")}
+	second := newFeatureRunner(t, twoTickets(), ratings...)
+	second.with("implement", script(t, green("handler.go")))
 	terminal, err := s.execute(context.Background(), second, append([]string{"discard"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second.implements) != 1 || !strings.Contains(second.implements[0].Prompt, "02-wire-handler.md") {
-		t.Fatalf("want only Ticket 02 implemented after resume, got %d Attempts", len(second.implements))
+	if len(second.of("implement")) != 1 || !strings.Contains(second.of("implement")[0].Prompt, "02-wire-handler.md") {
+		t.Fatalf("want only Ticket 02 implemented after resume, got %d Attempts", len(second.of("implement")))
 	}
 	if !strings.Contains(terminal.output.String(), "state.json is missing") {
 		t.Fatal("the lost report detail was not mentioned")
@@ -216,8 +216,8 @@ func TestResumeWithoutStateJSONLosesDetailButNoProgress(t *testing.T) {
 func TestResumeKeepsDeveloperChangesWhenAsked(t *testing.T) {
 	s := newSession(t)
 	tickets, ratings := oneTicket("easy: small")
-	first := newPlanRunner(t, tickets, ratings...)
-	first.attempts = []attempt{noOp()}
+	first := newFeatureRunner(t, tickets, ratings...)
+	first.with("implement", script(t, noOp()))
 	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the Run paused")
 	}
@@ -226,8 +226,8 @@ func TestResumeKeepsDeveloperChangesWhenAsked(t *testing.T) {
 	git(t, s.worktree(), "commit", "-qm", "Developer commit")
 	write(t, filepath.Join(s.worktree(), "notes.txt"), "uncommitted\n")
 
-	second := newPlanRunner(t, tickets, ratings...)
-	second.attempts = []attempt{}
+	second := newFeatureRunner(t, tickets, ratings...)
+	second.with("implement", script(t))
 	terminal, err := s.execute(context.Background(), second, append([]string{"keep", "mark done"}, "/approve"), "resume")
 
 	if err != nil {
@@ -266,7 +266,7 @@ func TestFeatureRefusesABranchItDidNotStart(t *testing.T) {
 	s := newSession(t)
 	git(t, s.project, "branch", "perch/add-rate-limiting")
 
-	_, err := s.execute(context.Background(), newPlanRunner(t, twoTickets()), nil, "feature", "Add rate limiting")
+	_, err := s.execute(context.Background(), newFeatureRunner(t, twoTickets()), nil, "feature", "Add rate limiting")
 
 	if err == nil || !strings.Contains(err.Error(), "never adopts") {
 		t.Fatalf("want an unknown perch/ branch refused, got %v", err)
@@ -278,7 +278,7 @@ func TestFeatureRefusesABranchItDidNotStart(t *testing.T) {
 
 func TestResumeRefusesARunAnotherProcessHolds(t *testing.T) {
 	s := newSession(t)
-	if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets()), nil, "feature", "Add rate limiting"); err == nil {
+	if _, err := s.execute(context.Background(), newFeatureRunner(t, twoTickets()), nil, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the Run to stop at the first question")
 	}
 	lock, err := os.Open(filepath.Join(s.project, ".perch/runs/add-rate-limiting/lock"))
@@ -290,7 +290,7 @@ func TestResumeRefusesARunAnotherProcessHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = s.execute(context.Background(), newPlanRunner(t, twoTickets()), nil, "resume")
+	_, err = s.execute(context.Background(), newFeatureRunner(t, twoTickets()), nil, "resume")
 
 	if err == nil || !strings.Contains(err.Error(), "another perch process") {
 		t.Fatalf("want a second process refused, got %v", err)
@@ -299,11 +299,11 @@ func TestResumeRefusesARunAnotherProcessHolds(t *testing.T) {
 
 func TestFeatureAsksBeforeReusingASlugFromADifferentDescription(t *testing.T) {
 	s := newSession(t)
-	if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets()), nil, "feature", "Add rate limiting"); err == nil {
+	if _, err := s.execute(context.Background(), newFeatureRunner(t, twoTickets()), nil, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the Run to stop at the first question")
 	}
 
-	terminal, err := s.execute(context.Background(), newPlanRunner(t, twoTickets()), []string{"new"}, "feature", "Add rate-limiting")
+	terminal, err := s.execute(context.Background(), newFeatureRunner(t, twoTickets()), []string{"new"}, "feature", "Add rate-limiting")
 
 	if err == nil {
 		t.Fatal("want the new Run to stop at its first question")
@@ -323,11 +323,11 @@ func TestFeatureAsksWhenOnlyRedactionMakesDescriptionsMatch(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newSession(t)
-			if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets()), nil, "feature", tt.first); err == nil {
+			if _, err := s.execute(context.Background(), newFeatureRunner(t, twoTickets()), nil, "feature", tt.first); err == nil {
 				t.Fatal("want the Run to stop at the first question")
 			}
 
-			terminal, _ := s.execute(context.Background(), newPlanRunner(t, twoTickets()), []string{"resume"}, "feature", tt.second)
+			terminal, _ := s.execute(context.Background(), newFeatureRunner(t, twoTickets()), []string{"resume"}, "feature", tt.second)
 
 			output := terminal.output.String()
 			asked := strings.Index(output, "matches this description only after credentials are redacted")
@@ -358,8 +358,8 @@ func TestFeatureAsksWhenOnlyRedactionMakesDescriptionsMatch(t *testing.T) {
 func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 	s := newSession(t)
 	tickets, ratings := oneTicket("easy: small")
-	first := newPlanRunner(t, tickets, ratings...)
-	first.attempts = []attempt{noOp()}
+	first := newFeatureRunner(t, tickets, ratings...)
+	first.with("implement", script(t, noOp()))
 	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the Run paused")
 	}
@@ -367,8 +367,8 @@ func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 	git(t, s.worktree(), "add", "stray.txt")
 	git(t, s.worktree(), "commit", "-qm", "Developer commit")
 
-	second := newPlanRunner(t, tickets, ratings...)
-	second.attempts = []attempt{}
+	second := newFeatureRunner(t, tickets, ratings...)
+	second.with("implement", script(t))
 	terminal, err := s.execute(context.Background(), second, append([]string{"discard", "mark done"}, "/approve"), "resume")
 
 	if err != nil {
@@ -385,14 +385,14 @@ func TestResumeDiscardsACommitPerchDidNotMakeOnlyWhenAsked(t *testing.T) {
 func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.T) {
 	s := newSession(t)
 	tickets, ratings := oneTicket("hard: risky")
-	first := newPlanRunner(t, tickets, ratings...)
-	first.attempts = []attempt{red(), red()}
+	first := newFeatureRunner(t, tickets, ratings...)
+	first.with("implement", script(t, red(), red()))
 	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the Run paused")
 	}
 
-	stopped := newPlanRunner(t, tickets, ratings...)
-	stopped.attempts = []attempt{}
+	stopped := newFeatureRunner(t, tickets, ratings...)
+	stopped.with("implement", script(t))
 	terminal, err := s.execute(context.Background(), stopped, []string{"stop"}, "resume")
 
 	if err == nil || !strings.Contains(err.Error(), "Ticket 01 failed twice on frontier") || !strings.Contains(err.Error(), "paused") {
@@ -402,14 +402,14 @@ func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.
 		t.Fatalf("the exhausted Escalation ladder was not asked again:\n%s", terminal.output.String())
 	}
 
-	second := newPlanRunner(t, tickets, ratings...)
-	second.attempts = []attempt{red(), green("limiter.go")}
+	second := newFeatureRunner(t, tickets, ratings...)
+	second.with("implement", script(t, red(), green("limiter.go")))
 	terminal, err = s.execute(context.Background(), second, append([]string{"another attempt", "another attempt"}, "/approve"), "resume")
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := slots(second.implements); got != "frontier,frontier" {
+	if got := slots(second.of("implement")); got != "frontier,frontier" {
 		t.Fatalf("want a frontier Attempt only after each answer, got %q", got)
 	}
 	output := terminal.output.String()
@@ -425,8 +425,8 @@ func TestResumeAsksAgainAfterFrontierFailedTwiceBeforeAnotherAttempt(t *testing.
 func TestReviewAndDeliverUseThisRunsCheckpointsAfterAnotherRunIsMergedIn(t *testing.T) {
 	s := newSession(t)
 	tickets, ratings := oneTicket("easy: small")
-	first := newPlanRunner(t, tickets, ratings...)
-	first.attempts = []attempt{noOp()}
+	first := newFeatureRunner(t, tickets, ratings...)
+	first.with("implement", script(t, noOp()))
 	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the Run paused")
 	}
@@ -445,8 +445,8 @@ func TestReviewAndDeliverUseThisRunsCheckpointsAfterAnotherRunIsMergedIn(t *test
 	git(t, s.project, "checkout", "-q", baseBranch)
 	git(t, s.worktree(), "merge", "-q", "--no-ff", "-m", "Merge another Run", "other-run")
 
-	second := newPlanRunner(t, tickets, ratings...)
-	second.attempts = []attempt{}
+	second := newFeatureRunner(t, tickets, ratings...)
+	second.with("implement", script(t))
 	forge := &recordingForge{t: t}
 	terminal := &scriptedTerminal{answers: []string{"keep", "mark done", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
@@ -456,10 +456,10 @@ func TestReviewAndDeliverUseThisRunsCheckpointsAfterAnotherRunIsMergedIn(t *test
 	if err != nil {
 		t.Fatalf("%v\n%s", err, terminal.output.String())
 	}
-	if len(second.reviews) == 0 {
+	if len(second.of("review-standards", "review-spec")) == 0 {
 		t.Fatal("review did not run")
 	}
-	for _, review := range second.reviews {
+	for _, review := range second.of("review-standards", "review-spec") {
 		if !strings.Contains(review.Prompt, "fixed point "+plan) || strings.Contains(review.Prompt, other) {
 			t.Fatalf("%s did not review from this Run's plan Checkpoint %s:\n%s", review.Stage, plan, review.Prompt)
 		}
@@ -485,17 +485,17 @@ func gitWith(t *testing.T, dir string, env []string, args ...string) {
 func TestResumeAtDeliverSkipsTheCheckpointedStages(t *testing.T) {
 	s := newSession(t)
 	tickets, ratings := oneTicket("easy: small")
-	first := newPlanRunner(t, tickets, ratings...)
-	first.attempts = []attempt{green("limiter.go")}
+	first := newFeatureRunner(t, tickets, ratings...)
+	first.with("implement", script(t, green("limiter.go")))
 	if _, err := s.execute(context.Background(), first, throughPlan, "feature", "Add rate limiting"); err == nil {
 		t.Fatal("want the Run to stop at the deliver approval")
 	}
-	if len(first.reviews) == 0 || len(first.fixes) == 0 {
+	if len(first.of("review-standards", "review-spec")) == 0 || len(first.of("fix")) == 0 {
 		t.Fatal("the first Run did not reach deliver")
 	}
 
-	second := newPlanRunner(t, tickets, ratings...)
-	second.attempts = []attempt{}
+	second := newFeatureRunner(t, tickets, ratings...)
+	second.with("implement", script(t))
 	forge := &recordingForge{t: t}
 	terminal := &scriptedTerminal{answers: []string{"discard", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
@@ -505,8 +505,8 @@ func TestResumeAtDeliverSkipsTheCheckpointedStages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second.implements) != 0 || len(second.reviews) != 0 || len(second.fixes) != 0 {
-		t.Fatalf("resume reran checkpointed Stages: %d implement, %d review, %d fix", len(second.implements), len(second.reviews), len(second.fixes))
+	if len(second.of("implement")) != 0 || len(second.of("review-standards", "review-spec")) != 0 || len(second.of("fix")) != 0 {
+		t.Fatalf("resume reran checkpointed Stages: %d implement, %d review, %d fix", len(second.of("implement")), len(second.of("review-standards", "review-spec")), len(second.of("fix")))
 	}
 	if len(forge.calls) != 1 || !strings.Contains(git(t, s.project, "log", "-1", "--format=%B", runBranch), "Perch-Checkpoint: deliver") {
 		t.Fatal("resume did not finish deliver")
