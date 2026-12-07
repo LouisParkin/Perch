@@ -9,51 +9,6 @@ import (
 	"time"
 )
 
-const routeLocal = "local"
-
-const (
-	// charsPerToken undercounts the ~4 characters per token of English so
-	// code and markup are not underestimated.
-	charsPerToken = 3
-	fitMargin     = 1.25
-)
-
-// route is the Router (#8): the Local model or the Cloud slot for a call.
-// fits says whether a short prompt fits the time budget.
-func route(stage, tier, difficulty string, fits bool) string {
-	switch stage {
-	case "rate", "deliver":
-		if tier != tierCloudOnly && fits {
-			return routeLocal
-		}
-		return "fast"
-	case "plan":
-		if tier == tierFull {
-			return routeLocal
-		}
-		return "workhorse"
-	case "review-standards":
-		// The full Tier runs the Skill on Local; the light Tier a short prompt.
-		if tier == tierFull || (tier == tierLight && fits) {
-			return routeLocal
-		}
-		return "fast"
-	case "implement":
-		switch {
-		case difficulty == "hard":
-			return "frontier"
-		case difficulty == "easy" && tier == tierFull:
-			return routeLocal
-		}
-		return "workhorse"
-	}
-	panic("route: unknown Stage " + stage)
-}
-
-func estimateTokens(prompt string) float64 {
-	return float64((len(prompt)+charsPerToken-1)/charsPerToken) * fitMargin
-}
-
 // shortCalls sends Perch-built prompts to the Local model or a Cloud slot as
 // the Router decides, keeping the per-route usage for the Stage report.
 type shortCalls struct {
@@ -88,29 +43,6 @@ func newShortCalls(config machineConfig, endpoint *localEndpoint, options Option
 		runDir: runDir, state: state, redact: redact, calls: map[string]int{}, usage: map[string]*Usage{}, elapsed: map[string]time.Duration{}}
 }
 
-// runTier is the Run's Tier measurement, or cloud-only once the Local
-// endpoint was lost.
-func runTier(state *runState) string {
-	if state.Local == nil || state.Local.Unavailable != "" {
-		return tierCloudOnly
-	}
-	return state.Tier
-}
-
-// fits says whether a short call fits the time budget and, when the endpoint
-// reports one, its context.
-func (s *shortCalls) fits(c shortCall) bool {
-	local := s.endpoint.routing()
-	if !local.Available {
-		return false
-	}
-	tokens := estimateTokens(c.prompt)
-	if local.Context > 0 && tokens+float64(c.maxTokens) > float64(local.Context) {
-		return false
-	}
-	return tokens <= local.TimeBudget.Seconds()*local.Prefill
-}
-
 func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
 	if s.usage[route] == nil {
 		s.usage[route] = &Usage{}
@@ -121,70 +53,77 @@ func (s *shortCalls) tally(route string, usage Usage, elapsed time.Duration) {
 	s.elapsed[route] += elapsed
 }
 
-func (s *shortCalls) routesLocal(c shortCall) bool {
-	return route(c.stage, runTier(s.state), "", s.fits(c)) == routeLocal
+// routing is the short call as the Router sees it.
+func (c shortCall) routing() Call {
+	return Call{Stage: c.stage, Ticket: c.ticket, Prompt: &Prompt{Chars: len(c.prompt), MaxTokens: c.maxTokens}}
 }
 
 // standIn makes a Stage's Perch-built short call in place of its Skill run
-// when the Router sends it to the Local model, and has write record the
-// checked reply. build's ok is false when no short call is possible; done is
-// false when the Stage runs its Skill on the cloud-only slot.
-func (s *shortCalls) standIn(ctx context.Context, build func() (shortCall, bool, error), write func(reply string) error) (bool, error) {
-	if runTier(s.state) == tierCloudOnly {
-		return false, nil
+// when r offers the Local model and the built call fits, and has write
+// record the checked reply. build's ok is false when no short call is
+// possible. done is false when the Stage runs its Skill at the returned
+// route.
+func (s *shortCalls) standIn(ctx context.Context, r Route, build func() (shortCall, bool, error), write func(reply string) error) (Route, bool, error) {
+	if !r.Offer {
+		return r, false, nil
 	}
 	c, ok, err := build()
-	if err != nil || !ok || !s.routesLocal(c) {
-		return false, err
-	}
-	reply, ok, err := s.onLocal(ctx, c)
 	if err != nil || !ok {
-		return false, err
+		return r, false, err
 	}
-	return true, write(reply)
+	if r = route(c.routing(), s.endpoint.routing()); !r.Short {
+		return r, false, nil
+	}
+	reply, r, ok, err := s.onLocal(ctx, c, r)
+	if err != nil || !ok {
+		return r, false, err
+	}
+	return r, true, write(reply)
 }
 
-// onLocal makes a short call the Router sent to the Local model. It returns
-// ok with a reply that passed its check; otherwise the call belongs on the
-// Stage's cloud-only slot, recorded as an Escalation unless the endpoint
-// stopped answering.
-func (s *shortCalls) onLocal(ctx context.Context, c shortCall) (string, bool, error) {
+// onLocal makes a short call r sends to the Local model. It returns ok with
+// a reply that passed its check; otherwise the route the call takes next,
+// recorded as an Escalation unless the endpoint stopped answering.
+func (s *shortCalls) onLocal(ctx context.Context, c shortCall, r Route) (string, Route, bool, error) {
 	local, err := s.local(ctx, c)
 	if err != nil {
-		return "", false, err
+		return "", r, false, err
 	}
 	if local.failure == nil && c.check(local.reply) {
-		return local.reply, true, nil
+		return local.reply, r, true, nil
 	}
-	if !errors.Is(local.failure, errLocalUnavailable) {
-		reason := "failed check: " + s.redact(firstLine(local.reply))
-		if local.failure != nil {
-			reason = s.redact(local.failure.Error())
-		}
-		s.state.Escalations = append(s.state.Escalations, failedAttempt{Stage: c.stage, Ticket: c.ticket,
-			Slot: routeLocal, Attempt: 1, Reason: reason, Next: route(c.stage, tierCloudOnly, "", false)})
+	if errors.Is(local.failure, errLocalUnavailable) {
+		r, _ = r.Next(Unavailable, "")
+		return "", r, false, nil
 	}
-	return "", false, nil
+	reason := "failed check: " + s.redact(firstLine(local.reply))
+	if local.failure != nil {
+		reason = s.redact(local.failure.Error())
+	}
+	r, failure := r.Next(Failed, reason)
+	s.state.Escalations = append(s.state.Escalations, *failure)
+	return "", r, false, nil
 }
 
 // call returns the reply to one short prompt, from the Cloud slot when the
 // Local model is not routed or fails.
 func (s *shortCalls) call(ctx context.Context, c shortCall) (string, error) {
-	name, slot := c.name, route(c.stage, tierCloudOnly, "", false)
-	if s.routesLocal(c) {
-		reply, ok, err := s.onLocal(ctx, c)
+	name, r := c.name, route(c.routing(), s.endpoint.routing())
+	if r.Short {
+		reply, next, ok, err := s.onLocal(ctx, c, r)
 		if err != nil || ok {
 			return reply, err
 		}
-		name += "-" + slot
+		r = next
+		name += "-" + r.Slot
 	}
 	request := s.base
-	request.Stage, request.Slot, request.Cloud = c.stage, slot, s.config.slot(slot)
+	request.Stage, request.Slot, request.Cloud = c.stage, r.Slot, s.config.slot(r.Slot)
 	request.ConfigDirectory = filepath.Join(s.claude, name)
 	request.Prompt = c.prompt
 	start := s.options.Clock.Now()
 	turn, err := s.options.Runner.Start(ctx, request)
-	s.tally(slot, turn.Usage, s.options.Clock.Now().Sub(start))
+	s.tally(r.Label, turn.Usage, s.options.Clock.Now().Sub(start))
 	if recordErr := recordTurn(s.runDir, name, turn, s.state, s.redact); recordErr != nil {
 		return "", recordErr
 	}
