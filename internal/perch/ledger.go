@@ -102,8 +102,13 @@ type Charge struct {
 // errBudgetRaised when the developer raised the cap. A Local call whose error
 // wraps errLocalUnavailable was lost with the endpoint: it counts in Calls
 // but not as a Local call. errUncharged from call records nothing. Writing
-// the transcript or state.json fails with a ledgerError.
+// the transcript or state.json fails with a ledgerError, as does a Charge
+// without a Transcript name, before its call.
 func (l *Ledger) Charge(ctx context.Context, c Charge, call func(maxBudgetUSD float64) (Turn, error)) (Turn, error) {
+	// An unnamed transcript would overwrite <runDir>/.jsonl on every such call.
+	if c.Transcript == "" {
+		return Turn{}, &ledgerError{fmt.Errorf("charge %s on %s: no transcript name", c.Stage, c.Route.Label)}
+	}
 	cloud := c.Route.Slot != routeLocal
 	var turn Turn
 	var err error

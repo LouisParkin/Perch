@@ -322,7 +322,7 @@ func (s *stages) start(ctx context.Context, r Route, k Skill, lease *LocalLease)
 		request.MaxBudgetUSD = budget
 		var turn Turn
 		var err error
-		turn, expired, err = s.timed(ctx, stageDeadline(k.Stage), func(ctx context.Context) (Turn, error) {
+		turn, expired, err = s.timed(ctx, skillDeadline, func(ctx context.Context) (Turn, error) {
 			if k.Reply != nil {
 				return s.runner.Continue(ctx, request, k.Reply.Session, k.Reply.Answer)
 			}
@@ -337,23 +337,12 @@ func (s *stages) start(ctx context.Context, r Route, k Skill, lease *LocalLease)
 // passed or the Clock says it took longer, as lease.call judges a Local
 // short call, so a fake Clock can expire it without waiting.
 func (s *stages) timed(ctx context.Context, d time.Duration, call func(context.Context) (Turn, error)) (Turn, bool, error) {
-	if d == 0 {
-		turn, err := call(ctx)
-		return turn, false, err
-	}
 	callCtx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
+	start := s.options.Clock.Now()
 	turn, err := call(callCtx)
-	return turn, errors.Is(callCtx.Err(), context.DeadlineExceeded), err
-}
-
-// stageDeadline is 0 for a Stage without a deadline.
-func stageDeadline(stage string) time.Duration {
-	switch stage {
-	case "implement", "review-standards", "review-spec", "fix":
-		return skillDeadline
-	}
-	return 0
+	expired := errors.Is(callCtx.Err(), context.DeadlineExceeded) || s.options.Clock.Now().Sub(start) > d
+	return turn, expired, err
 }
 
 func (s *stages) classify(ctx context.Context, k Skill, turn Turn, expired bool, err error) (ran, error) {
@@ -490,7 +479,7 @@ func (s *stages) Short(ctx context.Context, c shortCall) (string, error) {
 		request.MaxBudgetUSD = budget
 		var turn Turn
 		var err error
-		turn, expired, err = s.timed(ctx, 0, func(ctx context.Context) (Turn, error) { return s.runner.Start(ctx, request) })
+		turn, expired, err = s.timed(ctx, shortDeadline, func(ctx context.Context) (Turn, error) { return s.runner.Start(ctx, request) })
 		return turn, err
 	})
 	switch {
