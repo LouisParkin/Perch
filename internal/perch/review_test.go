@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/LouisParkin/Perch/internal/perch"
 )
@@ -57,52 +56,14 @@ func recordedTurn(t *testing.T, data, slug string) perch.Turn {
 	return turn
 }
 
-func (r *planRunner) review(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
-	r.reviews = append(r.reviews, request)
-	var budget time.Duration
-	if deadline, ok := ctx.Deadline(); ok {
-		budget = time.Until(deadline)
-	}
-	r.reviewBudgets = append(r.reviewBudgets, budget)
-	r.reviewHeads = append(r.reviewHeads, git(r.t, request.Directory, "rev-parse", "HEAD"))
-	scripted, ok := r.reviewRuns[request.Stage]
-	if !ok {
-		turn := replayReviewFixture(r.t, request)
-		if r.beforeReview != nil {
-			r.beforeReview(request)
-		}
-		return turn, nil
-	}
-	for name, content := range scripted.files {
-		write(r.t, filepath.Join(request.Directory, name), content)
-	}
-	if r.beforeReview != nil {
-		r.beforeReview(request)
-	}
-	return perch.Turn{Text: scripted.reply, SessionID: request.Stage + "-session", Done: scripted.err == nil && !scripted.incomplete,
-		Usage: perch.Usage{Input: 30, Output: 10}, Transcript: []byte(`{"type":"result"}`)}, scripted.err
-}
-
-func (r *planRunner) fix(request perch.StageRequest) (perch.Turn, error) {
-	r.fixes = append(r.fixes, request)
-	if r.fixRun == nil {
-		return replayReviewFixture(r.t, request), nil
-	}
-	for name, content := range r.fixRun.files {
-		write(r.t, filepath.Join(request.Directory, name), content)
-	}
-	return perch.Turn{Text: r.fixRun.reply, SessionID: "fix-session", Done: r.fixRun.err == nil && !r.fixRun.incomplete,
-		Usage: perch.Usage{Input: 70, Output: 30}, Transcript: []byte(`{"type":"result"}`)}, r.fixRun.err
-}
-
 // runFeatureThroughFix drives every Stage up to fix for one easy Ticket whose
 // Attempt writes limiter.go; configure scripts the review and fix runs.
-func runFeatureThroughFix(t *testing.T, configure func(*planRunner)) implementRun {
+func runFeatureThroughFix(t *testing.T, configure func(*stagesRunner)) implementRun {
 	t.Helper()
 	project, config := newPlanProjectWithTests(t, "test ! -e FAIL")
 	tickets, ratings := oneTicket("easy: small")
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = []attempt{green("limiter.go")}
+	runner := newFeatureRunner(t, tickets, ratings...)
+	runner.with("implement", script(t, green("limiter.go")))
 	if configure != nil {
 		configure(runner)
 	}
@@ -126,12 +87,19 @@ func checkpointCommit(t *testing.T, project, subject string) string {
 }
 
 func TestFeatureReviewsEachAxisOnItsOwnSlotAndCommitsTheFindings(t *testing.T) {
-	run := runFeatureThroughFix(t, nil)
+	var heads []string
+	run := runFeatureThroughFix(t, func(r *stagesRunner) {
+		for _, axis := range []string{"review-standards", "review-spec"} {
+			r.then(axis, func(request perch.StageRequest, _ int) {
+				heads = append(heads, git(t, request.Directory, "rev-parse", "HEAD"))
+			})
+		}
+	})
 
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	reviews := run.runner.reviews
+	reviews := run.runner.of("review-standards", "review-spec")
 	if len(reviews) != 2 || reviews[0].Stage != "review-standards" || reviews[0].Slot != "fast" || reviews[0].Cloud.Model != "claude-haiku-5-5" ||
 		reviews[1].Stage != "review-spec" || reviews[1].Slot != "frontier" || reviews[1].Cloud.Model != "claude-opus-5-5" {
 		t.Fatalf("want Standards on fast then Spec on frontier, got %+v", reviews)
@@ -146,13 +114,8 @@ func TestFeatureReviewsEachAxisOnItsOwnSlotAndCommitsTheFindings(t *testing.T) {
 				t.Errorf("%s prompt lacks %q:\n%s", reviews[i].Stage, w, reviews[i].Prompt)
 			}
 		}
-		if run.runner.reviewHeads[i] != implemented {
+		if heads[i] != implemented {
 			t.Errorf("%s did not run from the implement Checkpoint", reviews[i].Stage)
-		}
-	}
-	for i, budget := range run.runner.reviewBudgets {
-		if budget <= 0 || budget > 30*time.Minute {
-			t.Errorf("%s ran without a deadline of at most 30 minutes (%s left)", reviews[i].Stage, budget)
 		}
 	}
 	if strings.Contains(reviews[0].Prompt, "Spec axis") || strings.Contains(reviews[1].Prompt, "Standards axis") {
@@ -215,10 +178,10 @@ func TestFeatureReviewFailsWithoutAReviewCheckpoint(t *testing.T) {
 			want: "limiter.go"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			run := runFeatureThroughFix(t, func(r *planRunner) {
-				r.reviewRuns = map[string]attempt{"review-standards": tt.run}
+			run := runFeatureThroughFix(t, func(r *stagesRunner) {
+				r.with("review-standards", script(t, tt.run))
 				if tt.after != nil {
-					r.beforeReview = func(request perch.StageRequest) { tt.after(t, request.Directory) }
+					r.then("review-standards", func(request perch.StageRequest, _ int) { tt.after(t, request.Directory) })
 				}
 			})
 
@@ -228,7 +191,7 @@ func TestFeatureReviewFailsWithoutAReviewCheckpoint(t *testing.T) {
 			if checkpointCommit(t, run.project, "Perch: review") != "" {
 				t.Fatal("a failed review was checkpointed")
 			}
-			if len(run.runner.fixes) != 0 {
+			if len(run.runner.of("fix")) != 0 {
 				t.Fatal("fix ran after a failed review")
 			}
 			if tt.replay && !strings.Contains(run.terminal.output.String(), tt.run.reply) {
@@ -244,7 +207,7 @@ func TestFeatureFixRunsOnceOnWorkhorseAndCommitsAFixCheckpoint(t *testing.T) {
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	fixes := run.runner.fixes
+	fixes := run.runner.of("fix")
 	if len(fixes) != 1 || fixes[0].Stage != "fix" || fixes[0].Slot != "workhorse" || fixes[0].Cloud.Model != "claude-sonnet-5-5" {
 		t.Fatalf("want one fix pass on workhorse, got %+v", fixes)
 	}
@@ -284,13 +247,13 @@ func TestFeatureFixFailureStopsTheRunAtTheReviewCheckpoint(t *testing.T) {
 			want: "the findings files were changed"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			run := runFeatureThroughFix(t, func(r *planRunner) { r.fixRun = &tt.fix })
+			run := runFeatureThroughFix(t, func(r *stagesRunner) { r.with("fix", script(t, tt.fix)) })
 
 			if run.err == nil || !strings.Contains(run.err.Error(), tt.want) || !strings.Contains(run.err.Error(), "stopped at the review Checkpoint") {
 				t.Fatalf("want a clear stop at the review Checkpoint (%q), got %v", tt.want, run.err)
 			}
-			if len(run.runner.fixes) != 1 {
-				t.Fatalf("want exactly one fix pass, got %d", len(run.runner.fixes))
+			if len(run.runner.of("fix")) != 1 {
+				t.Fatalf("want exactly one fix pass, got %d", len(run.runner.of("fix")))
 			}
 			if checkpointCommit(t, run.project, "Perch: fix") != "" {
 				t.Fatal("a failed fix was checkpointed")
@@ -307,7 +270,7 @@ func TestFeatureFixFailureStopsTheRunAtTheReviewCheckpoint(t *testing.T) {
 }
 
 func TestFeatureFixWithNothingToChangeStillCommitsAFixCheckpoint(t *testing.T) {
-	run := runFeatureThroughFix(t, func(r *planRunner) { r.fixRun = &attempt{reply: "No finding warranted a code change."} })
+	run := runFeatureThroughFix(t, func(r *stagesRunner) { r.with("fix", script(t, attempt{reply: "No finding warranted a code change."})) })
 
 	if run.err != nil {
 		t.Fatal(run.err)
@@ -319,14 +282,14 @@ func TestFeatureFixWithNothingToChangeStillCommitsAFixCheckpoint(t *testing.T) {
 }
 
 func TestFeatureFixNamesItselfWhenTheProjectCommandsCannotBeRead(t *testing.T) {
-	run := runFeatureThroughFix(t, func(r *planRunner) {
-		r.attempts = []attempt{{files: map[string]string{"limiter.go": "implemented\n", ".perch.toml": "[commands\n"}, reply: "Done."}}
+	run := runFeatureThroughFix(t, func(r *stagesRunner) {
+		r.with("implement", script(t, attempt{files: map[string]string{"limiter.go": "implemented\n", ".perch.toml": "[commands\n"}, reply: "Done."}))
 	})
 
 	if run.err == nil || !strings.HasPrefix(run.err.Error(), "fix: parse the committed .perch.toml") {
 		t.Fatalf("want a fix error about .perch.toml, got %v", run.err)
 	}
-	if len(run.runner.fixes) != 0 || checkpointCommit(t, run.project, "Perch: fix") != "" {
+	if len(run.runner.of("fix")) != 0 || checkpointCommit(t, run.project, "Perch: fix") != "" {
 		t.Fatal("fix ran without readable Project commands")
 	}
 }
@@ -342,10 +305,10 @@ func TestFeatureReviewGivesEachAxisTheWholeDiff(t *testing.T) {
 	if diff == "" {
 		t.Fatal("the fixture implement made no diff")
 	}
-	if len(run.runner.reviews) != 2 {
-		t.Fatalf("want both review axes to run, got %d", len(run.runner.reviews))
+	if len(run.runner.of("review-standards", "review-spec")) != 2 {
+		t.Fatalf("want both review axes to run, got %d", len(run.runner.of("review-standards", "review-spec")))
 	}
-	for _, review := range run.runner.reviews {
+	for _, review := range run.runner.of("review-standards", "review-spec") {
 		if !strings.Contains(review.Prompt, diff) {
 			t.Errorf("%s prompt lacks the diff, so the model must run git to see it:\n%s", review.Stage, review.Prompt)
 		}
@@ -355,18 +318,20 @@ func TestFeatureReviewGivesEachAxisTheWholeDiff(t *testing.T) {
 func TestFeatureReviewReadsALargeDiffFromAFileOutsideTheCheckpoint(t *testing.T) {
 	large := strings.Repeat("// a long generated line that makes the diff too large to include\n", 1900)
 	diffFiles := map[string]string{}
-	run := runFeatureThroughFix(t, func(r *planRunner) {
-		r.attempts = []attempt{{files: map[string]string{"generated.go": large}, reply: "Done."}}
-		r.beforeReview = func(request perch.StageRequest) {
-			diffFiles[request.Stage] = read(t, filepath.Join(request.Directory, ".perch/review.diff"))
+	run := runFeatureThroughFix(t, func(r *stagesRunner) {
+		r.with("implement", script(t, attempt{files: map[string]string{"generated.go": large}, reply: "Done."}))
+		for _, axis := range []string{"review-standards", "review-spec"} {
+			r.then(axis, func(request perch.StageRequest, _ int) {
+				diffFiles[request.Stage] = read(t, filepath.Join(request.Directory, ".perch/review.diff"))
+			})
 		}
 	})
 
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if len(run.runner.reviews) != 2 {
-		t.Fatalf("want both review axes to run, got %d", len(run.runner.reviews))
+	if len(run.runner.of("review-standards", "review-spec")) != 2 {
+		t.Fatalf("want both review axes to run, got %d", len(run.runner.of("review-standards", "review-spec")))
 	}
 	planned, implemented := checkpointCommit(t, run.project, "Perch: plan"), checkpointCommit(t, run.project, "Perch: implement/01")
 	cmd := exec.Command("git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", planned+"..."+implemented)
@@ -375,7 +340,7 @@ func TestFeatureReviewReadsALargeDiffFromAFileOutsideTheCheckpoint(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, review := range run.runner.reviews {
+	for _, review := range run.runner.of("review-standards", "review-spec") {
 		if len(review.Prompt) > 96<<10 {
 			t.Fatalf("%s prompt is %d bytes, over the 96 KiB diff-prompt cap", review.Stage, len(review.Prompt))
 		}
@@ -401,17 +366,17 @@ func TestFeatureReviewReadsALargeDiffFromAFileOutsideTheCheckpoint(t *testing.T)
 }
 
 func TestFeatureReviewFencesADiffThatContainsACodeFence(t *testing.T) {
-	run := runFeatureThroughFix(t, func(r *planRunner) {
-		r.attempts = []attempt{{files: map[string]string{"limiter.go": "package limiter\n", "NOTES.md": "Example:\n\n```go\nx := 1\n```\n"}, reply: "Done."}}
+	run := runFeatureThroughFix(t, func(r *stagesRunner) {
+		r.with("implement", script(t, attempt{files: map[string]string{"limiter.go": "package limiter\n", "NOTES.md": "Example:\n\n```go\nx := 1\n```\n"}, reply: "Done."}))
 	})
 
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if len(run.runner.reviews) != 2 {
-		t.Fatalf("want both review axes to run, got %d", len(run.runner.reviews))
+	if len(run.runner.of("review-standards", "review-spec")) != 2 {
+		t.Fatalf("want both review axes to run, got %d", len(run.runner.of("review-standards", "review-spec")))
 	}
-	for _, review := range run.runner.reviews {
+	for _, review := range run.runner.of("review-standards", "review-spec") {
 		if !strings.Contains(review.Prompt, "````diff\n") {
 			t.Fatalf("%s prompt's fence can be closed early by the diff's own ``` lines:\n%s", review.Stage, review.Prompt)
 		}

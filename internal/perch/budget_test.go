@@ -15,7 +15,7 @@ import (
 
 // pricedSession prices every slot at $1000 per million tokens, so a token
 // costs $0.001: grill, spec, plan and rate cost $0.161 together, and each
-// implement Attempt $0.15 (see planRunner and the spec fixtures' usage).
+// implement Attempt $0.15 (see writesTickets, rates, script and the spec fixtures' usage).
 func pricedSession(t *testing.T, cap string) session {
 	s := newSession(t)
 	const price = "input_price = 1000.0\noutput_price = 1000.0\n"
@@ -30,8 +30,8 @@ func pricedSession(t *testing.T, cap string) session {
 func TestFeaturePausesAtTheSpendingCapWithoutAStrikeAndResumes(t *testing.T) {
 	s := pricedSession(t, "0.2")
 	tickets, ratings := oneTicket("easy: small")
-	first := newPlanRunner(t, tickets, ratings...)
-	first.attempts = []attempt{red()}
+	first := newFeatureRunner(t, tickets, ratings...)
+	first.with("implement", script(t, red()))
 	terminal, err := s.execute(context.Background(), first, append(throughPlan, "stop"), "feature", "Add rate limiting")
 
 	if err == nil || !strings.Contains(err.Error(), "spending cap") {
@@ -41,8 +41,8 @@ func TestFeaturePausesAtTheSpendingCapWithoutAStrikeAndResumes(t *testing.T) {
 		t.Fatalf("the developer was not asked at the cap:\n%s", terminal.output.String())
 	}
 
-	second := newPlanRunner(t, tickets, ratings...)
-	second.attempts = []attempt{green("limiter.go")}
+	second := newFeatureRunner(t, tickets, ratings...)
+	second.with("implement", script(t, green("limiter.go")))
 	terminal, err = s.execute(context.Background(), second, []string{"raise 1000", "/approve"}, "resume")
 
 	if err != nil {
@@ -52,7 +52,7 @@ func TestFeaturePausesAtTheSpendingCapWithoutAStrikeAndResumes(t *testing.T) {
 	if !strings.Contains(output, "Spending cap of $0.20 reached") {
 		t.Fatalf("resume did not ask about the cap again:\n%s", output)
 	}
-	if got := slots(second.implements); got != "workhorse" {
+	if got := slots(second.of("implement")); got != "workhorse" {
 		t.Fatalf("want the Ticket to stay on workhorse, got %s", got)
 	}
 	if got := runLedger(t, s.project).Escalations; len(got) != 1 || got[0].Attempt != 1 ||
@@ -75,7 +75,7 @@ func TestFeatureRejectsAnUnpricedCloudSlotUpFront(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newSession(t)
 			write(t, s.config, tt.config+"[skills]\ndirectory = \"/fixture/skills\"\n")
-			runner := newPlanRunner(t, nil)
+			runner := newFeatureRunner(t, nil)
 
 			_, err := s.execute(context.Background(), runner, throughPlan, "feature", "Add rate limiting")
 
@@ -97,21 +97,21 @@ func budgetStop() attempt {
 func TestFeatureRerunsAnAttemptStoppedAtTheBackstopAfterARaise(t *testing.T) {
 	s := pricedSession(t, "5")
 	tickets, ratings := oneTicket("easy: small")
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = []attempt{budgetStop(), red(), green("limiter.go")}
+	runner := newFeatureRunner(t, tickets, ratings...)
+	runner.with("implement", script(t, budgetStop(), red(), green("limiter.go")))
 
 	_, err := s.execute(context.Background(), runner, append(throughPlan, "raise 6", "raise 1000", "/approve"), "feature", "Add rate limiting")
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := slots(runner.implements); got != "workhorse,workhorse,workhorse" {
+	if got := slots(runner.of("implement")); got != "workhorse,workhorse,workhorse" {
 		t.Fatalf("want the stopped Attempt rerun on workhorse without a strike, got %s", got)
 	}
 	if got := runLedger(t, s.project).Escalations; len(got) != 1 || got[0].Slot != "workhorse" || got[0].Attempt != 1 {
 		t.Fatalf("want the rerun to be workhorse Attempt 1, got %+v", got)
 	}
-	if got := runner.implements[1].MaxBudgetUSD; got < 5.6889 || got > 5.6891 {
+	if got := runner.of("implement")[1].MaxBudgetUSD; got < 5.6889 || got > 5.6891 {
 		t.Fatalf("want --max-budget-usd at the remaining $5.689 of the raised cap, got %v", got)
 	}
 	if tree := git(t, s.project, "ls-tree", "-r", "--name-only", "perch/add-rate-limiting"); strings.Contains(tree, "debris.txt") {
@@ -121,12 +121,12 @@ func TestFeatureRerunsAnAttemptStoppedAtTheBackstopAfterARaise(t *testing.T) {
 
 func TestFeatureRecordsTheGrillsSpendingCapQuestionButNeverSendsItToClaude(t *testing.T) {
 	s := pricedSession(t, "0.001")
-	if _, err := s.execute(context.Background(), newPlanRunner(t, twoTickets()),
+	if _, err := s.execute(context.Background(), newFeatureRunner(t, twoTickets()),
 		[]string{"Use a per-client limit.", "stop"}, "feature", "Add rate limiting"); err == nil || !strings.Contains(err.Error(), "spending cap") {
 		t.Fatalf("want the grill paused at the spending cap, got %v", err)
 	}
 
-	runner := newPlanRunner(t, twoTickets())
+	runner := newFeatureRunner(t, twoTickets())
 	grill := runner.spec.grill.(*replayRunner)
 	_, _ = s.execute(context.Background(), runner, []string{"raise 1000", "Use a per-client limit.", "/approve"}, "resume")
 

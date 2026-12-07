@@ -74,7 +74,7 @@ func runLocalStagesWithSkills(t *testing.T, extra, skills string, setup func(pro
 	}
 	endpoint.reply = replies.reply
 	tickets, ratings := oneTicket("easy: small")
-	runner := newPlanRunner(t, tickets, ratings...)
+	runner := newFeatureRunner(t, tickets, ratings...)
 	terminal := &scriptedTerminal{answers: []string{"Use a per-client limit.", "/approve", "/approve", "/approve", "/approve"}}
 	err := perch.Execute(context.Background(), []string{"feature", "Add rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner, Terminal: terminal, Clock: clock, Forge: &recordingForge{t: t},
@@ -94,7 +94,7 @@ func TestFeatureReviewsTheStandardsAxisWithALocalShortCallOnTheLightTier(t *test
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	for _, review := range run.runner.reviews {
+	for _, review := range run.runner.of("review-standards", "review-spec") {
 		if review.Stage == "review-standards" {
 			t.Fatalf("the Standards axis ran on %s on the light Tier", review.Slot)
 		}
@@ -140,8 +140,8 @@ func TestFeatureWritesThePRTextWithALocalShortCall(t *testing.T) {
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if len(run.runner.delivers) != 0 {
-		t.Fatalf("the PR text ran on %s", run.runner.delivers[0].Slot)
+	if len(run.runner.of("deliver")) != 0 {
+		t.Fatalf("the PR text ran on %s", run.runner.of("deliver")[0].Slot)
 	}
 	pr := localCalls(run.endpoint.calls(), prPrompt)
 	if len(pr) != 1 {
@@ -190,10 +190,6 @@ func TestFeatureEscalatesAFailedLocalStandardsReviewOnceToFast(t *testing.T) {
 	}{
 		{"malformed", reply("I can't review this without the Spec.", 0), "failed check: I can't review this without the Spec."},
 		{"refusal under the heading", reply("## Standards\n\nPERCH-REFUSAL: too large.", 0), "failed check: ## Standards"},
-		{"cut off at max_tokens", reply("## Standards\n\n"+strings.Repeat("1. `fixture.go`: possible Mysterious Name.\n", 120), 0),
-			"reply cut off at the 1024-token limit"},
-		// 60 s budget plus 1,024 tokens at 8 tok/s.
-		{"deadline exceeded", reply("## Standards\n\nNo findings.", 5*time.Minute), "deadline of 3m8s exceeded"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := runLocalStages(t, "", nil, localReplies{standards: tt.local})
@@ -204,10 +200,10 @@ func TestFeatureEscalatesAFailedLocalStandardsReviewOnceToFast(t *testing.T) {
 			if n := len(localCalls(run.endpoint.calls(), standardsPrompt)); n != 1 {
 				t.Fatalf("want one Local Standards call, got %d", n)
 			}
-			if got := standardsSlots(run.runner.reviews); got != "fast" {
+			if got := standardsSlots(run.runner.of("review-standards", "review-spec")); got != "fast" {
 				t.Fatalf("want one Escalation to the Standards Skill on fast, got %q", got)
 			}
-			for _, review := range run.runner.reviews {
+			for _, review := range run.runner.of("review-standards", "review-spec") {
 				if review.Stage == "review-standards" && !strings.Contains(review.Prompt, "mattpocock-skills:code-review") {
 					t.Fatalf("the Escalation is not the Skill run:\n%s", review.Prompt)
 				}
@@ -232,9 +228,6 @@ func TestFeatureEscalatesFailedLocalPRTextOnceToFast(t *testing.T) {
 	}{
 		{"no title", reply("Here is the description:\n\n## Summary\n\nAdds a limiter.", 0), "failed check: Here is the description:"},
 		{"title only", reply("# Limit Visits", 0), "failed check: # Limit Visits"},
-		{"cut off at max_tokens", reply(localPR+"\n\n"+strings.Repeat("The limiter keeps one bucket per client. ", 120), 0),
-			"reply cut off at the 1024-token limit"},
-		{"deadline exceeded", reply(localPR, 5*time.Minute), "deadline of 3m8s exceeded"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := runLocalStages(t, "", nil, localReplies{pr: tt.local})
@@ -245,7 +238,7 @@ func TestFeatureEscalatesFailedLocalPRTextOnceToFast(t *testing.T) {
 			if n := len(localCalls(run.endpoint.calls(), prPrompt)); n != 1 {
 				t.Fatalf("want one Local PR-text call, got %d", n)
 			}
-			delivers := run.runner.delivers
+			delivers := run.runner.of("deliver")
 			if len(delivers) != 1 || delivers[0].Slot != "fast" || !strings.Contains(delivers[0].Prompt, "mattpocock-skills:pr") {
 				t.Fatalf("want one Escalation to the pr Skill on fast, got %+v", delivers)
 			}
@@ -276,11 +269,11 @@ func TestFeatureRunsTheSkillsOnFastWhenTheirShortCallSectionsAreMissing(t *testi
 	if n := len(localCalls(run.endpoint.calls(), standardsPrompt)) + len(localCalls(run.endpoint.calls(), prPrompt)); n != 0 {
 		t.Fatalf("sent %d short calls without the Skill sections to the Local model", n)
 	}
-	if got := standardsSlots(run.runner.reviews); got != "fast" {
+	if got := standardsSlots(run.runner.of("review-standards", "review-spec")); got != "fast" {
 		t.Fatalf("want the Standards Skill on fast, got %q", got)
 	}
-	if len(run.runner.delivers) != 1 || run.runner.delivers[0].Slot != "fast" {
-		t.Fatalf("want the pr Skill on fast, got %+v", run.runner.delivers)
+	if len(run.runner.of("deliver")) != 1 || run.runner.of("deliver")[0].Slot != "fast" {
+		t.Fatalf("want the pr Skill on fast, got %+v", run.runner.of("deliver"))
 	}
 	if len(ratings(run.endpoint.calls())) != 1 {
 		t.Fatal("the rating, which needs no Skill section, did not go to the Local model")

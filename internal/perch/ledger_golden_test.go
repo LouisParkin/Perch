@@ -38,7 +38,7 @@ func (r tickingRunner) Continue(ctx context.Context, request perch.StageRequest,
 type goldenRun struct {
 	args    []string
 	answers []string
-	runner  func() *planRunner
+	runner  func(t *testing.T) *stagesRunner
 	failure string
 }
 
@@ -70,15 +70,15 @@ func TestFeatureStateMatchesTheGolden(t *testing.T) {
 			},
 			runs: []goldenRun{
 				{args: []string{"feature", "Add rate limiting"}, answers: append(throughPlan, "stop"), failure: "spending cap reached",
-					runner: func() *planRunner {
-						r := newPlanRunner(nil, twoTickets(), "easy: small")
-						r.attempts = []attempt{red(), red()}
+					runner: func(t *testing.T) *stagesRunner {
+						r := newFeatureRunner(t, twoTickets(), "easy: small")
+						r.with("implement", script(t, red(), red()))
 						return r
 					}},
 				{args: []string{"resume"}, answers: []string{"raise 1000", "/approve"},
-					runner: func() *planRunner {
-						r := newPlanRunner(nil, twoTickets())
-						r.attempts = []attempt{green("limiter.go"), green("handler.go")}
+					runner: func(t *testing.T) *stagesRunner {
+						r := newFeatureRunner(t, twoTickets())
+						r.with("implement", script(t, green("limiter.go"), green("handler.go")))
 						return r
 					}},
 			},
@@ -96,14 +96,14 @@ func TestFeatureStateMatchesTheGolden(t *testing.T) {
 			runs: []goldenRun{
 				{args: []string{"feature", "Add rate limiting"},
 					answers: append(append([]string{}, throughPlan...), "raise 1000", "another attempt", "/approve"),
-					runner: func() *planRunner {
-						r := newPlanRunner(nil, twoTickets())
-						r.attempts = []attempt{red(), red(), budgetStop(), green("limiter.go"), noOp(), green("handler.go")}
-						r.after = func(request perch.StageRequest) {
+					runner: func(t *testing.T) *stagesRunner {
+						r := newFeatureRunner(t, twoTickets())
+						r.with("implement", script(t, red(), red(), budgetStop(), green("limiter.go"), noOp(), green("handler.go")))
+						r.then("plan", func(request perch.StageRequest, _ int) {
 							if request.Slot == "local" {
-								write(r.t, filepath.Join(request.Directory, ".scratch/add-rate-limiting/issues/01-limiter.md"), "no heading\n")
+								write(t, filepath.Join(request.Directory, ".scratch/add-rate-limiting/issues/01-limiter.md"), "no heading\n")
 							}
-						}
+						})
 						return r
 					}},
 			},
@@ -124,8 +124,7 @@ func TestFeatureStateMatchesTheGolden(t *testing.T) {
 			replacer := strings.NewReplacer(project, "<project>", endpoint.url, "<endpoint>")
 			normalize := func(s string) string { return commitID.ReplaceAllString(replacer.Replace(s), "<commit>") }
 			for i, run := range tt.runs {
-				runner := run.runner()
-				runner.t, runner.spec.t, runner.spec.grill.(*replayRunner).t = t, t, t
+				runner := run.runner(t)
 				terminal := &scriptedTerminal{answers: run.answers}
 				err := perch.Execute(context.Background(), run.args, perch.Options{
 					Directory: project, ConfigFile: config, Runner: tickingRunner{runner, clock}, Terminal: terminal, Clock: clock,

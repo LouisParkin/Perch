@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 )
 
 // fixStage makes one Perch-owned pass over the review findings on
 // workhorse. It never retries or escalates (#8): a failed pass stops the Run
 // at the review Checkpoint.
-func fixStage(ctx context.Context, config machineConfig, request StageRequest, options Options, ledger *Ledger, redact func(string) string) error {
-	worktree := request.Directory
+func fixStage(ctx context.Context, s *stages) error {
+	worktree := s.worktree()
 	project, err := readProjectConfig(worktree)
 	if err != nil {
 		return fmt.Errorf("fix: %w", err)
@@ -20,63 +19,31 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 	if test == "" {
 		return fmt.Errorf("fix: configure commands.test in the committed .perch.toml")
 	}
-	reviewed, err := gitCommand(ctx, worktree, "rev-parse", "HEAD")
+	record := worktreeCheckpoints(worktree)
+	standards, spec := record.scratch("review-standards.md"), record.scratch("review-spec.md")
+	deadline := testDeadline(s.options)
+	_, err = s.Run(ctx, Skill{Stage: "fix", Allowed: allowed,
+		Prompt: fmt.Sprintf("Make one pass over the review findings in %s and %s.\n"+
+			"Address each finding that warrants a code change; leave both findings files unchanged.\n"+
+			"The approved Spec is %s.\n"+
+			"Perch runs the Project's tests with `%s` after you finish and makes the Checkpoint.",
+			standards, spec, record.scratch("spec.md"), test),
+		Check: func(ctx context.Context, _ Turn) error {
+			if changed, err := gitStdout(ctx, worktree, "status", "--porcelain", "--", standards, spec); err != nil {
+				return fatal(err)
+			} else if changed != "" {
+				return errors.New("the findings files were changed")
+			}
+			if passed, expired := runProjectTests(ctx, worktree, test, deadline); expired {
+				return fmt.Errorf("tests exceeded the deadline of %s when Perch ran them", deadline)
+			} else if !passed {
+				return errors.New("tests failed when Perch ran them")
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		return err
 	}
-	record := worktreeCheckpoints(worktree)
-	standards, spec := record.scratch("review-standards.md"), record.scratch("review-spec.md")
-	run := request
-	// fix takes the same slot in every column.
-	r := route(Call{Stage: "fix"}, localRouting{})
-	run.Stage, run.Slot, run.Cloud = "fix", r.Slot, config.slot(r.Slot)
-	run.ConfigDirectory = filepath.Join(filepath.Dir(request.ConfigDirectory), "fix")
-	run.AllowedCommands = allowed
-	run.transcript = "fix-001"
-	run.Prompt = fmt.Sprintf("Make one pass over the review findings in %s and %s.\n"+
-		"Address each finding that warrants a code change; leave both findings files unchanged.\n"+
-		"The approved Spec is %s.\n"+
-		"Perch runs the Project's tests with `%s` after you finish and makes the Checkpoint.",
-		standards, spec, record.scratch("spec.md"), test)
-	runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
-	turn, runErr := options.Runner.Start(runCtx, run)
-	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
-	cancel()
-	if ledgerFailed(runErr) {
-		return runErr
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	reason := ""
-	switch {
-	case expired:
-		reason = fmt.Sprintf("deadline of %s exceeded", attemptDeadline)
-	case runErr != nil:
-		reason = "the Stage runner failed: " + redact(runErr.Error())
-	case !turn.Done:
-		reason = "incomplete turn"
-	}
-	if reason == "" {
-		if changed, err := gitStdout(ctx, worktree, "status", "--porcelain", "--", standards, spec); err != nil {
-			return err
-		} else if changed != "" {
-			reason = "the findings files were changed"
-		} else if passed, expired := runProjectTests(ctx, worktree, test, testDeadline(options)); expired {
-			reason = fmt.Sprintf("tests exceeded the deadline of %s when Perch ran them", testDeadline(options))
-		} else if !passed {
-			reason = "tests failed when Perch ran them"
-		}
-	}
-	if reason != "" {
-		if err := resetToCheckpoint(ctx, worktree, reviewed); err != nil {
-			return err
-		}
-		return fmt.Errorf("fix: %s; the Run stopped at the review Checkpoint in %s", reason, worktree)
-	}
-	if err := record.mark(ctx, "fix"); err != nil {
-		return err
-	}
-	return options.Terminal.Show(ledger.Report(Scope{Stage: "fix"}).Lines +
-		fmt.Sprintf("Checkpoint: perch/%s (fix).\n", filepath.Base(worktree)))
+	return s.Mark(ctx, "fix")
 }

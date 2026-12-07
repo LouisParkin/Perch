@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -26,9 +27,23 @@ const pricedConfig = "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_AP
 const listPricedConfig = "[cloud]\nauth = \"api-key\"\napi_key_env = \"PERCH_TEST_API_KEY\"\n" +
 	"[slots.frontier]\nmodel = \"claude-opus-5-5\"\n[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\n[slots.fast]\nmodel = \"claude-haiku-5-5\"\n"
 
-type ledgerClock struct{ now time.Time }
+// ledgerClock is a Clock the tests advance, from any goroutine.
+type ledgerClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
 
-func (c *ledgerClock) Now() time.Time { return c.now }
+func (c *ledgerClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *ledgerClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
 
 type ledgerFixture struct {
 	t        *testing.T
@@ -113,7 +128,7 @@ func (f *ledgerFixture) charge(c call) (Turn, error) {
 	return f.ledger.Charge(context.Background(), Charge{Stage: c.stage, Route: Route{Slot: c.slot, Label: label}, Short: c.short, Transcript: name},
 		func(budget float64) (Turn, error) {
 			f.budgets = append(f.budgets, budget)
-			f.clock.now = f.clock.now.Add(c.took)
+			f.clock.advance(c.took)
 			return Turn{Text: "reply", Usage: c.usage, Transcript: []byte(`{"type":"result"}`)}, c.err
 		})
 }
@@ -280,7 +295,7 @@ func TestLedgerReports(t *testing.T) {
 						t.Fatal(err)
 					}
 				default:
-					f.clock.now = f.clock.now.Add(s.wait)
+					f.clock.advance(s.wait)
 				}
 			}
 
@@ -446,5 +461,26 @@ func TestLedgerFailsFatallyWhenItCannotWrite(t *testing.T) {
 
 	if !ledgerFailed(err) {
 		t.Fatalf("want a ledgerError, got %v", err)
+	}
+}
+
+func TestLedgerRefusesAChargeWithoutATranscriptName(t *testing.T) {
+	f := newLedgerFixture(t, pricedConfig, 1000)
+	if _, err := f.charge(call{stage: "fix", slot: "workhorse", usage: tokens(10, 10), transcript: "fix-001"}); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+
+	_, err := f.ledger.Charge(context.Background(), Charge{Stage: "fix", Route: Route{Slot: "workhorse", Label: "workhorse"}},
+		func(float64) (Turn, error) { called = true; return Turn{Transcript: []byte("unnamed")}, nil })
+
+	if !ledgerFailed(err) || called {
+		t.Fatalf("want a ledgerError before the call, got %v (called: %v)", err, called)
+	}
+	if _, err := os.Stat(filepath.Join(f.runDir, ".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("an unnamed transcript was written: %v", err)
+	}
+	if f.state.Calls != 1 {
+		t.Fatalf("the refused call was counted: %d calls", f.state.Calls)
 	}
 }
