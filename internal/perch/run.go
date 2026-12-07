@@ -30,11 +30,11 @@ type runState struct {
 	// Exhausted is the Ticket that failed at the top of the Escalation ladder,
 	// saved so resume asks the developer before paying for another Attempt.
 	Exhausted *attemptPosition `json:"exhausted,omitempty"`
-	// Tier is the snapshot the Run took when it started.
-	Tier       string         `json:"tier"`
-	Local      *localSnapshot `json:"local,omitempty"`
-	LocalCalls int            `json:"local_calls"`
-	LocalUsage Usage          `json:"local_usage"`
+	// Tier is the Tier the Run measured when it started.
+	Tier       string           `json:"tier"`
+	Local      *tierMeasurement `json:"local,omitempty"`
+	LocalCalls int              `json:"local_calls"`
+	LocalUsage Usage            `json:"local_usage"`
 }
 
 type exchange struct {

@@ -138,9 +138,9 @@ func prCall(ctx context.Context, skills, worktree, base string) (shortCall, bool
 
 // draftPRText has pr.md written, by a Local short call when the Router
 // allows, else by the pr Skill on fast, and returns it with its report.
-func draftPRText(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string, base string) (string, string, error) {
+func draftPRText(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, redact func(string) string, base string) (string, string, error) {
 	worktree := request.Directory
-	short := newShortCalls(config, options, request, runDir, state, redact)
+	short := newShortCalls(config, local, options, request, runDir, state, redact)
 	done, err := prOnLocal(ctx, short, worktree, base)
 	if err != nil {
 		return "", "", err
@@ -183,7 +183,7 @@ func draftPRText(ctx context.Context, config machineConfig, request StageRequest
 // the developer's approval, pushes the Run's branch and has the Forge ensure
 // a draft pull request. The Checkpoint follows the PR, so it can record the
 // URL, and is pushed too.
-func deliverStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
+func deliverStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
 	worktree := request.Directory
 	slug := filepath.Base(worktree)
 	branch := "perch/" + slug
@@ -196,7 +196,7 @@ func deliverStage(ctx context.Context, config machineConfig, request StageReques
 	if baseBranch == "" {
 		return fmt.Errorf("deliver: the start Checkpoint records no base branch")
 	}
-	text, report, err := draftPRText(ctx, config, request, options, runDir, state, redact, base)
+	text, report, err := draftPRText(ctx, config, local, request, options, runDir, state, redact, base)
 	if err != nil {
 		return err
 	}

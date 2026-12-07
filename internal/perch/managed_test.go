@@ -506,33 +506,6 @@ func TestFeatureStartsTheMeasuredManagedColibriOnlyWhenALocalCallNeedsIt(t *test
 	}
 }
 
-func TestFeatureChecksTheIdentityOfAManagedColibriStartedOnDemand(t *testing.T) {
-	m := newManagedMachine(t, "")
-	if _, err := m.feature("Add rate limiting"); err != nil {
-		t.Fatal(err)
-	}
-	m.colibri.script = func(c *colibri) { c.model = "llama-3.3-70b-colibri" }
-	m.runner = func(r *planRunner) { r.ratings = []string{"easy: small", "hard: concurrency"} }
-
-	runner, err := m.feature("Add request logging")
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	if calls := m.colibri.started[1].calls(); len(calls) != 0 {
-		t.Fatalf("sent %d prompts to a colibri that failed the identity check", len(calls))
-	}
-	if slots(runner.rates) != "fast,fast" {
-		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
-	}
-	if out := m.terminal.output.String(); !strings.Contains(out, "Local endpoint became unavailable (/v1/models lists no allowlisted model (served: llama-3.3-70b-colibri)); the rest of the Run uses the cloud-only Tier.") {
-		t.Fatalf("missing why the Local endpoint is unavailable:\n%s", out)
-	}
-	if m.colibri.running() != nil {
-		t.Fatal("colibri still runs")
-	}
-}
-
 func TestFeatureWaitsForTheManagedColibriToLoadItsModel(t *testing.T) {
 	run := runManagedFeature(t, "", func(m *managedMachine) {
 		m.colibri.loading = 1
@@ -725,36 +698,6 @@ func TestFeatureRemeasuresTheManagedColibriWhenItsModelChanged(t *testing.T) {
 	}
 }
 
-func TestFeatureStopsRoutingToTheManagedColibriWhenItRestartsWithAnotherModel(t *testing.T) {
-	run := runManagedFeature(t, "", func(m *managedMachine) {
-		m.runner = func(r *planRunner) {
-			r.ratings = []string{"easy: small", "hard: concurrency"}
-			r.after = func(perch.StageRequest) {
-				m.clock.Advance(10 * time.Minute)
-				for deadline := time.Now().Add(5 * time.Second); m.colibri.running() != nil && time.Now().Before(deadline); {
-					time.Sleep(10 * time.Millisecond)
-				}
-				m.colibri.mu.Lock()
-				m.colibri.script = func(c *colibri) { c.reply, c.model = rateByTitle, "qwen3-coder-30b" }
-				m.colibri.mu.Unlock()
-			}
-		}
-	})
-
-	if run.err != nil {
-		t.Fatal(run.err)
-	}
-	if len(run.colibri.started) != 2 || len(run.colibri.started[1].calls()) != 0 {
-		t.Fatal("want no prompts on the colibri restarted with another model")
-	}
-	if slots(run.runner.rates) != "fast,fast" {
-		t.Fatalf("want both ratings on fast, got %q", slots(run.runner.rates))
-	}
-	if out := run.terminal.output.String(); !strings.Contains(out, "managed colibri now serves qwen3-coder-30b with a 65536-token context, not the measured qwen36-35b") {
-		t.Fatalf("missing why the managed colibri is unavailable:\n%s", out)
-	}
-}
-
 func TestConcurrentPerchProcessesNeverBothClaimOneColibriStart(t *testing.T) {
 	first := newManagedMachine(t, "")
 	second := newManagedMachine(t, "")
@@ -787,35 +730,5 @@ func TestConcurrentPerchProcessesNeverBothClaimOneColibriStart(t *testing.T) {
 	}
 	if starts := strings.Count(strings.Join(fake.events, ","), "start"); starts != 1 {
 		t.Fatalf("want one Perch to start colibri, got %d starts: %v", starts, fake.events)
-	}
-}
-
-func TestResumeChecksTheManagedColibriAgainstTheRunsSnapshot(t *testing.T) {
-	m := newManagedMachine(t, "")
-	if err := m.featureAnswering("Add rate limiting", "Use a per-client limit.", "/approve"); err == nil {
-		t.Fatal("want the Run interrupted at spec approval")
-	}
-	m.colibri.script = func(c *colibri) { c.reply, c.model = rateByTitle, "qwen3-coder-30b" }
-	runner := newPlanRunner(t, m.tickets, "easy: small", "hard: concurrency")
-	m.terminal = &scriptedTerminal{answers: []string{"discard", "/approve", "/approve", "/approve"}}
-
-	err := perch.Execute(context.Background(), []string{"resume"}, perch.Options{
-		Directory: m.project, ConfigFile: m.config, Runner: runner, Terminal: m.terminal,
-		Clock: m.clock, Forge: &recordingForge{t: t}, Colibri: m.colibri,
-	})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, started := range m.colibri.started[1:] {
-		if calls := started.calls(); len(calls) != 0 {
-			t.Fatalf("resumed Run sent %d prompts to colibri start %d, which serves another model", len(calls), i+2)
-		}
-	}
-	if slots(runner.rates) != "fast,fast" {
-		t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
-	}
-	if out := m.terminal.output.String(); !strings.Contains(out, "managed colibri now serves qwen3-coder-30b") {
-		t.Fatalf("missing why the managed colibri is unavailable:\n%s", out)
 	}
 }

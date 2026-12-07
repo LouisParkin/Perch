@@ -119,7 +119,7 @@ func runProjectTests(ctx context.Context, worktree, test string, deadline time.D
 
 // implementStage implements each Ticket test-first, one at a time, climbing
 // the Escalation ladder when an Attempt fails (#8, ADR-0005).
-func implementStage(ctx context.Context, config machineConfig, request StageRequest, options Options, runDir string, state *runState, progress history, redact func(string) string) error {
+func implementStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, progress history, redact func(string) string) error {
 	claude := filepath.Dir(request.ConfigDirectory)
 	worktree := request.Directory
 	stateFile := filepath.Join(runDir, "state.json")
@@ -191,12 +191,11 @@ func implementStage(ctx context.Context, config machineConfig, request StageRequ
 				var lease *LocalLease
 				release := func() {}
 				if slot == routeLocal {
-					if lease, release, err = localLease(ctx, config, options, state, redact); err != nil {
+					if lease, release, err = local.lease(ctx); err != nil {
 						return err
 					}
 					if lease == nil {
 						slot, atSlot = nextSlot(slot), 0
-						release = func() {}
 					}
 				}
 				atSlot++

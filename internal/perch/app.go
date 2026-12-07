@@ -93,22 +93,9 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		}
 		defer unlock()
 	}
-	// A resumed Run keeps its Tier snapshot; one that lost state.json takes a new one.
-	if state.Tier == "" {
-		snapshot, err := snapshotTier(ctx, config, options, redact)
-		if err != nil {
-			return err
-		}
-		state.Tier, state.Local = snapshot.Tier, snapshot.Local
-	} else if state.Local != nil && state.Local.Unavailable == "" && config.Local == nil {
-		state.Local.Unavailable = "the machine config no longer has a Local endpoint"
-		if err := options.Terminal.Show("Local endpoint: " + state.Local.Unavailable + "; this Run uses the cloud-only Tier.\n"); err != nil {
-			return err
-		}
-	} else if state.Local != nil && state.Local.Unavailable == "" && config.Local != nil {
-		if err := checkResumedSnapshot(ctx, config, state.Local, options, redact); err != nil {
-			return err
-		}
+	local, err := openTier(ctx, config, options, redact, &state)
+	if err != nil {
+		return err
 	}
 	if err := saveState(stateFile, state, redact); err != nil {
 		return err
@@ -164,54 +151,29 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		}
 	}
 	if !progress.done("plan") {
-		if err := planStage(ctx, config, request, options, runDir, &state, redact); err != nil {
+		if err := planStage(ctx, config, local, request, options, runDir, &state, redact); err != nil {
 			return err
 		}
 	}
-	if err := implementStage(ctx, config, request, options, runDir, &state, progress, redact); err != nil {
+	if err := implementStage(ctx, config, local, request, options, runDir, &state, progress, redact); err != nil {
 		return err
 	}
 	for _, stage := range []struct {
 		name string
-		run  func(context.Context, machineConfig, StageRequest, Options, string, *runState, func(string) string) error
-	}{{"review", reviewStage}, {"fix", fixStage}, {"deliver", deliverStage}} {
+		run  func() error
+	}{
+		{"review", func() error { return reviewStage(ctx, config, local, request, options, runDir, &state, redact) }},
+		{"fix", func() error { return fixStage(ctx, config, request, options, runDir, &state, redact) }},
+		{"deliver", func() error { return deliverStage(ctx, config, local, request, options, runDir, &state, redact) }},
+	} {
 		if progress.done(stage.name) {
 			continue
 		}
-		if err := stage.run(ctx, config, request, options, runDir, &state, redact); err != nil {
+		if err := stage.run(); err != nil {
 			return err
 		}
 	}
 	return options.Terminal.Show(localSummary(config, state) + runReport(config, state))
-}
-
-// snapshotTier starts a Run's state with the Local endpoint's Tier, measured
-// now if the endpoint changed since perch init.
-func snapshotTier(ctx context.Context, config machineConfig, options Options, redact func(string) string) (runState, error) {
-	state := runState{Tier: tierCloudOnly}
-	if config.Local == nil {
-		return state, nil
-	}
-	// A measured managed colibri starts when a Local call first needs it.
-	if saved, ok := loadMeasurement(); ok && saved.Managed && config.Local.managed != nil {
-		saved.URL, saved.Tier = "", config.Local.Thresholds.tier(saved)
-		state.Tier, state.Local = saved.Tier, &localSnapshot{localMeasurement: saved}
-		config.Local.managed.measured = &saved
-		return state, options.Terminal.Show(redact("Local endpoint: " + saved.String() + "\n"))
-	}
-	acquired, err := acquireLocal(ctx, config.Local, options.Clock, false)
-	if err != nil {
-		return state, err
-	}
-	if acquired.Unavailable != nil {
-		return state, options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus(config.Local) + "; this Run uses the cloud-only Tier.\n"))
-	}
-	measured := acquired.localMeasurement
-	state.Tier, state.Local = measured.Tier, &localSnapshot{localMeasurement: measured}
-	if config.Local.managed != nil {
-		config.Local.managed.measured = &measured
-	}
-	return state, options.Terminal.Show(redact("Local endpoint: " + measured.String() + "\n"))
 }
 
 // startRun creates a new Run: its directory, lock, worktree and start
@@ -363,26 +325,4 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 		}
 		turn, turnErr = options.Runner.Continue(ctx, request, turn.SessionID, answer)
 	}
-}
-
-// checkResumedSnapshot keeps a resumed Run on the Local model it measured.
-// The managed colibri compares what it serves before every Local call; an
-// external endpoint is checked once here.
-func checkResumedSnapshot(ctx context.Context, config machineConfig, snapshot *localSnapshot, options Options, redact func(string) string) error {
-	if managed := config.Local.managed; managed != nil {
-		measured := snapshot.localMeasurement
-		managed.measured = &measured
-		return nil
-	}
-	model, contextLength, err := identify(ctx, config.Local)
-	switch {
-	case err != nil:
-		snapshot.Unavailable = redact(err.Error())
-	case model != snapshot.Model || contextLength != snapshot.Context:
-		snapshot.Unavailable = fmt.Sprintf("%s now serves %s with a %d-token context, not the measured %s with a %d-token context",
-			config.Local.name(), model, contextLength, snapshot.Model, snapshot.Context)
-	default:
-		return nil
-	}
-	return options.Terminal.Show(redact(fmt.Sprintf("Local endpoint became unavailable (%s); this Run uses the cloud-only Tier.\n", snapshot.Unavailable)))
 }

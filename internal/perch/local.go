@@ -52,7 +52,8 @@ var localClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Reques
 }}
 
 // localMeasurement is what Tier measurement found. It is kept in machine
-// state (never the config file) and snapshotted into each Run's state.json.
+// state (never the config file) and copied into each Run's state.json as its
+// Tier measurement.
 type localMeasurement struct {
 	URL string `json:"url"`
 	// Managed measurements belong to the managed colibri whatever port it
@@ -247,13 +248,11 @@ func measureLocal(ctx context.Context, config *localConfig, clock Clock, remeasu
 	unavailable := func(err error) localAcquisition {
 		return localAcquisition{localMeasurement: localMeasurement{URL: config.URL, Managed: managed, Tier: tierCloudOnly}, Unavailable: err}
 	}
-	if managed {
-		release, err := config.managed.use(ctx)
-		if err != nil {
-			return unavailable(err)
-		}
-		defer release()
+	release, err := newEndpointAdapter(config).hold(ctx, nil)
+	if err != nil {
+		return unavailable(err)
 	}
+	defer release()
 	model, contextLength, err := identify(ctx, config)
 	if err != nil {
 		return unavailable(err)
