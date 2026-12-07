@@ -1,0 +1,37 @@
+Local endpoint: <endpoint> serves qwen36-35b with a 65536-token context; prefill 160 tok/s, decode 8.0 tok/s: Tier light.
+Should the rate limit be global or per client?
+
+Answer inline, /edit for $EDITOR, /approve to confirm our shared understanding, or /quit.
+The design now specifies a per-client rate limit. Confirm our shared understanding.
+
+Answer inline, /edit for $EDITOR, /approve to confirm our shared understanding, or /quit.
+grill: frontier, 2 calls, 30 input tokens, 7 output tokens, 0 cache creation tokens, 0 cache read tokens, 5s
+Checkpoint: perch/add-rate-limiting (grill).
+# Per-client rate limiting
+
+## Solution
+
+Limit each client to 60 requests per minute on the Visit route.
+Return 429 when the limit is exceeded.
+
+## Test seams
+
+Exercise the HTTP handler with requests from distinct clients.
+Assert that rejected requests do not count as Visits.
+
+
+Request changes inline or with /edit, /approve to approve the Spec including its test seams, or /quit.
+spec: frontier, 1 call, 40 input tokens, 12 output tokens, 0 cache creation tokens, 0 cache read tokens, 3s
+Checkpoint: perch/add-rate-limiting (spec).
+Tickets:
+01 Per-client limiter: easy — small
+02 Apply the limiter (blocked by 01): hard — touches concurrency
+
+Override a rating with "NN easy|medium|hard", /approve to accept the plan, or /quit.
+plan: workhorse, 1 call, 40 input tokens, 20 output tokens, 0 cache creation tokens, 0 cache read tokens, 3s
+rate: local qwen36-35b, 2 calls, 442 input tokens, 16 output tokens, 0 cache creation tokens, 0 cache read tokens, 4.7625s
+rate: fast, 1 call, 8 input tokens, 4 output tokens, 0 cache creation tokens, 0 cache read tokens, 3s
+Escalation: rate Ticket 01 on the Local model: failed check: It depends on how you look at it.; escalated to fast
+Checkpoint: perch/add-rate-limiting (plan).
+Spending cap of $0.40 reached: $0.46 spent.
+Answer raise <USD> to set a higher cap for this Run, or stop to pause it.

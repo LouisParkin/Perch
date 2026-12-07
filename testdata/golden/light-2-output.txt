@@ -1,0 +1,66 @@
+Resuming Run perch/add-rate-limiting.
+Spending cap of $0.40 reached: $0.46 spent.
+Answer raise <USD> to set a higher cap for this Run, or stop to pause it.
+implement: frontier, 2 calls, 200 input tokens, 100 output tokens, 0 cache creation tokens, 0 cache read tokens, 6s
+Ticket 01: frontier, passed on Attempt 4
+Ticket 02: frontier, passed on Attempt 1
+Escalation history:
+  Ticket 01, workhorse Attempt 1: tests failed when Perch ran them
+  Ticket 01, workhorse Attempt 2: tests failed when Perch ran them; escalated to frontier
+Checkpoint: perch/add-rate-limiting (implement).
+review-standards: local qwen36-35b, 1 call, 377 input tokens, 44 output tokens, 0 cache creation tokens, 0 cache read tokens, 7.85625s
+review-spec: frontier, 1 call, 10 input tokens, 3423 output tokens, 32034 cache creation tokens, 104586 cache read tokens, 3s
+Checkpoint: perch/add-rate-limiting (review).
+fix: workhorse, 1 call, 12 input tokens, 2400 output tokens, 15618 cache creation tokens, 57869 cache read tokens, 3s
+Checkpoint: perch/add-rate-limiting (fix).
+Diff summary (<commit>..HEAD):
+.scratch/add-rate-limiting/issues/01-limiter.md    | 11 +++++++
+ .../add-rate-limiting/issues/02-wire-handler.md    | 11 +++++++
+ .scratch/add-rate-limiting/review-spec.md          | 35 ++++++++++++++++++++++
+ .scratch/add-rate-limiting/review-standards.md     |  5 ++++
+ .scratch/add-rate-limiting/spec.md                 | 11 +++++++
+ GLOSSARY.md                                        |  3 ++
+ docs/adr/0001-rate-limit.md                        |  3 ++
+ handler.go                                         |  1 +
+ limiter.go                                         |  1 +
+ limiter_test.go                                    |  5 ++++
+ 10 files changed, 86 insertions(+)
+
+Pull request description (.scratch/add-rate-limiting/pr.md):
+# Limit Visits per client
+
+## Summary
+
+```diff
+ GET /{code}
++  limiter.Allow(client)
+```
+
+## Evidence
+
+- **Before:** no limit.
+  **After:** `go test ./...` passes.
+
+## Merge Danger
+
+**Door:** two-way
+
+**Blast Radius:** Visits
+
+
+/approve to push perch/add-rate-limiting to origin and open a draft pull request into master, or /quit to stop with nothing pushed.
+deliver: local qwen36-35b, 1 call, 422 input tokens, 57 output tokens, 0 cache creation tokens, 0 cache read tokens, 9.7625s
+Draft PR: https://forge.example/acme/project/pull/1
+Checkpoint: perch/add-rate-limiting (deliver).
+Local endpoint: 4 calls, 1241 input tokens, 117 output tokens.
+Run report:
+grill  frontier  2 calls  30 in  7 out  cache 0%  0 Escalations  $0.04  5s
+spec  frontier  1 call  40 in  12 out  cache 0%  0 Escalations  $0.05  3s
+plan  workhorse  1 call  40 in  20 out  cache 0%  0 Escalations  $0.06  3s
+rate  fast  1 call  8 in  4 out  cache 0%  1 Escalation  $0.01  3s
+implement  workhorse  2 calls  200 in  100 out  cache 0%  1 Escalation  $0.30  6s
+implement  frontier  2 calls  200 in  100 out  cache 0%  0 Escalations  $0.30  6s
+review-spec  frontier  1 call  136630 in  3423 out  cache 76%  0 Escalations  $53.93  3s
+fix  workhorse  1 call  73499 in  2400 out  cache 78%  0 Escalations  $27.72  3s
+Cloud cost: $82.42
+Avoided spend: $1.3580 (Local tokens at workhorse rates)
