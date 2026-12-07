@@ -18,9 +18,6 @@ const defaultTestDeadline = 10 * time.Minute
 
 const refusalPrefix = "PERCH-REFUSAL:"
 
-// ladder is the order an implement Ticket climbs on failure.
-var ladder = []string{routeLocal, "workhorse", "frontier"}
-
 type attemptPosition struct {
 	Ticket  string `json:"ticket"`
 	Slot    string `json:"slot"`
@@ -43,15 +40,6 @@ type failedAttempt struct {
 	Attempt int    `json:"attempt"`
 	Reason  string `json:"reason"`
 	Next    string `json:"next,omitempty"`
-}
-
-func nextSlot(slot string) string {
-	for i, s := range ladder {
-		if s == slot && i+1 < len(ladder) {
-			return ladder[i+1]
-		}
-	}
-	return ""
 }
 
 // dependencyOrder sorts Tickets so each comes after the Tickets that block
@@ -144,7 +132,6 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 	usage := map[string]*Usage{}
 	calls := map[string]int{}
 	var outcomes []string
-	attempts := 0
 	noted := false
 	for _, ticket := range tickets {
 		if progress.done("implement/" + ticket.number) {
@@ -154,54 +141,54 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 		if err != nil {
 			return err
 		}
-		slot, atSlot, total := route("implement", runTier(state), ticket.rating, false), 0, 0
-		// Easy Tickets run on Local only on the allowlisted coder model (#20).
-		if slot == routeLocal && localModels[state.Local.Model] != coderModel {
-			slot = "workhorse"
-			if !noted {
-				noted = true
-				if err := options.Terminal.Show(fmt.Sprintf("The Local endpoint serves %s, not %s; easy Tickets start on workhorse, which is routing, not Escalation.\n", localModels[state.Local.Model], coderModel)); err != nil {
-					return err
-				}
-			}
-		}
+		total := 0
 		for _, f := range state.Escalations {
 			if f.Ticket == ticket.number {
 				total++
 			}
 		}
+		call := Call{Stage: "implement", Ticket: ticket.number, Difficulty: ticket.rating}
 		// A resumed Run continues at the saved position, so the strikes taken
 		// before the interruption still count.
 		if p := state.Position; p != nil && p.Ticket == ticket.number {
-			slot, atSlot = p.Slot, p.Attempt-1
+			call.At = &attemptPosition{Ticket: ticket.number, Slot: p.Slot, Attempt: p.Attempt - 1}
+		}
+		r := route(call, local.routing())
+		if r.Note != "" && !noted {
+			noted = true
+			if err := options.Terminal.Show(r.Note + "\n"); err != nil {
+				return err
+			}
 		}
 		if e := state.Exhausted; e != nil && e.Ticket == ticket.number {
 			if err := askExhausted(ctx, options, stateFile, state, redact, worktree); err != nil {
 				return err
 			}
-			slot, atSlot = e.Slot, e.Attempt
+			call.At = &attemptPosition{Ticket: ticket.number, Slot: e.Slot, Attempt: e.Attempt}
+			r = route(call, local.routing())
+		}
+		pause := state.Pause
+		if pause != nil && pause.Ticket == ticket.number {
+			call.At = &attemptPosition{Ticket: ticket.number, Slot: pause.Slot, Attempt: pause.Attempt - 1}
+			r = route(call, local.routing())
+		} else {
+			pause = nil
 		}
 		for {
-			reason, refused, unchanged := "", false, false
-			pause := state.Pause
-			if pause != nil && pause.Ticket == ticket.number {
-				slot, atSlot, unchanged = pause.Slot, pause.Attempt, true
-			} else {
-				pause = nil
+			reason, refused, unchanged := "", false, pause != nil
+			if pause == nil {
 				var lease *LocalLease
 				release := func() {}
-				if slot == routeLocal {
+				if r.Slot == routeLocal {
 					if lease, release, err = local.lease(ctx); err != nil {
 						return err
 					}
 					if lease == nil {
-						slot, atSlot = nextSlot(slot), 0
+						r, _ = r.Next(Unavailable, "")
 					}
 				}
-				atSlot++
 				total++
-				attempts++
-				state.Position = &attemptPosition{Ticket: ticket.number, Slot: slot, Attempt: atSlot}
+				state.Position = &attemptPosition{Ticket: ticket.number, Slot: r.Slot, Attempt: r.Attempt}
 				if err := saveState(stateFile, *state, redact); err != nil {
 					release()
 					return err
@@ -211,24 +198,23 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 					return err
 				}
 				attempt := request
-				attempt.Stage, attempt.Slot, attempt.Cloud, attempt.Local = "implement", slot, config.slot(slot), lease
-				label := slot
-				if slot == routeLocal {
-					attempt.Cloud, label = CloudSlotConfig{}, routeLocal+" "+lease.Model
+				attempt.Stage, attempt.Slot, attempt.Cloud, attempt.Local = "implement", r.Slot, config.slot(r.Slot), lease
+				if r.Slot == routeLocal {
+					attempt.Cloud = CloudSlotConfig{}
 				}
 				attempt.ConfigDirectory = filepath.Join(claude, fmt.Sprintf("implement-%s-%d", ticket.number, total))
 				attempt.AllowedCommands = allowed
-				attempt.Prompt = implementPrompt(worktree, ticket, test, slot)
+				attempt.Prompt = implementPrompt(worktree, ticket, test, r.Slot)
 				attemptCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
 				turn, runErr := options.Runner.Start(attemptCtx, attempt)
 				expired := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
 				cancel()
 				release()
-				if usage[label] == nil {
-					usage[label] = &Usage{}
+				if usage[r.Label] == nil {
+					usage[r.Label] = &Usage{}
 				}
-				usage[label].add(turn.Usage)
-				calls[label]++
+				usage[r.Label].add(turn.Usage)
+				calls[r.Label]++
 				if err := recordTurn(runDir, fmt.Sprintf("implement-%s-%03d", ticket.number, total), turn, state, redact); err != nil {
 					return err
 				}
@@ -242,7 +228,7 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 				}
 				// A raised cap reruns the stopped Attempt from the Checkpoint.
 				if errors.Is(runErr, errBudgetRaised) {
-					atSlot--
+					r, _ = r.Next(Retry, "")
 					continue
 				}
 				switch {
@@ -269,34 +255,26 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 				}
 			}
 			passed := "passed"
-			if reason == "" {
-				if unchanged {
-					if pause == nil {
-						pause = &unchangedPause{Ticket: ticket.number, Slot: slot, Attempt: atSlot}
-					}
-					choice, err := askUnchanged(ctx, options, stateFile, state, redact, *pause)
-					if err != nil {
-						return err
-					}
-					entry := failedAttempt{Ticket: ticket.number, Slot: slot, Attempt: atSlot,
-						Reason: "unchanged worktree with green tests; developer chose " + choice}
-					if choice == "escalate" {
-						entry.Next = nextSlot(slot)
-					}
-					state.Escalations = append(state.Escalations, entry)
-					if err := saveState(stateFile, *state, redact); err != nil {
-						return err
-					}
-					switch choice {
-					case "another attempt":
-						atSlot--
-						continue
-					case "escalate":
-						slot, atSlot = entry.Next, 0
-						continue
-					}
-					passed = "marked done by the developer"
+			if reason == "" && unchanged {
+				if pause == nil {
+					pause = &unchangedPause{Ticket: ticket.number, Slot: r.Slot, Attempt: r.Attempt}
 				}
+				choice, err := askUnchanged(ctx, options, stateFile, state, redact, *pause, r.Top)
+				if err != nil {
+					return err
+				}
+				pause = nil
+				outcome := map[string]Outcome{"mark done": Done, "another attempt": Retry, "escalate": Escalate}[choice]
+				var entry *failedAttempt
+				r, entry = r.Next(outcome, "unchanged worktree with green tests; developer chose "+choice)
+				state.Escalations = append(state.Escalations, *entry)
+				if err := saveState(stateFile, *state, redact); err != nil {
+					return err
+				}
+				if outcome != Done {
+					continue
+				}
+				passed = "marked done by the developer"
 			}
 			if reason == "" {
 				if err := worktreeCheckpoints(worktree).mark(ctx, "implement/"+ticket.number); err != nil {
@@ -306,33 +284,33 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 				if err := saveState(stateFile, *state, redact); err != nil {
 					return err
 				}
-				outcomes = append(outcomes, fmt.Sprintf("Ticket %s: %s, %s on Attempt %d", ticket.number, slot, passed, total))
+				outcomes = append(outcomes, fmt.Sprintf("Ticket %s: %s, %s on Attempt %d", ticket.number, r.Slot, passed, total))
 				break
 			}
-			failure := failedAttempt{Ticket: ticket.number, Slot: slot, Attempt: atSlot, Reason: reason}
-			next := slot
-			if atSlot >= 2 || (refused && slot != "frontier") {
-				next, atSlot = nextSlot(slot), 0
-				failure.Next = next
+			outcome := Failed
+			if refused {
+				outcome = Refused
 			}
-			state.Escalations = append(state.Escalations, failure)
-			if next == "" {
+			var failure *failedAttempt
+			r, failure = r.Next(outcome, reason)
+			state.Escalations = append(state.Escalations, *failure)
+			if r.Slot == "" {
 				state.Position = nil
-				state.Exhausted = &attemptPosition{Ticket: ticket.number, Slot: slot, Attempt: failure.Attempt}
+				state.Exhausted = &attemptPosition{Ticket: ticket.number, Slot: failure.Slot, Attempt: failure.Attempt}
 			}
 			if err := saveState(stateFile, *state, redact); err != nil {
 				return err
 			}
-			if next == "" {
+			if r.Slot == "" {
 				if err := resetToCheckpoint(ctx, worktree, base); err != nil {
 					return err
 				}
 				if err := askExhausted(ctx, options, stateFile, state, redact, worktree); err != nil {
 					return err
 				}
-				next, atSlot = slot, failure.Attempt
+				call.At = &attemptPosition{Ticket: ticket.number, Slot: failure.Slot, Attempt: failure.Attempt}
+				r = route(call, local.routing())
 			}
-			slot = next
 		}
 	}
 	return options.Terminal.Show(implementReport(usage, calls, outcomes, state.Escalations, options.Clock.Now().Sub(start), filepath.Base(worktree)))
@@ -351,10 +329,10 @@ func unchangedSince(ctx context.Context, worktree, base string) (bool, error) {
 }
 
 // askUnchanged pauses the Run until the developer decides what an Attempt
-// that changed nothing means. escalate is offered only below frontier.
-func askUnchanged(ctx context.Context, options Options, stateFile string, state *runState, redact func(string) string, pause unchangedPause) (string, error) {
+// that changed nothing means. escalate is offered only below the top rung.
+func askUnchanged(ctx context.Context, options Options, stateFile string, state *runState, redact func(string) string, pause unchangedPause, top bool) (string, error) {
 	choices := []string{"mark done", "another attempt"}
-	if nextSlot(pause.Slot) != "" {
+	if !top {
 		choices = append(choices, "escalate")
 	}
 	question := Question{Stage: "implement", Pause: true,

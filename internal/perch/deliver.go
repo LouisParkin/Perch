@@ -93,11 +93,11 @@ func specSummary(spec string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// prOnLocal writes pr.md from one Perch-built short prompt when the Router
-// sends the PR text to the Local model; done is false when it belongs to the
-// pr Skill on fast.
-func prOnLocal(ctx context.Context, short *shortCalls, worktree, base string) (bool, error) {
-	return short.standIn(ctx, func() (shortCall, bool, error) {
+// prOnLocal writes pr.md from one Perch-built short prompt when r offers the
+// Local model and the prompt fits; done is false when it belongs to the pr
+// Skill at the returned route.
+func prOnLocal(ctx context.Context, short *shortCalls, r Route, worktree, base string) (Route, bool, error) {
+	return short.standIn(ctx, r, func() (shortCall, bool, error) {
 		return prCall(ctx, short.base.SkillsDirectory, worktree, base)
 	}, func(reply string) error {
 		if err := os.WriteFile(filepath.Join(worktree, worktreeCheckpoints(worktree).scratch("pr.md")), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
@@ -141,7 +141,7 @@ func prCall(ctx context.Context, skills, worktree, base string) (shortCall, bool
 func draftPRText(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, redact func(string) string, base string) (string, string, error) {
 	worktree := request.Directory
 	short := newShortCalls(config, local, options, request, runDir, state, redact)
-	done, err := prOnLocal(ctx, short, worktree, base)
+	r, done, err := prOnLocal(ctx, short, route(Call{Stage: "deliver"}, local.routing()), worktree, base)
 	if err != nil {
 		return "", "", err
 	}
@@ -151,7 +151,7 @@ func draftPRText(ctx context.Context, config machineConfig, local *localEndpoint
 	}
 	start := options.Clock.Now()
 	run := request
-	run.Stage, run.Slot, run.Cloud = "deliver", "fast", config.slot("fast")
+	run.Stage, run.Slot, run.Cloud = "deliver", r.Slot, config.slot(r.Slot)
 	run.ConfigDirectory = filepath.Join(filepath.Dir(request.ConfigDirectory), "deliver")
 	run.AllowedCommands = nil
 	diff, err := plainDiff(ctx, worktree, base+"...HEAD")
@@ -176,7 +176,7 @@ func draftPRText(ctx context.Context, config machineConfig, local *localEndpoint
 		// The model may have asked or refused instead of writing pr.md.
 		return "", "", errors.Join(err, options.Terminal.Show(redact(turn.Text)+"\n"))
 	}
-	return text, short.report("deliver") + stageReport("deliver", "fast", 1, turn.Usage, options.Clock.Now().Sub(start)), nil
+	return text, short.report("deliver") + stageReport("deliver", r.Label, 1, turn.Usage, options.Clock.Now().Sub(start)), nil
 }
 
 // deliverStage shows the diff summary and the PR description and, only on

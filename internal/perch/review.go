@@ -13,15 +13,15 @@ import (
 
 const maxFindingsBytes = 64 << 10
 
-type reviewAxis struct{ stage, slot, axis, brief string }
+type reviewAxis struct{ stage, axis, brief string }
 
-// reviewAxes are the two single-axis code-review runs, routed per #8's
-// cloud-only Router table. Each run's findings file is named after its Stage.
+// reviewAxes are the two single-axis code-review runs, each routed by its
+// Stage. Each run's findings file is named after its Stage.
 func reviewAxes(worktree string) []reviewAxis {
 	return []reviewAxis{
-		{"review-standards", "fast", "Standards",
+		{"review-standards", "Standards",
 			"Review only whether the diff follows the Project's documented coding standards and the Skill's smell baseline."},
-		{"review-spec", "frontier", "Spec",
+		{"review-spec", "Spec",
 			"Review only whether the diff faithfully implements the approved Spec at " + worktreeCheckpoints(worktree).scratch("spec.md") + "; it is the originating spec."},
 	}
 }
@@ -74,11 +74,12 @@ func standardsFindings(reply string) (string, bool) {
 }
 
 // standardsOnLocal reviews the Standards axis with one Perch-built short
-// prompt, the Project's standards and the whole diff, when the Router sends
-// it to the Local model, and writes the findings under the axis heading.
-// done is false when the axis belongs to the Skill run on fast.
-func standardsOnLocal(ctx context.Context, short *shortCalls, worktree, planned string, axis reviewAxis, redact func(string) string) (bool, error) {
-	return short.standIn(ctx, func() (shortCall, bool, error) {
+// prompt, the Project's standards and the whole diff, when r offers the
+// Local model and the prompt fits, and writes the findings under the axis
+// heading. done is false when the axis belongs to the Skill run at the
+// returned route.
+func standardsOnLocal(ctx context.Context, short *shortCalls, r Route, worktree, planned string, axis reviewAxis, redact func(string) string) (Route, bool, error) {
+	return short.standIn(ctx, r, func() (shortCall, bool, error) {
 		return standardsCall(ctx, short.base.SkillsDirectory, worktree, planned, axis)
 	}, func(reply string) error {
 		body, _ := standardsFindings(reply)
@@ -245,63 +246,59 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 	var findings []artefact
 	short := newShortCalls(config, local, options, request, runDir, state, redact)
 	for _, axis := range reviewAxes(worktree) {
-		slot := axis.slot
-		if axis.stage == "review-standards" {
-			switch runTier(state) {
-			case tierLight:
-				done, err := standardsOnLocal(ctx, short, worktree, planned, axis, redact)
-				if err != nil {
-					return err
-				}
-				report.WriteString(short.report(axis.stage))
-				if done {
-					findings = append(findings, written(record.scratch(axis.stage+".md")))
-					continue
-				}
-			case tierFull:
-				slot = route(axis.stage, tierFull, "", false)
+		r := route(Call{Stage: axis.stage}, local.routing())
+		if r.Offer {
+			var done bool
+			if r, done, err = standardsOnLocal(ctx, short, r, worktree, planned, axis, redact); err != nil {
+				return err
+			}
+			report.WriteString(short.report(axis.stage))
+			if done {
+				findings = append(findings, written(record.scratch(axis.stage+".md")))
+				continue
 			}
 		}
 		for {
 			run := request
-			run.Stage, run.Slot, run.Cloud = axis.stage, slot, config.slot(slot)
+			run.Stage, run.Slot, run.Cloud = axis.stage, r.Slot, config.slot(r.Slot)
 			run.ConfigDirectory = filepath.Join(claude, axis.stage)
 			run.AllowedCommands = nil
 			var diffFile stageDiff
 			run.Prompt, diffFile = reviewPrompt(axis.axis, planned, diff, axis.brief, record.scratch(axis.stage+".md"))
-			name, label, release := axis.stage+"-001", slot, func() {}
-			if slot == routeLocal {
+			name, release := axis.stage+"-001", func() {}
+			if r.Slot == routeLocal {
 				lease, done, err := local.lease(ctx)
 				if err != nil {
 					return err
 				}
 				if lease == nil {
-					slot = axis.slot
+					r, _ = r.Next(Unavailable, "")
 					continue
 				}
 				run.Cloud, run.Local, release = CloudSlotConfig{}, lease, done
-				run.ConfigDirectory, name, label = filepath.Join(claude, axis.stage+"-local"), axis.stage+"-local", routeLocal+" "+lease.Model
+				run.ConfigDirectory, name = filepath.Join(claude, axis.stage+"-local"), axis.stage+"-local"
 			}
 			start := options.Clock.Now()
 			turn, failure, show, err := reviewRun(ctx, short, run, name, axis, findings, diffFile, release)
 			if err != nil {
 				return err
 			}
-			report.WriteString(stageReport(axis.stage, label, 1, turn.Usage, options.Clock.Now().Sub(start)))
+			report.WriteString(stageReport(axis.stage, r.Label, 1, turn.Usage, options.Clock.Now().Sub(start)))
 			if failure == nil {
 				findings = append(findings, written(record.scratch(axis.stage+".md")))
 				break
 			}
-			if slot != routeLocal {
+			if r.Slot != routeLocal {
 				if show {
 					// The model may have asked or refused instead of writing findings.
 					return errors.Join(failure, options.Terminal.Show(redact(turn.Text)+"\n"))
 				}
 				return failure
 			}
-			f := failedAttempt{Stage: axis.stage, Slot: routeLocal, Attempt: 1, Reason: redact(failure.Error()), Next: axis.slot}
-			state.Escalations = append(state.Escalations, f)
-			report.WriteString(escalationLine(f))
+			var f *failedAttempt
+			r, f = r.Next(Failed, redact(failure.Error()))
+			state.Escalations = append(state.Escalations, *f)
+			report.WriteString(escalationLine(*f))
 			if err := saveState(filepath.Join(runDir, "state.json"), *state, redact); err != nil {
 				return err
 			}
@@ -312,7 +309,6 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 			if err := resetToCheckpoint(ctx, worktree, "HEAD"); err != nil {
 				return err
 			}
-			slot = axis.slot
 		}
 	}
 	if err := record.mark(ctx, "review", findings...); err != nil {

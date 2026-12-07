@@ -233,31 +233,31 @@ func parsePlanAnswer(answer string, tickets []planTicket) (planAnswer, error) {
 }
 
 // splitTickets runs to-tickets where the Router sends it. A Local run that
-// fails its check is retried once on workhorse from a clean worktree.
+// fails its check is retried once on the next rung from a clean worktree.
 func splitTickets(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) ([]planTicket, string, error) {
 	claude := filepath.Dir(request.ConfigDirectory)
 	var report strings.Builder
-	slot := route("plan", runTier(state), "", false)
+	r := route(Call{Stage: "plan"}, local.routing())
 	for {
 		run := request
-		run.Slot, run.Cloud, run.ConfigDirectory = slot, config.slot(slot), filepath.Join(claude, "plan")
-		name, label, release := "plan-001", slot, func() {}
-		if slot == routeLocal {
+		run.Slot, run.Cloud, run.ConfigDirectory = r.Slot, config.slot(r.Slot), filepath.Join(claude, "plan")
+		name, release := "plan-001", func() {}
+		if r.Slot == routeLocal {
 			lease, done, err := local.lease(ctx)
 			if err != nil {
 				return nil, "", err
 			}
 			if lease == nil {
-				slot = "workhorse"
+				r, _ = r.Next(Unavailable, "")
 				continue
 			}
 			run.Cloud, run.Local, release = CloudSlotConfig{}, lease, done
-			run.ConfigDirectory, name, label = filepath.Join(claude, "plan-local"), "plan-local", routeLocal+" "+lease.Model
+			run.ConfigDirectory, name = filepath.Join(claude, "plan-local"), "plan-local"
 		}
 		start := options.Clock.Now()
 		turn, err := options.Runner.Start(ctx, run)
 		release()
-		report.WriteString(stageReport("plan", label, 1, turn.Usage, options.Clock.Now().Sub(start)))
+		report.WriteString(stageReport("plan", r.Label, 1, turn.Usage, options.Clock.Now().Sub(start)))
 		if recordErr := recordTurn(runDir, name, turn, state, redact); recordErr != nil {
 			return nil, "", recordErr
 		}
@@ -276,16 +276,17 @@ func splitTickets(ctx context.Context, config machineConfig, local *localEndpoin
 		if failure == nil {
 			return tickets, report.String(), nil
 		}
-		if slot != routeLocal {
+		if r.Slot != routeLocal {
 			if err != nil {
 				return nil, "", failure
 			}
 			// The model may have asked or refused instead of writing Tickets.
 			return nil, "", errors.Join(failure, options.Terminal.Show(redact(turn.Text)+"\n"))
 		}
-		f := failedAttempt{Stage: "plan", Slot: routeLocal, Attempt: 1, Reason: redact(failure.Error()), Next: "workhorse"}
-		state.Escalations = append(state.Escalations, f)
-		report.WriteString(escalationLine(f))
+		var f *failedAttempt
+		r, f = r.Next(Failed, redact(failure.Error()))
+		state.Escalations = append(state.Escalations, *f)
+		report.WriteString(escalationLine(*f))
 		if err := saveState(filepath.Join(runDir, "state.json"), *state, redact); err != nil {
 			return nil, "", err
 		}
@@ -296,7 +297,6 @@ func splitTickets(ctx context.Context, config machineConfig, local *localEndpoin
 		if err := resetToCheckpoint(ctx, request.Directory, "HEAD"); err != nil {
 			return nil, "", err
 		}
-		slot = "workhorse"
 	}
 }
 
