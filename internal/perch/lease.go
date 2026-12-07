@@ -145,7 +145,7 @@ func (e *localEndpoint) lose(err error, rest string) error {
 // the cloud-only Tier; release is never nil and must be called once.
 func (e *localEndpoint) lease(ctx context.Context) (*LocalLease, func(), error) {
 	none := func() {}
-	if e == nil || runTier(e.state) == tierCloudOnly {
+	if r := e.routing(); !r.Available || r.Tier == tierCloudOnly {
 		return nil, none, nil
 	}
 	release, err := e.adapter.hold(ctx, &e.state.Local.localMeasurement)

@@ -28,7 +28,9 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 	standards, spec := record.scratch("review-standards.md"), record.scratch("review-spec.md")
 	start := options.Clock.Now()
 	run := request
-	run.Stage, run.Slot, run.Cloud = "fix", "workhorse", config.slot("workhorse")
+	// fix takes the same slot in every column.
+	r := route(Call{Stage: "fix"}, localRouting{})
+	run.Stage, run.Slot, run.Cloud = "fix", r.Slot, config.slot(r.Slot)
 	run.ConfigDirectory = filepath.Join(filepath.Dir(request.ConfigDirectory), "fix")
 	run.AllowedCommands = allowed
 	run.Prompt = fmt.Sprintf("Make one pass over the review findings in %s and %s.\n"+
@@ -75,6 +77,6 @@ func fixStage(ctx context.Context, config machineConfig, request StageRequest, o
 	if err := record.mark(ctx, "fix"); err != nil {
 		return err
 	}
-	return options.Terminal.Show(stageReport("fix", "workhorse", 1, turn.Usage, options.Clock.Now().Sub(start)) +
+	return options.Terminal.Show(stageReport("fix", r.Label, 1, turn.Usage, options.Clock.Now().Sub(start)) +
 		fmt.Sprintf("Checkpoint: perch/%s (fix).\n", filepath.Base(worktree)))
 }

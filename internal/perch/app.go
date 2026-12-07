@@ -127,9 +127,10 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	}
 	worktree, runDir := run.worktree, run.runDir
 	questions := newQuestionLog(options.Terminal, &state, stateFile, redact)
+	grill := route(Call{Stage: "grill"}, local.routing())
 	request := StageRequest{
 		Stage: "grill", Directory: worktree, ConfigDirectory: filepath.Join(claudeDirectory, "grill"),
-		SkillsDirectory: config.Skills.Directory, Slot: "frontier", Cloud: config.frontier(),
+		SkillsDirectory: config.Skills.Directory, Slot: grill.Slot, Cloud: config.slot(grill.Slot),
 		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(questions.Answered("grill")),
 	}
 	if !progress.done("grill") {

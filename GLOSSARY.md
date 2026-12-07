@@ -48,7 +48,7 @@ Moving a call or **Ticket** from a **Local model** to a **Cloud slot**, or to a 
 _Avoid_: fallback, retry, upgrade
 
 **Router**:
-The decision that sends each call in a **Run** to the **Local model** or a **Cloud slot**, from the **Stage**, the **Tier** and the **Ticket**'s rated difficulty.
+The decision that sends each call in a **Run** to the **Local model** or a **Cloud slot**, from the **Stage**, the **Tier**, the **Ticket**'s rated difficulty, whether the call fits the time budget and whether the **Local endpoint** is available.
 _Avoid_: dispatcher, scheduler
 
 **Ledger**:
