@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -156,8 +156,14 @@ func TestFeatureImplementRetriesARedAttemptFromACleanCheckpoint(t *testing.T) {
 	if strings.Contains(tree, "debris.txt") || strings.Contains(tree, "FAIL") || !strings.Contains(tree, "limiter.go") {
 		t.Fatalf("the failed Attempt left changes behind:\n%s", tree)
 	}
-	if !strings.Contains(run.terminal.output.String(), "Ticket 01, workhorse Attempt 1: tests failed when Perch ran them") {
-		t.Fatalf("report lacks the failed Attempt:\n%s", run.terminal.output.String())
+	assertRecords(t, run.project, escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1, Reason: "tests failed when Perch ran them"})
+}
+
+// assertRecords fails unless the Run's state.json records exactly want.
+func assertRecords(t *testing.T, project string, want ...escalationRecord) {
+	t.Helper()
+	if got := runLedger(t, project).Escalations; !slices.Equal(got, want) {
+		t.Fatalf("want Escalation records %+v, got %+v", want, got)
 	}
 }
 
@@ -194,16 +200,12 @@ func TestFeatureImplementEscalatesAfterTwoFailuresAndSavesThePositionFirst(t *te
 	if got := strings.Join(positions, ","); got != "workhorse/1,workhorse/2,frontier/1" {
 		t.Fatalf("want positions saved before each Attempt, got %s", got)
 	}
-	if !strings.Contains(terminal.output.String(), "workhorse Attempt 2: tests failed when Perch ran them; escalated to frontier") ||
-		!strings.Contains(terminal.output.String(), "Ticket 01: frontier, passed on Attempt 3") {
-		t.Fatalf("report lacks the Escalation:\n%s", terminal.output.String())
+	if !strings.Contains(terminal.output.String(), "Ticket 01: frontier, passed on Attempt 3") {
+		t.Fatalf("output lacks the Ticket outcome:\n%s", terminal.output.String())
 	}
-	// The run report counts each Escalation once, on the row of the slot it left.
-	for _, row := range []string{`(?m)^implement  workhorse  2 calls  .*  1 Escalation  `, `(?m)^implement  frontier  1 call  .*  0 Escalations  `} {
-		if !regexp.MustCompile(row).MatchString(terminal.output.String()) {
-			t.Errorf("run report lacks %s:\n%s", row, terminal.output.String())
-		}
-	}
+	assertRecords(t, project,
+		escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1, Reason: "tests failed when Perch ran them"},
+		escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 2, Reason: "tests failed when Perch ran them", Next: "frontier"})
 }
 
 func TestFeatureImplementPausesWhenFrontierFailsTwice(t *testing.T) {
@@ -235,9 +237,13 @@ func TestFeatureImplementRunsAnotherFrontierAttemptOnlyWhenAskedAfterTwoFailures
 	if !strings.Contains(output, "Ticket 01 failed twice on frontier") || !strings.Contains(output, "Ticket 01 failed again on frontier") {
 		t.Fatalf("want the developer asked after the ladder ran out and after each further failure:\n%s", output)
 	}
-	if !strings.Contains(output, "Ticket 01, frontier Attempt 3: tests failed") || !strings.Contains(output, "Ticket 01: frontier, passed on Attempt 4") {
+	if !strings.Contains(output, "Ticket 01: frontier, passed on Attempt 4") {
 		t.Fatalf("further Attempts are not numbered after the failed ones:\n%s", output)
 	}
+	failed := escalationRecord{Ticket: "01", Slot: "frontier", Reason: "tests failed when Perch ran them"}
+	first, second, third := failed, failed, failed
+	first.Attempt, second.Attempt, third.Attempt = 1, 2, 3
+	assertRecords(t, run.project, first, second, third)
 }
 
 func TestFeatureImplementTreatsAFinalRefusalAsAFailedAttemptThatEscalatesAtOnce(t *testing.T) {
@@ -249,9 +255,8 @@ func TestFeatureImplementTreatsAFinalRefusalAsAFailedAttemptThatEscalatesAtOnce(
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if !strings.Contains(run.terminal.output.String(), "workhorse Attempt 1: Refusal: needs a lock-free design I can't do reliably; escalated to frontier") {
-		t.Fatalf("report lacks the Refusal and its reason:\n%s", run.terminal.output.String())
-	}
+	assertRecords(t, run.project, escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1,
+		Reason: "Refusal: needs a lock-free design I can't do reliably", Next: "frontier"})
 	if strings.Contains(git(t, run.project, "ls-tree", "-r", "--name-only", "perch/add-rate-limiting"), "partial.go") {
 		t.Fatal("the refused Attempt's edits were kept")
 	}
@@ -279,9 +284,7 @@ func TestFeatureImplementCountsARunnerFailureAsAFailedAttempt(t *testing.T) {
 	if run.err != nil || len(run.runner.implements) != 2 {
 		t.Fatalf("want a retry after the runner failed, got %v after %d Attempts", run.err, len(run.runner.implements))
 	}
-	if !strings.Contains(run.terminal.output.String(), "Attempt 1: the Stage runner failed: stream-json ended early") {
-		t.Fatalf("report lacks the runner failure:\n%s", run.terminal.output.String())
-	}
+	assertRecords(t, run.project, escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1, Reason: "the Stage runner failed: stream-json ended early"})
 }
 
 func noOp() attempt { return attempt{reply: "Nothing to do: an earlier Ticket already did this."} }
@@ -322,9 +325,7 @@ func TestFeatureImplementPausesOnAnUnchangedAttemptAndMarksItDone(t *testing.T) 
 	if !strings.Contains(git(t, run.project, "log", "--format=%B", branch), "Perch-Checkpoint: implement/02") {
 		t.Fatal("the Run did not continue with Ticket 02")
 	}
-	if !strings.Contains(output, "unchanged worktree with green tests; developer chose mark done") {
-		t.Fatalf("Escalation history lacks the developer's choice:\n%s", output)
-	}
+	assertRecords(t, run.project, escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1, Reason: "unchanged worktree with green tests; developer chose mark done"})
 }
 
 func TestFeatureImplementRunsAnotherAttemptAfterAnUnchangedOneWithoutCountingIt(t *testing.T) {
@@ -335,9 +336,9 @@ func TestFeatureImplementRunsAnotherAttemptAfterAnUnchangedOneWithoutCountingIt(
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if !strings.Contains(run.terminal.output.String(), "Ticket 01, workhorse Attempt 1: unchanged worktree with green tests; developer chose another attempt\n") {
-		t.Fatalf("Escalation history lacks the other attempt:\n%s", run.terminal.output.String())
-	}
+	another := escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1, Reason: "unchanged worktree with green tests; developer chose another attempt"}
+	assertRecords(t, run.project, another, another,
+		escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1, Reason: "tests failed when Perch ran them"})
 }
 
 func TestFeatureImplementEscalatesAnUnchangedAttemptWhenTheDeveloperAsks(t *testing.T) {
@@ -351,10 +352,8 @@ func TestFeatureImplementEscalatesAnUnchangedAttemptWhenTheDeveloperAsks(t *test
 	if got := slots(run.runner.implements); got != "workhorse,frontier" {
 		t.Fatalf("want the next Attempt on the escalated slot, got %s", got)
 	}
-	output := run.terminal.output.String()
-	if !strings.Contains(output, "workhorse Attempt 1: unchanged worktree with green tests; developer chose escalate; escalated to frontier") {
-		t.Fatalf("report lacks the developer's escalation:\n%s", output)
-	}
+	assertRecords(t, run.project, escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1,
+		Reason: "unchanged worktree with green tests; developer chose escalate", Next: "frontier"})
 }
 
 func TestFeatureImplementFailsAnUnchangedAttemptWithRedTests(t *testing.T) {
@@ -381,11 +380,10 @@ func TestFeatureImplementFailsAnUnchangedAttemptWithRedTests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	output := terminal.output.String()
-	if strings.Contains(output, "changed nothing") ||
-		!strings.Contains(output, "Ticket 01, workhorse Attempt 1: tests failed when Perch ran them") {
+	if output := terminal.output.String(); strings.Contains(output, "changed nothing") {
 		t.Fatalf("an unchanged red Attempt should be an ordinary failure:\n%s", output)
 	}
+	assertRecords(t, project, escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1, Reason: "tests failed when Perch ran them"})
 }
 
 func TestFeatureImplementKeepsTheUnchangedPauseAcrossARestart(t *testing.T) {
@@ -427,9 +425,7 @@ func TestFeatureImplementFailsAnAttemptWhoseTestsHang(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(terminal.output.String(), "Ticket 01, workhorse Attempt 1: tests exceeded the deadline of 300ms when Perch ran them") {
-		t.Fatalf("a hanging test run did not fail the Attempt:\n%s", terminal.output.String())
-	}
+	assertRecords(t, project, escalationRecord{Ticket: "01", Slot: "workhorse", Attempt: 1, Reason: "tests exceeded the deadline of 300ms when Perch ran them"})
 }
 
 func TestFeatureRunsTheProjectsTestsWithoutTheDevelopersSecrets(t *testing.T) {

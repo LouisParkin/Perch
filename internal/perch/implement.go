@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -107,10 +106,10 @@ func runProjectTests(ctx context.Context, worktree, test string, deadline time.D
 
 // implementStage implements each Ticket test-first, one at a time, climbing
 // the Escalation ladder when an Attempt fails (#8, ADR-0005).
-func implementStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, progress history, redact func(string) string) error {
+func implementStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, ledger *Ledger, questions *questionLog, state *runState, progress history, redact func(string) string) error {
 	claude := filepath.Dir(request.ConfigDirectory)
 	worktree := request.Directory
-	stateFile := filepath.Join(runDir, "state.json")
+	stateFile := questions.stateFile
 	tickets, err := readTickets(worktree)
 	if err != nil {
 		return err
@@ -128,9 +127,6 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 		return fmt.Errorf("implement: configure commands.test in the committed .perch.toml")
 	}
 	testDeadline := testDeadline(options)
-	start := options.Clock.Now()
-	usage := map[string]*Usage{}
-	calls := map[string]int{}
 	var outcomes []string
 	noted := false
 	for _, ticket := range tickets {
@@ -141,12 +137,7 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 		if err != nil {
 			return err
 		}
-		total := 0
-		for _, f := range state.Escalations {
-			if f.Ticket == ticket.number {
-				total++
-			}
-		}
+		total := ledger.Report(Scope{Ticket: ticket.number}).Records
 		call := Call{Stage: "implement", Ticket: ticket.number, Difficulty: ticket.rating}
 		// A resumed Run continues at the saved position, so the strikes taken
 		// before the interruption still count.
@@ -161,7 +152,7 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 			}
 		}
 		if e := state.Exhausted; e != nil && e.Ticket == ticket.number {
-			if err := askExhausted(ctx, options, stateFile, state, redact, worktree); err != nil {
+			if err := askExhausted(ctx, questions, ledger, state, worktree); err != nil {
 				return err
 			}
 			call.At = &attemptPosition{Ticket: ticket.number, Slot: e.Slot, Attempt: e.Attempt}
@@ -205,18 +196,14 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 				attempt.ConfigDirectory = filepath.Join(claude, fmt.Sprintf("implement-%s-%d", ticket.number, total))
 				attempt.AllowedCommands = allowed
 				attempt.Prompt = implementPrompt(worktree, ticket, test, r.Slot)
+				attempt.transcript = fmt.Sprintf("implement-%s-%03d", ticket.number, total)
 				attemptCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
 				turn, runErr := options.Runner.Start(attemptCtx, attempt)
 				expired := errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
 				cancel()
 				release()
-				if usage[r.Label] == nil {
-					usage[r.Label] = &Usage{}
-				}
-				usage[r.Label].add(turn.Usage)
-				calls[r.Label]++
-				if err := recordTurn(runDir, fmt.Sprintf("implement-%s-%03d", ticket.number, total), turn, state, redact); err != nil {
-					return err
+				if ledgerFailed(runErr) {
+					return runErr
 				}
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -259,7 +246,7 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 				if pause == nil {
 					pause = &unchangedPause{Ticket: ticket.number, Slot: r.Slot, Attempt: r.Attempt}
 				}
-				choice, err := askUnchanged(ctx, options, stateFile, state, redact, *pause, r.Top)
+				choice, err := askUnchanged(ctx, questions, state, *pause, r.Top)
 				if err != nil {
 					return err
 				}
@@ -267,8 +254,7 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 				outcome := map[string]Outcome{"mark done": Done, "another attempt": Retry, "escalate": Escalate}[choice]
 				var entry *failedAttempt
 				r, entry = r.Next(outcome, "unchanged worktree with green tests; developer chose "+choice)
-				state.Escalations = append(state.Escalations, *entry)
-				if err := saveState(stateFile, *state, redact); err != nil {
+				if err := ledger.Escalate(entry); err != nil {
 					return err
 				}
 				if outcome != Done {
@@ -292,28 +278,36 @@ func implementStage(ctx context.Context, config machineConfig, local *localEndpo
 				outcome = Refused
 			}
 			var failure *failedAttempt
+			left := r
 			r, failure = r.Next(outcome, reason)
-			state.Escalations = append(state.Escalations, *failure)
 			if r.Slot == "" {
 				state.Position = nil
-				state.Exhausted = &attemptPosition{Ticket: ticket.number, Slot: failure.Slot, Attempt: failure.Attempt}
+				state.Exhausted = &attemptPosition{Ticket: ticket.number, Slot: left.Slot, Attempt: left.Attempt}
 			}
-			if err := saveState(stateFile, *state, redact); err != nil {
+			if err := ledger.Escalate(failure); err != nil {
 				return err
 			}
 			if r.Slot == "" {
 				if err := resetToCheckpoint(ctx, worktree, base); err != nil {
 					return err
 				}
-				if err := askExhausted(ctx, options, stateFile, state, redact, worktree); err != nil {
+				if err := askExhausted(ctx, questions, ledger, state, worktree); err != nil {
 					return err
 				}
-				call.At = &attemptPosition{Ticket: ticket.number, Slot: failure.Slot, Attempt: failure.Attempt}
+				call.At = &attemptPosition{Ticket: ticket.number, Slot: left.Slot, Attempt: left.Attempt}
 				r = route(call, local.routing())
 			}
 		}
 	}
-	return options.Terminal.Show(implementReport(usage, calls, outcomes, state.Escalations, options.Clock.Now().Sub(start), filepath.Base(worktree)))
+	report := ledger.Report(Scope{Stage: "implement"})
+	var b strings.Builder
+	b.WriteString(report.Lines)
+	for _, outcome := range outcomes {
+		b.WriteString(outcome + "\n")
+	}
+	b.WriteString(report.History)
+	fmt.Fprintf(&b, "Checkpoint: perch/%s (implement).\n", filepath.Base(worktree))
+	return options.Terminal.Show(b.String())
 }
 
 func unchangedSince(ctx context.Context, worktree, base string) (bool, error) {
@@ -330,7 +324,7 @@ func unchangedSince(ctx context.Context, worktree, base string) (bool, error) {
 
 // askUnchanged pauses the Run until the developer decides what an Attempt
 // that changed nothing means. escalate is offered only below the top rung.
-func askUnchanged(ctx context.Context, options Options, stateFile string, state *runState, redact func(string) string, pause unchangedPause, top bool) (string, error) {
+func askUnchanged(ctx context.Context, questions *questionLog, state *runState, pause unchangedPause, top bool) (string, error) {
 	choices := []string{"mark done", "another attempt"}
 	if !top {
 		choices = append(choices, "escalate")
@@ -339,32 +333,27 @@ func askUnchanged(ctx context.Context, options Options, stateFile string, state 
 		Ask:  fmt.Sprintf("Ticket %s: %s Attempt %d changed nothing and the tests pass.\n", pause.Ticket, pause.Slot, pause.Attempt),
 		Hint: fmt.Sprintf("Choose %s.\n", strings.Join(choices, ", "))}
 	state.Pause = &pause
-	choice, err := Ask(ctx, newQuestionLog(options.Terminal, state, stateFile, redact), question, OneOf(choices...))
+	choice, err := Ask(ctx, questions, question, OneOf(choices...))
 	if err != nil {
 		return "", fmt.Errorf("implement: the Run is paused on Ticket %s, which changed nothing: %w", pause.Ticket, err)
 	}
 	state.Pause = nil
-	return choice, saveState(stateFile, *state, redact)
+	return choice, saveState(questions.stateFile, *state, questions.redact)
 }
 
 // askExhausted pauses the Run on a Ticket that failed at the top of the
 // Escalation ladder. Only the developer's another attempt clears the pause.
-func askExhausted(ctx context.Context, options Options, stateFile string, state *runState, redact func(string) string, worktree string) error {
+func askExhausted(ctx context.Context, questions *questionLog, ledger *Ledger, state *runState, worktree string) error {
 	e := *state.Exhausted
-	var reason string
-	for _, f := range state.Escalations {
-		if f.Ticket == e.Ticket {
-			reason = f.Reason
-		}
-	}
+	report := ledger.Report(Scope{Ticket: e.Ticket})
+	reason, history := report.Reason, report.History
 	how := "twice"
 	if e.Attempt > 2 {
 		how = "again"
 	}
 	paused := fmt.Sprintf("Ticket %s failed %s on %s (%s); the Run is paused at the Ticket's base Checkpoint in %s",
 		e.Ticket, how, e.Slot, reason, worktree)
-	history := escalationHistory(state.Escalations)
-	choice, err := Ask(ctx, newQuestionLog(options.Terminal, state, stateFile, redact),
+	choice, err := Ask(ctx, questions,
 		Question{Stage: "implement", Ask: paused + "\n" + history, Hint: "Choose another attempt or stop.\n", Pause: true},
 		OneOf("another attempt", "stop"))
 	if err != nil {
@@ -374,7 +363,7 @@ func askExhausted(ctx context.Context, options Options, stateFile string, state 
 		return fmt.Errorf("implement: %s\n%s", paused, history)
 	}
 	state.Exhausted = nil
-	return saveState(stateFile, *state, redact)
+	return saveState(questions.stateFile, *state, questions.redact)
 }
 
 func implementPrompt(worktree string, ticket planTicket, test, slot string) string {
@@ -387,48 +376,6 @@ func implementPrompt(worktree string, ticket planTicket, test, slot string) stri
 			refusalPrefix + " <reason>"
 	}
 	return prompt
-}
-
-func implementReport(usage map[string]*Usage, calls map[string]int, outcomes []string, failures []failedAttempt, elapsed time.Duration, slug string) string {
-	var b strings.Builder
-	slots := make([]string, 0, len(usage))
-	for slot := range usage {
-		slots = append(slots, slot)
-	}
-	sort.Strings(slots)
-	for _, slot := range slots {
-		b.WriteString(stageReport("implement", slot, calls[slot], *usage[slot], elapsed))
-	}
-	for _, outcome := range outcomes {
-		b.WriteString(outcome + "\n")
-	}
-	b.WriteString(escalationHistory(failures))
-	fmt.Fprintf(&b, "Checkpoint: perch/%s (implement).\n", slug)
-	return b.String()
-}
-
-// escalationHistory lists the implement Escalations; Local short-call
-// Escalations carry their Stage and are reported with it.
-func escalationHistory(failures []failedAttempt) string {
-	var history []failedAttempt
-	for _, f := range failures {
-		if f.Stage == "" {
-			history = append(history, f)
-		}
-	}
-	if len(history) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("Escalation history:\n")
-	for _, f := range history {
-		line := fmt.Sprintf("  Ticket %s, %s Attempt %d: %s", f.Ticket, f.Slot, f.Attempt, f.Reason)
-		if f.Next != "" {
-			line += "; escalated to " + f.Next
-		}
-		b.WriteString(line + "\n")
-	}
-	return b.String()
 }
 
 func testDeadline(options Options) time.Duration {

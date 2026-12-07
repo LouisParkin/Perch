@@ -119,14 +119,14 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
-	options.Runner = &budgetRunner{inner: options.Runner, config: config, cap: cap, state: &state,
-		clock: options.Clock, terminal: options.Terminal, stateFile: stateFile, redact: redact}
+	worktree, runDir := run.worktree, run.runDir
+	questions := newQuestionLog(options.Terminal, &state, stateFile, redact)
+	ledger := newLedger(&state, runDir, redact, config, cap, options.Clock, questions)
+	options.Runner = chargedRunner{ledger: ledger, inner: options.Runner}
 	progress, err := worktreeCheckpoints(run.worktree).read(ctx)
 	if err != nil {
 		return err
 	}
-	worktree, runDir := run.worktree, run.runDir
-	questions := newQuestionLog(options.Terminal, &state, stateFile, redact)
 	grill := route(Call{Stage: "grill"}, local.routing())
 	request := StageRequest{
 		Stage: "grill", Directory: worktree, ConfigDirectory: filepath.Join(claudeDirectory, "grill"),
@@ -134,7 +134,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		Prompt: "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(questions.Answered("grill")),
 	}
 	if !progress.done("grill") {
-		if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
+		if err := interactiveStage(ctx, request, options, ledger, questions, redact); err != nil {
 			return err
 		}
 	}
@@ -147,25 +147,25 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	request.Prompt = fmt.Sprintf("Use /mattpocock-skills:to-spec to write %s with a Test seams section.\nFeature:\n%s\n\nApproved grill questions and answers:\n%s",
 		worktreeCheckpoints(worktree).scratch("spec.md"), run.description, dialogue) + answersSoFar(questions.Answered("spec"))
 	if !progress.done("spec") {
-		if err := interactiveStage(ctx, request, options, runDir, &state, redact); err != nil {
+		if err := interactiveStage(ctx, request, options, ledger, questions, redact); err != nil {
 			return err
 		}
 	}
 	if !progress.done("plan") {
-		if err := planStage(ctx, config, local, request, options, runDir, &state, redact); err != nil {
+		if err := planStage(ctx, config, local, request, options, ledger, questions, redact); err != nil {
 			return err
 		}
 	}
-	if err := implementStage(ctx, config, local, request, options, runDir, &state, progress, redact); err != nil {
+	if err := implementStage(ctx, config, local, request, options, ledger, questions, &state, progress, redact); err != nil {
 		return err
 	}
 	for _, stage := range []struct {
 		name string
 		run  func() error
 	}{
-		{"review", func() error { return reviewStage(ctx, config, local, request, options, runDir, &state, redact) }},
-		{"fix", func() error { return fixStage(ctx, config, request, options, runDir, &state, redact) }},
-		{"deliver", func() error { return deliverStage(ctx, config, local, request, options, runDir, &state, redact) }},
+		{"review", func() error { return reviewStage(ctx, config, local, request, options, ledger, redact) }},
+		{"fix", func() error { return fixStage(ctx, config, request, options, ledger, redact) }},
+		{"deliver", func() error { return deliverStage(ctx, config, local, request, options, ledger, questions, redact) }},
 	} {
 		if progress.done(stage.name) {
 			continue
@@ -174,7 +174,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 			return err
 		}
 	}
-	return options.Terminal.Show(localSummary(config, state) + runReport(config, state))
+	return options.Terminal.Show(ledger.Report(Scope{}).Lines)
 }
 
 // startRun creates a new Run: its directory, lock, worktree and start
@@ -260,24 +260,13 @@ func resumeState(ctx context.Context, options Options, run featureRun, project s
 	return state, err
 }
 
-func interactiveStage(ctx context.Context, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
-	stateFile := filepath.Join(runDir, "state.json")
-	questions := newQuestionLog(options.Terminal, state, stateFile, redact)
-	start := options.Clock.Now()
-	var calls int
-	var usage Usage
+func interactiveStage(ctx context.Context, request StageRequest, options Options, ledger *Ledger, questions *questionLog, redact func(string) string) error {
+	calls := 1
+	request.transcript = fmt.Sprintf("%s-%03d", request.Stage, calls)
 	turn, turnErr := options.Runner.Start(ctx, request)
 	for {
-		calls++
-		state.Calls++
-		transcript := filepath.Join(runDir, fmt.Sprintf("%s-%03d.jsonl", request.Stage, calls))
-		if err := os.WriteFile(transcript, []byte(redact(string(turn.Transcript))), 0600); err != nil {
-			return err
-		}
-		usage.add(turn.Usage)
-		state.Usage.add(turn.Usage)
-		if err := saveState(stateFile, *state, redact); err != nil {
-			return err
+		if ledgerFailed(turnErr) {
+			return turnErr
 		}
 		if turnErr != nil {
 			return fmt.Errorf("%s: %w", request.Stage, turnErr)
@@ -311,19 +300,15 @@ func interactiveStage(ctx context.Context, request StageRequest, options Options
 			if err := record.mark(ctx, request.Stage, with...); err != nil {
 				return err
 			}
-			noun := "calls"
-			if calls == 1 {
-				noun = "call"
-			}
-			return options.Terminal.Show(fmt.Sprintf(
-				"%s: %s, %d %s, %d input tokens, %d output tokens, %d cache creation tokens, %d cache read tokens, %s\nCheckpoint: perch/%s (%s).\n",
-				request.Stage, request.Slot, calls, noun, usage.Input, usage.Output, usage.CacheCreation,
-				usage.CacheRead, options.Clock.Now().Sub(start), filepath.Base(request.Directory), request.Stage))
+			return options.Terminal.Show(ledger.Report(Scope{Stage: request.Stage}).Lines +
+				fmt.Sprintf("Checkpoint: perch/%s (%s).\n", filepath.Base(request.Directory), request.Stage))
 		case "/quit":
 			return fmt.Errorf("%s stopped without approval; work is kept at %s", request.Stage, request.Directory)
 		case "":
 			return fmt.Errorf("%s answer must not be empty", request.Stage)
 		}
+		calls++
+		request.transcript = fmt.Sprintf("%s-%03d", request.Stage, calls)
 		turn, turnErr = options.Runner.Continue(ctx, request, turn.SessionID, answer)
 	}
 }

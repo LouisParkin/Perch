@@ -127,14 +127,14 @@ func standardsCall(ctx context.Context, skills, worktree, planned string, axis r
 // reviewRun runs code-review on one axis and checks the findings. failure is
 // the Stage check it failed, show whether the model's reply explains it, and
 // err is fatal to the Run.
-func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, name string, axis reviewAxis, findings []artefact, diff stageDiff, release func()) (turn Turn, failure error, show bool, err error) {
+func reviewRun(ctx context.Context, short *shortCalls, run StageRequest, axis reviewAxis, findings []artefact, diff stageDiff, release func()) (turn Turn, failure error, show bool, err error) {
 	runCtx, cancel := context.WithTimeout(ctx, attemptDeadline)
 	turn, runErr := startWithDiff(runCtx, short.options.Runner, run, diff)
 	expired := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	release()
-	if err := recordTurn(short.runDir, name, turn, short.state, short.redact); err != nil {
-		return turn, nil, false, err
+	if ledgerFailed(runErr) {
+		return turn, nil, false, runErr
 	}
 	if ctx.Err() != nil {
 		return turn, nil, false, ctx.Err()
@@ -224,7 +224,7 @@ var reviewDiffFile = filepath.Join(".perch", "review.diff")
 
 // reviewStage runs code-review once per axis against the diff implement
 // added since the plan Checkpoint, then commits both findings files.
-func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, runDir string, state *runState, redact func(string) string) error {
+func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint, request StageRequest, options Options, ledger *Ledger, redact func(string) string) error {
 	claude := filepath.Dir(request.ConfigDirectory)
 	worktree := request.Directory
 	record := worktreeCheckpoints(worktree)
@@ -242,9 +242,8 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 	if err != nil {
 		return err
 	}
-	var report strings.Builder
 	var findings []artefact
-	short := newShortCalls(config, local, options, request, runDir, state, redact)
+	short := newShortCalls(config, local, options, request, ledger, redact)
 	for _, axis := range reviewAxes(worktree) {
 		r := route(Call{Stage: axis.stage}, local.routing())
 		if r.Offer {
@@ -252,7 +251,6 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 			if r, done, err = standardsOnLocal(ctx, short, r, worktree, planned, axis, redact); err != nil {
 				return err
 			}
-			report.WriteString(short.report(axis.stage))
 			if done {
 				findings = append(findings, written(record.scratch(axis.stage+".md")))
 				continue
@@ -265,7 +263,8 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 			run.AllowedCommands = nil
 			var diffFile stageDiff
 			run.Prompt, diffFile = reviewPrompt(axis.axis, planned, diff, axis.brief, record.scratch(axis.stage+".md"))
-			name, release := axis.stage+"-001", func() {}
+			run.transcript = axis.stage + "-001"
+			release := func() {}
 			if r.Slot == routeLocal {
 				lease, done, err := local.lease(ctx)
 				if err != nil {
@@ -276,14 +275,12 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 					continue
 				}
 				run.Cloud, run.Local, release = CloudSlotConfig{}, lease, done
-				run.ConfigDirectory, name = filepath.Join(claude, axis.stage+"-local"), axis.stage+"-local"
+				run.ConfigDirectory, run.transcript = filepath.Join(claude, axis.stage+"-local"), axis.stage+"-local"
 			}
-			start := options.Clock.Now()
-			turn, failure, show, err := reviewRun(ctx, short, run, name, axis, findings, diffFile, release)
+			turn, failure, show, err := reviewRun(ctx, short, run, axis, findings, diffFile, release)
 			if err != nil {
 				return err
 			}
-			report.WriteString(stageReport(axis.stage, r.Label, 1, turn.Usage, options.Clock.Now().Sub(start)))
 			if failure == nil {
 				findings = append(findings, written(record.scratch(axis.stage+".md")))
 				break
@@ -297,9 +294,7 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 			}
 			var f *failedAttempt
 			r, f = r.Next(Failed, redact(failure.Error()))
-			state.Escalations = append(state.Escalations, *f)
-			report.WriteString(escalationLine(*f))
-			if err := saveState(filepath.Join(runDir, "state.json"), *state, redact); err != nil {
+			if err := ledger.Escalate(f); err != nil {
 				return err
 			}
 			// The Standards axis runs first, so nothing else is uncommitted.
@@ -313,6 +308,10 @@ func reviewStage(ctx context.Context, config machineConfig, local *localEndpoint
 	}
 	if err := record.mark(ctx, "review", findings...); err != nil {
 		return err
+	}
+	var report strings.Builder
+	for _, axis := range reviewAxes(worktree) {
+		report.WriteString(ledger.Report(Scope{Stage: axis.stage}).Lines)
 	}
 	return options.Terminal.Show(report.String() + fmt.Sprintf("Checkpoint: perch/%s (review).\n", filepath.Base(worktree)))
 }

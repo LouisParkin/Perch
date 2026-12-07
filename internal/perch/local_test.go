@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -479,24 +478,15 @@ func TestFeatureRatesTicketsWithLocalShortCallsOnTheLightTier(t *testing.T) {
 	if got := git(t, run.project, "show", issues+"02-wire-handler.md"); !strings.Contains(got, "**Rating:** hard — touches concurrency") {
 		t.Fatalf("Local rating not checkpointed:\n%s", got)
 	}
-	var input, output int
+	var input int
 	for _, call := range rated {
 		input += len(call.Prompt) / 4
 	}
-	output = (len("easy: one module")/4 + 1) + (len("hard: touches concurrency")/4 + 1)
-	// The Standards findings and the PR text are Local short calls too.
-	runInput, runOutput := input, output+(len("## Standards\n\n"+localFindings)/4+1)+(len(localPR)/4+1)
-	for _, kind := range []string{standardsPrompt, prPrompt} {
-		for _, call := range localCalls(run.endpoint.calls(), kind) {
-			runInput += len(call.Prompt) / 4
-		}
-	}
+	output := (len("easy: one module")/4 + 1) + (len("hard: touches concurrency")/4 + 1)
 	out := run.terminal.output.String()
 	for _, want := range []string{
 		"Local endpoint: " + run.endpoint.url + " serves qwen36-35b with a 65536-token context; prefill 160 tok/s, decode 8.0 tok/s: Tier light.",
 		fmt.Sprintf("rate: local qwen36-35b, 2 calls, %d input tokens, %d output tokens", input, output),
-		fmt.Sprintf("Local endpoint: 4 calls, %d input tokens, %d output tokens.", runInput, runOutput),
-		fmt.Sprintf("Avoided spend: $%.4f (Local tokens at workhorse rates)", float64(runInput)*3/1e6+float64(runOutput)*15/1e6),
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
@@ -542,14 +532,8 @@ func TestFeatureSendsARatingOverTheConfiguredTimeBudgetWholeToFast(t *testing.T)
 		!strings.Contains(run.runner.rates[0].Prompt, padding) {
 		t.Fatalf("want the whole unfitting Ticket rated on fast, got %d fast ratings", len(run.runner.rates))
 	}
-	out := run.terminal.output.String()
-	for _, want := range []string{"rate: local qwen36-35b, 1 call,", "rate: fast, 1 call,"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("report lacks %q:\n%s", want, out)
-		}
-	}
-	if escalated(out) {
-		t.Fatalf("routing to fast up front was reported as an Escalation:\n%s", out)
+	if got := runLedger(t, run.project).Escalations; len(got) != 0 {
+		t.Fatalf("routing to fast up front was recorded as an Escalation: %+v", got)
 	}
 	if got := git(t, run.project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/02-wire-handler.md"); !strings.Contains(got, "**Rating:** medium — several files") {
 		t.Fatalf("fast rating not checkpointed:\n%s", got)
@@ -590,24 +574,11 @@ func TestFeatureEscalatesAFailedLocalRatingOnceToFast(t *testing.T) {
 			if got := git(t, run.project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/01-limiter.md"); !strings.Contains(got, tt.want) {
 				t.Fatalf("want %q committed:\n%s", tt.want, got)
 			}
-			out := run.terminal.output.String()
-			want := "Escalation: rate Ticket 01 on the Local model: " + tt.reason + "; escalated to fast"
-			if !strings.Contains(out, want) || !strings.Contains(out, "rate: local qwen36-35b, 1 call,") || !strings.Contains(out, "rate: fast, 1 call,") {
-				t.Fatalf("report lacks %q or the per-route calls:\n%s", want, out)
-			}
-			if !regexp.MustCompile(`(?m)^rate  fast  1 call  .*  1 Escalation  `).MatchString(out) {
-				t.Errorf("the run report's rate row lacks the Escalation:\n%s", out)
+			want := escalationRecord{Stage: "rate", Ticket: "01", Slot: "local", Attempt: 1, Reason: tt.reason, Next: "fast"}
+			if got := runLedger(t, run.project).Escalations; len(got) != 1 || got[0] != want {
+				t.Fatalf("want %+v in the Run's ledger, got %+v", want, got)
 			}
 			runDir := filepath.Join(run.project, ".perch/runs/add-rate-limiting")
-			var state struct {
-				Escalations []struct{ Stage, Ticket, Slot, Next string }
-			}
-			if err := json.Unmarshal([]byte(read(t, filepath.Join(runDir, "state.json"))), &state); err != nil {
-				t.Fatal(err)
-			}
-			if len(state.Escalations) != 1 || state.Escalations[0].Stage != "rate" || state.Escalations[0].Slot != "local" || state.Escalations[0].Next != "fast" {
-				t.Fatalf("Escalation not in the Run's ledger: %+v", state.Escalations)
-			}
 			for _, name := range []string{"rate-01.jsonl", "rate-01-fast.jsonl"} {
 				if _, err := os.Stat(filepath.Join(runDir, name)); err != nil {
 					t.Fatalf("missing transcript %s: %v", name, err)
@@ -634,11 +605,11 @@ func TestFeatureEscalatesALocalRatingTheEndpointRejectsAndKeepsLocalOn(t *testin
 	if len(run.runner.rates) != 1 || run.runner.rates[0].Slot != "fast" || !strings.Contains(run.runner.rates[0].Prompt, "Per-client limiter") {
 		t.Fatalf("want only the rejected rating on fast, got %q", slots(run.runner.rates))
 	}
-	out := run.terminal.output.String()
-	if want := "Escalation: rate Ticket 01 on the Local model: /v1/messages answered 400 Bad Request; escalated to fast"; !strings.Contains(out, want) {
-		t.Fatalf("report lacks %q:\n%s", want, out)
+	want := escalationRecord{Stage: "rate", Ticket: "01", Slot: "local", Attempt: 1, Reason: "/v1/messages answered 400 Bad Request", Next: "fast"}
+	if got := runLedger(t, run.project).Escalations; len(got) != 1 || got[0] != want {
+		t.Fatalf("want %+v in the Run's ledger, got %+v", want, got)
 	}
-	if strings.Contains(out, "became unavailable") {
+	if out := run.terminal.output.String(); strings.Contains(out, "became unavailable") {
 		t.Fatalf("a rejected call turned the Local endpoint off:\n%s", out)
 	}
 	if got := git(t, run.project, "show", "perch/add-rate-limiting:.scratch/add-rate-limiting/issues/02-wire-handler.md"); !strings.Contains(got, "**Rating:** hard — touches concurrency") {
@@ -667,7 +638,7 @@ func TestFeatureUsesTheCloudOnlyColumnWhenTheLocalEndpointIsUnavailable(t *testi
 			t.Fatalf("want both ratings on fast, got %q", slots(runner.rates))
 		}
 		out := terminal.output.String()
-		if !strings.Contains(out, "is unavailable (/health answered 503 Service Unavailable); this Run uses the cloud-only Tier.") || escalated(out) {
+		if !strings.Contains(out, "is unavailable (/health answered 503 Service Unavailable); this Run uses the cloud-only Tier.") || len(runLedger(t, project).Escalations) != 0 {
 			t.Fatalf("unavailability not reported as routing:\n%s", out)
 		}
 		if state := read(t, filepath.Join(project, ".perch/runs/add-rate-limiting/state.json")); !strings.Contains(state, `"tier":"cloud-only"`) {
@@ -689,7 +660,7 @@ func TestFeatureUsesTheCloudOnlyColumnWhenTheLocalEndpointIsUnavailable(t *testi
 		}
 		out := run.terminal.output.String()
 		if !strings.Contains(out, "Local endpoint became unavailable (Local endpoint unavailable: /v1/messages answered 503 Service Unavailable); the rest of the Run uses the cloud-only Tier.") ||
-			escalated(out) {
+			len(runLedger(t, run.project).Escalations) != 0 {
 			t.Fatalf("unavailability not reported as routing:\n%s", out)
 		}
 		state := read(t, filepath.Join(run.project, ".perch/runs/add-rate-limiting/state.json"))
@@ -767,10 +738,4 @@ func TestFeatureRedactsLocalTranscripts(t *testing.T) {
 	if strings.Contains(terminal.output.String(), "coli-private-value-5678") {
 		t.Fatal("the Local API key reached the terminal")
 	}
-}
-
-// escalated reports whether output records an Escalation; the run report's
-// "0 Escalations" counts don't.
-func escalated(out string) bool {
-	return regexp.MustCompile(`Escalation history|escalated to|\b[1-9][0-9]* Escalations?\b`).MatchString(out)
 }

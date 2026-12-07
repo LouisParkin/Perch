@@ -61,7 +61,14 @@ type ledgerState struct {
 		Input  int64 `json:"input_tokens"`
 		Output int64 `json:"output_tokens"`
 	} `json:"local_usage"`
-	Escalations []struct{ Stage, Ticket, Slot, Next, Reason string }
+	Escalations []escalationRecord
+}
+
+// escalationRecord is an Escalation as the Run's state.json records it.
+type escalationRecord struct {
+	Stage, Ticket, Slot string
+	Attempt             int
+	Reason, Next        string
 }
 
 func runLedger(t *testing.T, project string) ledgerState {
@@ -91,16 +98,15 @@ func TestFeatureImplementsAnEasyTicketOnTheLocalModelOnTheFullTier(t *testing.T)
 		t.Fatal("the Local Attempt was not offered the Refusal line")
 	}
 	out := run.terminal.output.String()
-	for _, want := range []string{"Tier full.", "implement: local qwen3-coder-30b, 1 call, 100 input tokens, 50 output tokens",
-		"implement: frontier, 1 call,", "Ticket 01: local, passed on Attempt 1"} {
+	for _, want := range []string{"Tier full.", "Ticket 01: local, passed on Attempt 1"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("report lacks %q:\n%s", want, out)
+			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if escalated(out) {
-		t.Fatalf("a passing Local Attempt was reported as an Escalation:\n%s", out)
-	}
 	state := runLedger(t, run.project)
+	if len(state.Escalations) != 0 {
+		t.Fatalf("a passing Local Attempt was recorded as an Escalation: %+v", state.Escalations)
+	}
 	for _, e := range state.Ledger {
 		if e.Slot == "local" {
 			t.Fatalf("a Local run was charged to the Cloud ledger: %+v", state.Ledger)
@@ -127,15 +133,15 @@ func TestFeatureEscalatesAnEasyTicketFromLocalToWorkhorseToFrontier(t *testing.T
 			t.Fatalf("a Cloud Attempt carried the Local lease: %+v", request)
 		}
 	}
-	out := run.terminal.output.String()
-	for _, want := range []string{
-		"Ticket 01, local Attempt 2: tests failed when Perch ran them; escalated to workhorse",
-		"Ticket 01: frontier, passed on Attempt 5",
-		"implement: local qwen3-coder-30b, 2 calls,",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("report lacks %q:\n%s", want, out)
-		}
+	if got := slots(run.runner.implements); got != "local,local,workhorse,workhorse,frontier" {
+		t.Fatalf("want two Attempts on each rung, got %s", got)
+	}
+	want := escalationRecord{Ticket: "01", Slot: "local", Attempt: 2, Reason: "tests failed when Perch ran them", Next: "workhorse"}
+	if got := runLedger(t, run.project).Escalations; len(got) != 4 || got[1] != want {
+		t.Fatalf("want %+v recorded second of four, got %+v", want, got)
+	}
+	if out := run.terminal.output.String(); !strings.Contains(out, "Ticket 01: frontier, passed on Attempt 5") {
+		t.Fatalf("output lacks the Ticket outcome:\n%s", out)
 	}
 }
 
@@ -153,9 +159,8 @@ func TestFeatureSplitsTheSpecIntoTicketsOnTheLocalModelOnTheFullTier(t *testing.
 	if len(run.runner.rates) != 0 || len(ratings(run.endpoint.calls())) != 1 {
 		t.Fatalf("want the rating as a Local short call, got %d Cloud ratings", len(run.runner.rates))
 	}
-	out := run.terminal.output.String()
-	if !strings.Contains(out, "plan: local qwen3-coder-30b, 1 call, 40 input tokens, 20 output tokens") || escalated(out) {
-		t.Fatalf("report lacks the Local plan run:\n%s", out)
+	if got := runLedger(t, run.project).Escalations; len(got) != 0 {
+		t.Fatalf("the Local split was recorded as an Escalation: %+v", got)
 	}
 	if !strings.Contains(git(t, run.project, "log", "--format=%B", "perch/add-rate-limiting"), "Perch-Checkpoint: plan") {
 		t.Fatal("no plan Checkpoint")
@@ -185,19 +190,13 @@ func TestFeatureRetriesAFailedLocalTicketSplitOnceOnWorkhorse(t *testing.T) {
 	if run.runner.plans[1].Local != nil || run.runner.plans[1].Cloud.Model != "claude-sonnet-5-5" {
 		t.Fatalf("the retry did not run on workhorse: %+v", run.runner.plans[1])
 	}
-	out := run.terminal.output.String()
-	for _, want := range []string{"plan: local qwen3-coder-30b, 1 call,", "plan: workhorse, 1 call,",
-		`Escalation: plan on the Local model: plan: Ticket 01-limiter.md must start with the heading "# 01: <title>"; escalated to workhorse`} {
-		if !strings.Contains(out, want) {
-			t.Errorf("report lacks %q:\n%s", want, out)
-		}
-	}
 	if tree := git(t, run.project, "ls-tree", "-r", "--name-only", "perch/add-rate-limiting"); strings.Contains(tree, "notes.md") {
 		t.Fatalf("the failed Local split left files behind:\n%s", tree)
 	}
-	state := runLedger(t, run.project)
-	if len(state.Escalations) != 1 || state.Escalations[0].Stage != "plan" || state.Escalations[0].Slot != "local" || state.Escalations[0].Next != "workhorse" {
-		t.Fatalf("Escalation not in the Run's ledger: %+v", state.Escalations)
+	want := escalationRecord{Stage: "plan", Slot: "local", Attempt: 1, Next: "workhorse",
+		Reason: `plan: Ticket 01-limiter.md must start with the heading "# 01: <title>"`}
+	if got := runLedger(t, run.project).Escalations; len(got) != 1 || got[0] != want {
+		t.Fatalf("want %+v in the Run's ledger, got %+v", want, got)
 	}
 }
 
@@ -231,9 +230,8 @@ func TestFeatureReviewsTheStandardsAxisWithTheSkillOnTheLocalModelOnTheFullTier(
 	if got := git(t, run.project, "show", review+":.scratch/add-rate-limiting/review-standards.md"); got != strings.TrimSpace(read(t, reviewFixtures+"review-standards.md")) {
 		t.Fatalf("the Local Skill's findings were not committed:\n%s", got)
 	}
-	out := run.terminal.output.String()
-	if !strings.Contains(out, "review-standards: local qwen3-coder-30b, 1 call,") || !strings.Contains(out, "review-spec: frontier, 1 call,") || escalated(out) {
-		t.Fatalf("report lacks the Local Standards run:\n%s", out)
+	if got := runLedger(t, run.project).Escalations; len(got) != 0 {
+		t.Fatalf("the Local Standards run was recorded as an Escalation: %+v", got)
 	}
 }
 
@@ -263,12 +261,10 @@ func TestFeatureRetriesAFailedLocalStandardsSkillOnceOnFast(t *testing.T) {
 	if tree := git(t, run.project, "ls-tree", "-r", "--name-only", review); strings.Contains(tree, "review-debris.txt") {
 		t.Fatalf("the failed Local review's edit was kept:\n%s", tree)
 	}
-	out := run.terminal.output.String()
-	for _, want := range []string{"review-standards: local qwen3-coder-30b, 1 call,", "review-standards: fast, 1 call,",
-		"Escalation: review-standards on the Local model: review-standards: " + findings + " must have findings under a Markdown heading named 'Standards'; escalated to fast"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("report lacks %q:\n%s", want, out)
-		}
+	want := escalationRecord{Stage: "review-standards", Slot: "local", Attempt: 1, Next: "fast",
+		Reason: "review-standards: " + findings + " must have findings under a Markdown heading named 'Standards'"}
+	if got := runLedger(t, run.project).Escalations; len(got) != 1 || got[0] != want {
+		t.Fatalf("want %+v in the Run's ledger, got %+v", want, got)
 	}
 }
 
@@ -293,7 +289,7 @@ func TestFeatureMovesAgentStagesToTheCloudOnlyColumnWhenTheLocalEndpointStopsAns
 	}
 	out := run.terminal.output.String()
 	if !strings.Contains(out, "Local endpoint became unavailable (/health answered 503 Service Unavailable); the rest of the Run uses the cloud-only Tier.") ||
-		escalated(out) || strings.Contains(out, "Escalation:") {
+		len(runLedger(t, run.project).Escalations) != 0 {
 		t.Fatalf("unavailability not reported as routing:\n%s", out)
 	}
 }
@@ -334,10 +330,8 @@ func TestFeatureRunsLocalAgentStagesPastTheSpendingCap(t *testing.T) {
 	if slots(runner.plans) != "local" || slots(runner.implements) != "local" {
 		t.Fatalf("want the split and the Attempt on Local past the cap, got %q and %q", slots(runner.plans), slots(runner.implements))
 	}
-	out := terminal.output.String()
-	implemented, paused := strings.Index(out, "implement: local qwen3-coder-30b, 1 call,"), strings.Index(out, "Spending cap of $10.00 reached")
-	if implemented < 0 || paused < implemented || strings.Count(out, "Spending cap of") != 1 {
-		t.Fatalf("a Local run stopped at the cap:\n%s", out)
+	if out := terminal.output.String(); strings.Count(out, "Spending cap of $10.00 reached") != 1 {
+		t.Fatalf("want the cap asked once, at the first Cloud run:\n%s", out)
 	}
 	if reviews := stageSlots(runner.reviews); reviews != "review-standards/local" {
 		t.Fatalf("want only the Local Standards run before the pause, got %s", reviews)
@@ -366,7 +360,7 @@ func TestFeatureStartsEasyTicketsOnWorkhorseWhenTheLocalModelIsNotQwen3Coder(t *
 	if strings.Count(out, note) != 1 {
 		t.Fatalf("want one note that easy Tickets start on workhorse:\n%s", out)
 	}
-	if escalated(out) {
-		t.Fatalf("starting easy Tickets on workhorse was reported as an Escalation:\n%s", out)
+	if got := runLedger(t, run.project).Escalations; len(got) != 0 {
+		t.Fatalf("starting easy Tickets on workhorse was recorded as an Escalation: %+v", got)
 	}
 }

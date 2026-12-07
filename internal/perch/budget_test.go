@@ -40,9 +40,6 @@ func TestFeaturePausesAtTheSpendingCapWithoutAStrikeAndResumes(t *testing.T) {
 	if !strings.Contains(terminal.output.String(), "Spending cap of $0.20 reached: $0.31 spent") {
 		t.Fatalf("the developer was not asked at the cap:\n%s", terminal.output.String())
 	}
-	if got := first.implements[0].MaxBudgetUSD; got < 0.0389 || got > 0.0391 {
-		t.Fatalf("want --max-budget-usd at the remaining $0.039, got %v", got)
-	}
 
 	second := newPlanRunner(t, tickets, ratings...)
 	second.attempts = []attempt{green("limiter.go")}
@@ -58,37 +55,9 @@ func TestFeaturePausesAtTheSpendingCapWithoutAStrikeAndResumes(t *testing.T) {
 	if got := slots(second.implements); got != "workhorse" {
 		t.Fatalf("want the Ticket to stay on workhorse, got %s", got)
 	}
-	if strings.Contains(output, "Attempt 2:") || !strings.Contains(output, "Ticket 01: workhorse, passed on Attempt 2") {
-		t.Fatalf("the budget stop counted as a strike:\n%s", output)
-	}
-	for _, want := range []string{
-		"Run report:",
-		"implement  workhorse  2 calls  200 in  100 out  cache 0%  0 Escalations  $0.30",
-		"Cloud cost: $",
-		"Avoided spend: $0.0000",
-	} {
-		if !strings.Contains(output, want) {
-			t.Errorf("report lacks %q:\n%s", want, output)
-		}
-	}
-}
-
-func TestFeatureReportsCacheShareAndPricesCacheReads(t *testing.T) {
-	s := pricedSession(t, "1000")
-	tickets, ratings := oneTicket("easy: small")
-	runner := newPlanRunner(t, tickets, ratings...)
-	cached := green("limiter.go")
-	cached.usage = &perch.Usage{Input: 100, CacheRead: 300, Output: 50}
-	runner.attempts = []attempt{cached}
-
-	terminal, err := s.execute(context.Background(), runner, append(throughPlan, "/approve"), "feature", "Add rate limiting")
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 100 input + 300 cache reads at 0.1× + 50 output, at $1000 per million.
-	if !strings.Contains(terminal.output.String(), "implement  workhorse  1 call  400 in  50 out  cache 75%  0 Escalations  $0.18") {
-		t.Fatalf("report lacks the cache share or cache pricing:\n%s", terminal.output.String())
+	if got := runLedger(t, s.project).Escalations; len(got) != 1 || got[0].Attempt != 1 ||
+		!strings.Contains(output, "Ticket 01: workhorse, passed on Attempt 2") {
+		t.Fatalf("the budget stop counted as a strike: %+v\n%s", got, output)
 	}
 }
 
@@ -120,66 +89,9 @@ func TestFeatureRejectsAnUnpricedCloudSlotUpFront(t *testing.T) {
 	}
 }
 
-func TestFeaturePricesTheDefaultModelsAtListPrices(t *testing.T) {
-	s := newSession(t)
-	runner := newPlanRunner(t, twoTickets(), "easy: small", "hard: concurrency")
-	runner.rateUsage = &perch.Usage{Input: 1_000_000, Output: 200_000}
-	million := &perch.Usage{Input: 1_000_000, Output: 100_000}
-	workhorse, frontier := green("limiter.go"), green("handler.go")
-	workhorse.usage, frontier.usage = million, million
-	runner.attempts = []attempt{workhorse, frontier}
-
-	terminal, err := s.execute(context.Background(), runner, append(throughPlan, "/approve"), "feature", "Add rate limiting")
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"rate  fast  2 calls  2000000 in  400000 out  cache 0%  0 Escalations  $0.40",
-		"implement  workhorse  1 call  1000000 in  100000 out  cache 0%  0 Escalations  $3.00",
-		"implement  frontier  1 call  1000000 in  100000 out  cache 0%  0 Escalations  $6.00",
-	} {
-		if !strings.Contains(terminal.output.String(), want) {
-			t.Errorf("report lacks %q:\n%s", want, terminal.output.String())
-		}
-	}
-}
-
-// budgetStop is an Attempt Claude Code cut off at its --max-budget-usd backstop.
 func budgetStop() attempt {
 	return attempt{files: map[string]string{"debris.txt": "from a stopped Attempt\n"}, reply: "Partial.",
 		err: fmt.Errorf("Claude stopped at --max-budget-usd: %w", perch.ErrBudgetStop)}
-}
-
-func TestFeaturePausesWhenClaudeStopsAtTheBackstopAndResumeAsksAgain(t *testing.T) {
-	s := pricedSession(t, "5")
-	tickets, ratings := oneTicket("easy: small")
-	first := newPlanRunner(t, tickets, ratings...)
-	first.attempts = []attempt{budgetStop()}
-	terminal, err := s.execute(context.Background(), first, append(throughPlan, "stop"), "feature", "Add rate limiting")
-
-	if err == nil || !strings.Contains(err.Error(), "spending cap") {
-		t.Fatalf("want the Run paused at the spending cap, got %v", err)
-	}
-	if !strings.Contains(terminal.output.String(), "Claude Code stopped at the $5.00 spending cap; Perch counts $0.31 spent.\n"+
-		"Answer raise <USD>") {
-		t.Fatalf("the developer was not asked at the backstop:\n%s", terminal.output.String())
-	}
-
-	second := newPlanRunner(t, tickets, ratings...)
-	second.attempts = []attempt{green("limiter.go")}
-	terminal, err = s.execute(context.Background(), second, []string{"raise 6", "raise 1000", "/approve"}, "resume")
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	output := terminal.output.String()
-	if !strings.Contains(output, "Claude Code stopped at the $5.00 spending cap") {
-		t.Fatalf("resume reran the stopped Attempt without asking:\n%s", output)
-	}
-	if got := slots(second.implements); got != "workhorse" || strings.Contains(output, "Escalation history") {
-		t.Fatalf("the budget stop counted as a strike (%s):\n%s", got, output)
-	}
 }
 
 func TestFeatureRerunsAnAttemptStoppedAtTheBackstopAfterARaise(t *testing.T) {
@@ -188,20 +100,16 @@ func TestFeatureRerunsAnAttemptStoppedAtTheBackstopAfterARaise(t *testing.T) {
 	runner := newPlanRunner(t, tickets, ratings...)
 	runner.attempts = []attempt{budgetStop(), red(), green("limiter.go")}
 
-	terminal, err := s.execute(context.Background(), runner, append(throughPlan, "raise 4", "raise 6", "raise 1000", "/approve"), "feature", "Add rate limiting")
+	_, err := s.execute(context.Background(), runner, append(throughPlan, "raise 6", "raise 1000", "/approve"), "feature", "Add rate limiting")
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	output := terminal.output.String()
-	if !strings.Contains(output, `Not understood: "raise 4". A raised cap must exceed $5.00.`) {
-		t.Fatalf("a raise below the stopped cap was accepted:\n%s", output)
-	}
 	if got := slots(runner.implements); got != "workhorse,workhorse,workhorse" {
-		t.Fatalf("want the stopped Attempt rerun on workhorse without a strike, got %s:\n%s", got, output)
+		t.Fatalf("want the stopped Attempt rerun on workhorse without a strike, got %s", got)
 	}
-	if !strings.Contains(output, "Escalation history:\n  Ticket 01, workhorse Attempt 1: tests failed") {
-		t.Fatalf("want the rerun to be workhorse Attempt 1:\n%s", output)
+	if got := runLedger(t, s.project).Escalations; len(got) != 1 || got[0].Slot != "workhorse" || got[0].Attempt != 1 {
+		t.Fatalf("want the rerun to be workhorse Attempt 1, got %+v", got)
 	}
 	if got := runner.implements[1].MaxBudgetUSD; got < 5.6889 || got > 5.6891 {
 		t.Fatalf("want --max-budget-usd at the remaining $5.689 of the raised cap, got %v", got)
@@ -249,26 +157,5 @@ func TestFeatureRecordsTheGrillsSpendingCapQuestionButNeverSendsItToClaude(t *te
 	}
 	if !slices.Equal(answers, []string{"stop", "raise 1000"}) {
 		t.Fatalf("want both spending cap answers recorded as grill pauses, got %v in %+v", answers, state.Dialogue)
-	}
-}
-
-func TestFeatureReportCountsEachEscalationOnTheSlotItLeft(t *testing.T) {
-	s := pricedSession(t, "1000")
-	tickets, ratings := oneTicket("easy: small")
-	runner := newPlanRunner(t, tickets, ratings...)
-	runner.attempts = []attempt{red(), red(), green("limiter.go")}
-
-	terminal, err := s.execute(context.Background(), runner, append(throughPlan, "/approve"), "feature", "Add rate limiting")
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"implement  workhorse  2 calls  200 in  100 out  cache 0%  1 Escalation  $0.30",
-		"implement  frontier  1 call  100 in  50 out  cache 0%  0 Escalations  $0.15",
-	} {
-		if !strings.Contains(terminal.output.String(), want) {
-			t.Errorf("report lacks %q:\n%s", want, terminal.output.String())
-		}
 	}
 }

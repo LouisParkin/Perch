@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -126,14 +125,8 @@ func TestFeatureReviewsTheStandardsAxisWithALocalShortCallOnTheLightTier(t *test
 	if got := git(t, run.project, "show", review+":.scratch/add-rate-limiting/review-standards.md"); got != "## Standards\n\n"+localFindings {
 		t.Fatalf("Local findings not committed under the axis heading:\n%s", got)
 	}
-	out := run.terminal.output.String()
-	for _, want := range []string{"review-standards: local qwen36-35b, 1 call,", "review-spec: frontier, 1 call,", "Local endpoint: 3 calls,"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("report lacks %q:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "review-standards: fast") || escalated(out) {
-		t.Fatalf("Standards went to fast or escalated:\n%s", out)
+	if got := runLedger(t, run.project).Escalations; len(got) != 0 {
+		t.Fatalf("the Local Standards call was recorded as an Escalation: %+v", got)
 	}
 	if transcript := read(t, filepath.Join(run.project, ".perch/runs/add-rate-limiting/review-standards-local.jsonl")); !json.Valid([]byte(transcript)) ||
 		!strings.Contains(transcript, "Keep handlers thin.") {
@@ -169,13 +162,13 @@ func TestFeatureWritesThePRTextWithALocalShortCall(t *testing.T) {
 		t.Fatalf("want the redacted Local PR text committed, got:\n%s", committed)
 	}
 	out := run.terminal.output.String()
-	for _, want := range []string{"deliver: local qwen36-35b, 1 call,", "# Limit Visits per client", "Draft PR: https://forge.example/acme/project/pull/1"} {
+	for _, want := range []string{"# Limit Visits per client", "Draft PR: https://forge.example/acme/project/pull/1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "deliver: fast") || escalated(out) || strings.Contains(out, "reply-private-value") {
-		t.Fatalf("PR text went to fast, escalated or leaked:\n%s", out)
+	if len(runLedger(t, run.project).Escalations) != 0 || strings.Contains(out, "reply-private-value") {
+		t.Fatalf("PR text escalated or leaked:\n%s", out)
 	}
 }
 
@@ -223,27 +216,9 @@ func TestFeatureEscalatesAFailedLocalStandardsReviewOnceToFast(t *testing.T) {
 			if got := git(t, run.project, "show", review+":.scratch/add-rate-limiting/review-standards.md"); got != strings.TrimSpace(read(t, reviewFixtures+"review-standards.md")) {
 				t.Fatalf("the Escalation's findings were not committed:\n%s", got)
 			}
-			out := run.terminal.output.String()
-			for _, want := range []string{"review-standards: local qwen36-35b, 1 call,", "review-standards: fast, 1 call,",
-				"Escalation: review-standards on the Local model: " + tt.reason + "; escalated to fast"} {
-				if !strings.Contains(out, want) {
-					t.Errorf("report lacks %q:\n%s", want, out)
-				}
-			}
-			if !regexp.MustCompile(`(?m)^implement  .*  0 Escalations  `).MatchString(out) {
-				t.Errorf("a short-call Escalation was counted as an implement Escalation:\n%s", out)
-			}
-			if !regexp.MustCompile(`(?m)^review-standards  fast  1 call  .*  1 Escalation  `).MatchString(out) {
-				t.Errorf("the run report's review-standards row lacks the Escalation:\n%s", out)
-			}
-			var state struct {
-				Escalations []struct{ Stage, Slot, Next string }
-			}
-			if err := json.Unmarshal([]byte(read(t, filepath.Join(run.project, ".perch/runs/add-rate-limiting/state.json"))), &state); err != nil {
-				t.Fatal(err)
-			}
-			if len(state.Escalations) != 1 || state.Escalations[0].Stage != "review-standards" || state.Escalations[0].Slot != "local" || state.Escalations[0].Next != "fast" {
-				t.Fatalf("Escalation not in the Run's ledger: %+v", state.Escalations)
+			want := escalationRecord{Stage: "review-standards", Slot: "local", Attempt: 1, Reason: tt.reason, Next: "fast"}
+			if got := runLedger(t, run.project).Escalations; len(got) != 1 || got[0] != want {
+				t.Fatalf("want %+v in the Run's ledger, got %+v", want, got)
 			}
 		})
 	}
@@ -278,15 +253,12 @@ func TestFeatureEscalatesFailedLocalPRTextOnceToFast(t *testing.T) {
 			if committed != strings.TrimSpace(read(t, deliverFixtures+"pr.md")) {
 				t.Fatalf("the Escalation's PR text was not committed:\n%s", committed)
 			}
-			out := run.terminal.output.String()
-			for _, want := range []string{"deliver: local qwen36-35b, 1 call,", "deliver: fast, 1 call,",
-				"Escalation: deliver on the Local model: " + tt.reason + "; escalated to fast", "Draft PR: "} {
-				if !strings.Contains(out, want) {
-					t.Errorf("report lacks %q:\n%s", want, out)
-				}
+			want := escalationRecord{Stage: "deliver", Slot: "local", Attempt: 1, Reason: tt.reason, Next: "fast"}
+			if got := runLedger(t, run.project).Escalations; len(got) != 1 || got[0] != want {
+				t.Fatalf("want %+v in the Run's ledger, got %+v", want, got)
 			}
-			if !regexp.MustCompile(`(?m)^deliver  fast  1 call  .*  1 Escalation  `).MatchString(out) {
-				t.Errorf("the run report's deliver row lacks the Escalation:\n%s", out)
+			if out := run.terminal.output.String(); !strings.Contains(out, "Draft PR: ") {
+				t.Fatalf("no draft PR:\n%s", out)
 			}
 		})
 	}
@@ -310,13 +282,10 @@ func TestFeatureRunsTheSkillsOnFastWhenTheirShortCallSectionsAreMissing(t *testi
 	if len(run.runner.delivers) != 1 || run.runner.delivers[0].Slot != "fast" {
 		t.Fatalf("want the pr Skill on fast, got %+v", run.runner.delivers)
 	}
-	out := run.terminal.output.String()
-	for _, want := range []string{"review-standards: fast, 1 call,", "deliver: fast, 1 call,", "rate: local qwen36-35b, 1 call,"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("report lacks %q:\n%s", want, out)
-		}
+	if len(ratings(run.endpoint.calls())) != 1 {
+		t.Fatal("the rating, which needs no Skill section, did not go to the Local model")
 	}
-	if escalated(out) {
-		t.Fatalf("a missing Skill section was reported as an Escalation:\n%s", out)
+	if got := runLedger(t, run.project).Escalations; len(got) != 0 {
+		t.Fatalf("a missing Skill section was recorded as an Escalation: %+v", got)
 	}
 }
