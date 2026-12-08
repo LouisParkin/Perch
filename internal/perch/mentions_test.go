@@ -20,10 +20,22 @@ func TestDefuseMentions(t *testing.T) {
 		{"URL", "https://medium.com/@someone/post", "https://medium.com/@someone/post"},
 		{"no login", "@ and @-x", "@ and @-x"},
 		{"already defused", "`@someone`", "`@someone`"},
+		{"escaped", "\\@someone and \\@types/node", "`@someone` and `@types/node`"},
+		{"decimal entity", "&#64;someone", "`@someone`"},
+		{"zero-padded decimal entity", "&#064;someone", "`@someone`"},
+		{"hex entity", "&#x40;a &#X40;b &#x0040;c", "`@a` `@b` `@c`"},
+		{"named entity", "&commat;someone", "`@someone`"},
+		{"escape or entity after a word", "dev\\@example.com dev&#64;example.com", "dev\\@example.com dev&#64;example.com"},
+		{"escaped backslash", "\\\\@someone", "\\\\`@someone`"},
+		{"escaped and entity in code", "`\\@a &#64;b`", "`\\@a &#64;b`"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := perch.DefuseMentions(tt.in); got != tt.want {
+			got := perch.DefuseMentions(tt.in)
+			if got != tt.want {
 				t.Fatalf("DefuseMentions(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+			if again := perch.DefuseMentions(got); again != got {
+				t.Fatalf("DefuseMentions is not idempotent: %q became %q", got, again)
 			}
 		})
 	}

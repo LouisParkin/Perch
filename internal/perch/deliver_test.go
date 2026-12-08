@@ -318,7 +318,7 @@ func TestFeatureDeliverCommitsTheRedactedDescription(t *testing.T) {
 
 func TestFeatureDeliverDefusesMentionsBeforeApproval(t *testing.T) {
 	pr := ".scratch/add-rate-limiting/pr.md"
-	written := "# Bump @types/node for @someone\n\n## Summary\n\nThanks @someone (dev@example.com); see `@inside-code`.\n\n```\n@fenced\n```\n"
+	written := "# Bump @types/node for @someone\n\n## Summary\n\nThanks @someone (dev@example.com); see `@inside-code`.\nAlso \\@escaped, &#64;entity and &commat;named.\n\n```\n@fenced\n```\n"
 	run := runFeatureToDeliver(t, func(r *stagesRunner, _ *recordingForge, _ *scriptedTerminal) {
 		r.with("deliver", script(t, attempt{files: map[string]string{pr: written}, reply: "Done."}))
 	}, "/approve")
@@ -327,7 +327,7 @@ func TestFeatureDeliverDefusesMentionsBeforeApproval(t *testing.T) {
 		t.Fatal(run.err)
 	}
 	title := "Bump `@types/node` for `@someone`"
-	body := "## Summary\n\nThanks `@someone` (dev@example.com); see `@inside-code`.\n\n```\n@fenced\n```"
+	body := "## Summary\n\nThanks `@someone` (dev@example.com); see `@inside-code`.\nAlso `@escaped`, `@entity` and `@named`.\n\n```\n@fenced\n```"
 	if call := run.forge.calls[0]; call.Title != title || call.Body != body {
 		t.Fatalf("want the published title and body defused, got %q and:\n%s", call.Title, call.Body)
 	}

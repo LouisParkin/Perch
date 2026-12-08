@@ -6,13 +6,15 @@ import (
 )
 
 // GitHub notifies the owner of every @login, and every team in @org/team,
-// that appears outside code in text it renders. Model-written text can carry
-// one by accident (a role, a package such as @types/node), so Perch wraps each
-// in a code span before the developer approves it.
+// that appears outside code in text it renders, including an @ written as \@
+// or an HTML entity. Model-written text can carry one by accident (a role, a
+// package such as @types/node), so Perch wraps each in a code span before the
+// developer approves it.
 var (
-	mentionAt  = regexp.MustCompile(`^@[A-Za-z0-9][A-Za-z0-9-]*(?:/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)?`)
-	fenceOpen  = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
-	fenceClose = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})[ \t]*$")
+	atSign      = regexp.MustCompile(`^(?:@|\\@|&(?:#0*64|#[xX]0*40|commat);)`)
+	mentionName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)?`)
+	fenceOpen   = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
+	fenceClose  = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})[ \t]*$")
 )
 
 // defuseMentions wraps each live GitHub mention in text in backticks, leaving
@@ -52,6 +54,16 @@ func defuseMentions(text string) string {
 func defuseInline(s string) string {
 	var out strings.Builder
 	for i := 0; i < len(s); {
+		if strings.IndexByte("@\\&", s[i]) >= 0 && (i == 0 || !wordByte(s[i-1])) && !inURL(s, i) {
+			// The escape or entity would render literally inside a code span.
+			if at := atSign.FindString(s[i:]); at != "" {
+				if name := mentionName.FindString(s[i+len(at):]); name != "" {
+					out.WriteString("`@" + name + "`")
+					i += len(at) + len(name)
+					continue
+				}
+			}
+		}
 		switch c := s[i]; {
 		case c == '\\' && i+1 < len(s):
 			out.WriteString(s[i : i+2])
@@ -64,13 +76,6 @@ func defuseInline(s string) string {
 			}
 			out.WriteString(s[i:end])
 			i = end
-		case c == '@' && (i == 0 || !wordByte(s[i-1])) && !inURL(s, i):
-			if m := mentionAt.FindString(s[i:]); m != "" {
-				out.WriteString("`" + m + "`")
-				i += len(m)
-				continue
-			}
-			fallthrough
 		default:
 			out.WriteByte(c)
 			i++
