@@ -195,6 +195,8 @@ func (s *stages) Run(ctx context.Context, k Skill) (Turn, error) {
 		case passed:
 			return v.turn, nil
 		case unleased:
+			// The Router only puts Local at the bottom of a ladder with a Cloud
+			// rung above it, so dropping it always leaves a slot to run.
 			r, _ = r.Next(Unavailable, "")
 			continue
 		}
@@ -357,6 +359,8 @@ func (s *stages) classify(ctx context.Context, k Skill, turn Turn, expired bool,
 	case errors.Is(err, errSpendingCap) || errors.Is(err, errBudgetRaised):
 		return ran{turn: turn, verdict: capped, err: err}, nil
 	case expired:
+		// A reply that arrives after the deadline is discarded, even when it
+		// looks complete: the Stage must not depend on how late a call returns.
 		return ran{turn: turn, verdict: timedOut}, nil
 	case err != nil:
 		return ran{turn: turn, verdict: runnerFailed, err: err}, nil
@@ -490,6 +494,7 @@ func (s *stages) Short(ctx context.Context, c shortCall) (string, error) {
 	case errors.Is(err, errSpendingCap) || errors.Is(err, errBudgetRaised):
 		return "", err
 	case expired:
+		// As in classify, a late reply is discarded.
 		return "", fmt.Errorf("deadline of %s exceeded", shortDeadline)
 	}
 	return turn.Text, err

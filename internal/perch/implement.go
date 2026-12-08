@@ -114,14 +114,11 @@ func implementStage(ctx context.Context, s *stages, questions *questionLog, stat
 	if err != nil {
 		return err
 	}
-	project, err := readProjectConfig(worktree)
+	configured, err := startCommands(ctx, worktree, progress.Start)
 	if err != nil {
 		return fmt.Errorf("implement: %w", err)
 	}
-	test, allowed := project.Commands.test(), project.Commands.allowed()
-	if test == "" {
-		return fmt.Errorf("implement: configure commands.test in the committed .perch.toml")
-	}
+	test, allowed := configured.test(), configured.allowed()
 	testDeadline := testDeadline(s.options)
 	tests := func(ctx context.Context, turn Turn) error {
 		if why, ok := refusal(turn.Text); ok {

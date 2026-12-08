@@ -361,3 +361,16 @@ func TestCheckpointsAndPushRunNoProjectHooksOrConfiguredPrograms(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStartCommandsIgnoreAWorktreeFileTheStartCheckpointLacks(t *testing.T) {
+	c, _ := newRunRepo(t)
+	start := mustRead(t, c).Start
+	writeIn(t, c.dir, ".perch.toml", "[commands]\ntest = \"true\"\n")
+
+	if _, err := startCommands(context.Background(), c.dir, start); err == nil || !strings.Contains(err.Error(), "configure commands.test") {
+		t.Fatalf("want the defaults, which lack a test command, got %v", err)
+	}
+	if _, err := startCommands(context.Background(), c.dir, "perch/no-such-run"); err == nil || strings.Contains(err.Error(), "configure commands.test") {
+		t.Fatalf("want a git error for an unknown revision, not the defaults, got %v", err)
+	}
+}
