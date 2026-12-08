@@ -66,3 +66,5 @@ func (t *RunTier) State() string {
 	}
 	return string(data)
 }
+
+var DefuseMentions = defuseMentions

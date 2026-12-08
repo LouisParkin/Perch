@@ -183,11 +183,11 @@ func deliverStage(ctx context.Context, s *stages, questions *questionLog) error 
 		return fmt.Errorf("%w (the PR-text call may write only pr.md)", err)
 	}
 	// pr.md is committed and pushed, so it must hold what the developer sees.
-	if redacted := redact(text); redacted != text {
-		if err := os.WriteFile(filepath.Join(worktree, reviewed), []byte(redacted), 0o644); err != nil {
-			return fmt.Errorf("deliver: redact pr.md: %w", err)
+	if published := defuseMentions(redact(text)); published != text {
+		if err := os.WriteFile(filepath.Join(worktree, reviewed), []byte(published), 0o644); err != nil {
+			return fmt.Errorf("deliver: rewrite pr.md: %w", err)
 		}
-		text = redacted
+		text = published
 	}
 	stat, err := gitStdout(ctx, worktree, "diff", "--no-ext-diff", "--stat", base+"..HEAD")
 	if err != nil {
@@ -202,7 +202,7 @@ func deliverStage(ctx context.Context, s *stages, questions *questionLog) error 
 		}
 		pushed = true
 		url, err := options.Forge.EnsureDraftPR(ctx, DraftPR{Directory: worktree, Remote: deliverRemote, Branch: branch, Base: baseBranch,
-			Title: redact(title), Body: redact(body)})
+			Title: defuseMentions(redact(title)), Body: defuseMentions(redact(body))})
 		if err != nil {
 			return "", fmt.Errorf("ensure a draft pull request: %w", err)
 		}
