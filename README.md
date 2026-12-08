@@ -489,7 +489,8 @@ gh release view v2.2.0 --repo LouisParkin/colibri --json assets \
 The digests must be the SHA256s pinned in `internal/perch/colibri_install.go`.
 
 The live end-to-end check runs a real Run on a disposable clone of
-`LouisParkin/perch-demo-api`, with the real Stage runner, Console and scripted
+`LouisParkin/perch-demo-api`, reset to the pinned commit `01eba20` from before the demo's
+own Perch setup commit, with the real Stage runner, Console and scripted
 developer input, including an editor answer and a Spec change request. It interrupts
 the Run as the first implement Attempt starts, resumes it with `perch resume`, and
 finishes implement, review, fix and deliver. It checks every Stage's Checkpoint and

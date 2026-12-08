@@ -39,6 +39,9 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("clone public demo Project: %v: %s", err, output)
 	}
+	// Pinned to the demo's last commit before its own Perch setup commit, so perch
+	// init still makes the setup commit and later demo merges can't change the check.
+	git(t, project, "reset", "-q", "--hard", "01eba20143ab01aaf6217ce6632c73cc462b9abe")
 	sourceCommit := git(t, project, "rev-parse", "HEAD")
 	// Keep the Run's own redacted transcripts and state, so a failed live Run
 	// can be diagnosed after the temporary Project is gone.
