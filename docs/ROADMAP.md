@@ -10,7 +10,7 @@ Where Perch stands and what comes next, in order. Update this file in the same p
   - pull-request CI (#86);
   - four safety fixes: git hooks (#84), PR mentions (#85), `.perch.toml` trust (#78), and the external endpoint's model check (#79).
 - **Live check:** the paid live check passed on the released commit.
-- **Open work:** no pull requests are open. Development moves from Claude Code to Cursor; Copilot CLI stays the reviewer.
+- **Open work:** #101 (`land.sh` guards) is merged. #98 grilling is done; next is design-it-twice, then the Cursor spike. Copilot CLI stays the reviewer.
 - **Cloud backends:** Perch runs Stages through headless Claude Code (ADR-0003), against the Anthropic API or Bedrock for Cloud slots, and against a colibri endpoint for the Local model.
 
 ## Next, in order
@@ -21,8 +21,9 @@ Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner
 
 - **Background:** SpaceX acquired Cursor in August 2026 and renamed it Grok Build on 2026-11-30. cursor.com/docs now redirects to docs.grok.com/build, and the old headless `cursor-agent -p` CLI is legacy.
 - **Decision (2026-12-08):** the maintainer chose the official **Cursor SDK bridge** (`cursor/sdk-bridge`, authenticated with `CURSOR_API_KEY`). It gives Cursor's own models, such as Composer, billed from the maintainer's Cursor plan. The Grok Build CLI (`grok -p` with an xAI API key) was considered and rejected.
-- **Research:** the findings, with sources, are in [docs/research/cursor-backend.md](research/cursor-backend.md). The file ends with the remaining open decisions and a proposed first slice: a spike that captures real fixtures, then one tool-less Stage end to end.
-- **Before building:** grill those decisions with the maintainer, and design the runner twice (CONTRIBUTING step 2).
+- **Research:** the findings, with sources, are in [docs/research/cursor-backend.md](research/cursor-backend.md).
+- **Grilling (2026-12-08):** all thirteen open decisions are settled (mirror + exact pins; no built-in shell; preamble steering; `[USER]` only; Skills in per-Run `~/.cursor/skills/`; list-price Ledger + `CancelRun` backstop; reject `auto`; `ListModels` validation; new ADR + amendments to 0001/0003/0004). Full text on #98 and in the research note.
+- **Next:** design `CursorRunner` twice (CONTRIBUTING step 2), then the spike in the research note (needs `CURSOR_API_KEY` and an explicit go-ahead — it spends plan usage), then the tool-less `rate` Stage end to end.
 - **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
 
 ### 2. More Workflows: a grilling round, then the build
