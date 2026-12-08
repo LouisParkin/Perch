@@ -316,6 +316,30 @@ func TestFeatureDeliverCommitsTheRedactedDescription(t *testing.T) {
 	}
 }
 
+func TestFeatureDeliverDefusesMentionsBeforeApproval(t *testing.T) {
+	pr := ".scratch/add-rate-limiting/pr.md"
+	written := "# Bump @types/node for @someone\n\n## Summary\n\nThanks @someone (dev@example.com); see `@inside-code`.\n\n```\n@fenced\n```\n"
+	run := runFeatureToDeliver(t, func(r *stagesRunner, _ *recordingForge, _ *scriptedTerminal) {
+		r.with("deliver", script(t, attempt{files: map[string]string{pr: written}, reply: "Done."}))
+	}, "/approve")
+
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	title := "Bump `@types/node` for `@someone`"
+	body := "## Summary\n\nThanks `@someone` (dev@example.com); see `@inside-code`.\n\n```\n@fenced\n```"
+	if call := run.forge.calls[0]; call.Title != title || call.Body != body {
+		t.Fatalf("want the published title and body defused, got %q and:\n%s", call.Title, call.Body)
+	}
+	want := "# " + title + "\n\n" + body
+	if !strings.Contains(run.terminal.output.String(), want) {
+		t.Fatalf("the developer was not shown the defused description:\n%s", run.terminal.output.String())
+	}
+	if committed := git(t, run.project, "show", checkpointCommit(t, run.project, "Perch: deliver")+":"+pr); committed != want {
+		t.Fatalf("pr.md was committed with live mentions:\n%s", committed)
+	}
+}
+
 func TestFeatureDeliverRefusesAnUnusableDescription(t *testing.T) {
 	pr := ".scratch/add-rate-limiting/pr.md"
 	for _, tt := range []struct {
