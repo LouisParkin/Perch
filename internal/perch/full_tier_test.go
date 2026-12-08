@@ -205,7 +205,7 @@ func TestFeatureReviewsTheStandardsAxisWithTheSkillOnTheLocalModelOnTheFullTier(
 func TestFeatureMovesAgentStagesToTheCloudOnlyColumnWhenTheLocalEndpointStopsAnswering(t *testing.T) {
 	tickets, _ := oneTicket("")
 	run := runFullTier(t, tickets, func(r *stagesRunner, endpoint *colibri) {
-		r.with("implement", script(t, green("limiter.go")))
+		r.with("implement", script(t, green("limiter.go"))).with("rate", rates(t, "easy: small"))
 		r.then("plan", func(perch.StageRequest, int) { endpoint.health = http.StatusServiceUnavailable })
 	})
 
@@ -214,6 +214,9 @@ func TestFeatureMovesAgentStagesToTheCloudOnlyColumnWhenTheLocalEndpointStopsAns
 	}
 	if slots(run.runner.of("plan")) != "local" {
 		t.Fatalf("want the split on Local before the endpoint stopped, got %s", slots(run.runner.of("plan")))
+	}
+	if len(run.runner.of("rate")) != 1 {
+		t.Fatalf("want the rating short call moved to the Cloud, got %d Cloud ratings", len(run.runner.of("rate")))
 	}
 	if got := slots(run.runner.of("implement")); got != "workhorse" || run.runner.of("implement")[0].Local != nil {
 		t.Fatalf("want the easy Ticket routed to workhorse, got %s", got)

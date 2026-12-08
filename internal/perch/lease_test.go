@@ -89,6 +89,20 @@ func (f *tierFixture) serve(model string) {
 	f.colibri.script = func(c *colibri) { script(c); c.model = model }
 }
 
+// restart resumes the Run on its measurement after a lease, then restarts the
+// endpoint serving model.
+func (f *tierFixture) restart(model string) {
+	f.t.Helper()
+	f.open(f.measured())
+	if f.lease() == nil {
+		f.t.Fatal("want a lease before the restart")
+	}
+	if f.managed {
+		f.idle()
+	}
+	f.serve(model)
+}
+
 // answer has every short call answered with status.
 func (f *tierFixture) answer(status int) {
 	reply := func(string) (string, time.Duration, int) { return "", 0, status }
@@ -200,6 +214,11 @@ func (f *tierFixture) requireLost() {
 
 func TestTheLeaseKeepsTheRunOnItsTierMeasurement(t *testing.T) {
 	const restLost = "; the rest of the Run uses the cloud-only Tier.\n"
+	restarted := map[bool]string{
+		true: "Local endpoint became unavailable (managed colibri now serves qwen3-coder-30b with a 65536-token context, " +
+			"not the measured qwen36-35b with a 65536-token context; the next Run or perch init measures it again)" + restLost,
+		false: " now serves qwen3-coder-30b with a 65536-token context, not the measured qwen36-35b with a 65536-token context)" + restLost,
+	}
 	rows := []struct {
 		name  string
 		drive func(*tierFixture)
@@ -275,26 +294,25 @@ func TestTheLeaseKeepsTheRunOnItsTierMeasurement(t *testing.T) {
 		},
 		lost: map[bool]bool{true: true, false: true},
 	}, {
-		// An external endpoint's agent lease checks only that it answers (#79).
-		name: "restarted with another model",
+		name: "restarted with another model before a lease",
 		drive: func(f *tierFixture) {
-			f.open(f.measured())
-			if f.lease() == nil {
-				f.t.Fatal("want a lease before the restart")
-			}
-			if f.managed {
-				f.idle()
-			}
-			f.serve("qwen3-coder-30b")
-			if f.managed {
-				f.lease()
+			f.restart("qwen3-coder-30b")
+			if lease := f.lease(); lease != nil {
+				f.t.Fatalf("want no lease on another model, got %+v", lease)
 			}
 		},
-		notice: map[bool]string{
-			true: "Local endpoint became unavailable (managed colibri now serves qwen3-coder-30b with a 65536-token context, " +
-				"not the measured qwen36-35b with a 65536-token context; the next Run or perch init measures it again)" + restLost,
+		notice: restarted,
+		lost:   map[bool]bool{true: true, false: true},
+	}, {
+		name: "restarted with another model before a short call",
+		drive: func(f *tierFixture) {
+			f.restart("qwen3-coder-30b")
+			if call := f.call(); call.Sent || !call.Lost {
+				f.t.Fatalf("want a short call refused without sending to another model, got %+v", call)
+			}
 		},
-		lost: map[bool]bool{true: true},
+		notice: restarted,
+		lost:   map[bool]bool{true: true, false: true},
 	}}
 	for _, row := range rows {
 		for _, managed := range []bool{true, false} {
@@ -324,7 +342,10 @@ func TestACancelledShortCallIsRecordedAndKeepsTheEndpoint(t *testing.T) {
 	f := newTierFixture(t, false)
 	f.open(f.measured())
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	f.endpoint.reply = func(prompt string) (string, time.Duration, int) {
+		cancel()
+		return rateByTitle(prompt)
+	}
 
 	call, err := f.tier.Call(ctx, "Rate Ticket 01: Per-client limiter", 64)
 
