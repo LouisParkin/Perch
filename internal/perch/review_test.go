@@ -281,16 +281,21 @@ func TestFeatureFixWithNothingToChangeStillCommitsAFixCheckpoint(t *testing.T) {
 	}
 }
 
-func TestFeatureFixNamesItselfWhenTheProjectCommandsCannotBeRead(t *testing.T) {
+func TestFeatureFixRunsTheTestCommandCommittedAtTheStart(t *testing.T) {
 	run := runFeatureThroughFix(t, func(r *stagesRunner) {
-		r.with("implement", script(t, attempt{files: map[string]string{"limiter.go": "implemented\n", ".perch.toml": "[commands\n"}, reply: "Done."}))
+		r.with("implement", script(t, attempt{files: map[string]string{"limiter.go": "implemented\n", ".perch.toml": "[commands]\ntest = \"true\"\n"}, reply: "Done."}))
+		r.with("fix", script(t, red()))
 	})
 
-	if run.err == nil || !strings.HasPrefix(run.err.Error(), "fix: parse the committed .perch.toml") {
-		t.Fatalf("want a fix error about .perch.toml, got %v", run.err)
+	if run.err == nil || !strings.Contains(run.err.Error(), "tests failed when Perch ran them") {
+		t.Fatalf("want fix to fail on the committed test command, got %v", run.err)
 	}
-	if len(run.runner.of("fix")) != 0 || checkpointCommit(t, run.project, "Perch: fix") != "" {
-		t.Fatal("fix ran without readable Project commands")
+	fixes := run.runner.of("fix")
+	if len(fixes) != 1 || fmt.Sprint(fixes[0].AllowedCommands) != "[test ! -e FAIL]" || !strings.Contains(fixes[0].Prompt, "test ! -e FAIL") {
+		t.Fatalf("fix took the rewritten command: %+v", fixes)
+	}
+	if checkpointCommit(t, run.project, "Perch: fix") != "" {
+		t.Fatal("a failed fix was checkpointed")
 	}
 }
 

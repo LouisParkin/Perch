@@ -268,10 +268,10 @@ func TestFeatureDeliverStageCheckRequiresAPullRequestURL(t *testing.T) {
 func TestFeatureDeliverRetriedAfterTheCheckpointPushFailsKeepsOneCheckpoint(t *testing.T) {
 	run := runFeatureToDeliver(t, func(r *stagesRunner, _ *recordingForge, _ *scriptedTerminal) {
 		r.then("deliver", func(request perch.StageRequest, _ int) {
-			hooks := filepath.Join(git(t, request.Directory, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks")
-			// Reject the first push that carries the deliver Checkpoint.
-			hook := filepath.Join(hooks, "pre-push")
-			write(t, hook, "#!/bin/sh\nwhile read local sha remote rsha; do\n"+
+			// Perch's git runs no local hooks, so the remote rejects the first
+			// push that carries the deliver Checkpoint.
+			hook := filepath.Join(git(t, request.Directory, "remote", "get-url", "origin"), "hooks", "pre-receive")
+			write(t, hook, "#!/bin/sh\nwhile read old sha ref; do\n"+
 				"  if [ \"$(git log -1 --format=%s \"$sha\")\" = \"Perch: deliver\" ] && [ ! -e \"$0.done\" ]; then\n"+
 				"    touch \"$0.done\"; echo 'remote: hook declined' >&2; exit 1\n  fi\ndone\n")
 			if err := os.Chmod(hook, 0700); err != nil {

@@ -136,7 +136,7 @@ func (c checkpoints) verify(ctx context.Context, stage string, with ...artefact)
 	}
 	// Without --no-renames, a staged rename onto an artefact's path would
 	// hide the source file's deletion behind the artefact's own name.
-	changed, err := gitStdout(ctx, c.dir, "diff", "--name-only", "--no-renames", "-z", "HEAD")
+	changed, err := gitStdout(ctx, c.dir, "diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", "HEAD")
 	if err != nil {
 		return err
 	}
