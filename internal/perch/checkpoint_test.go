@@ -317,6 +317,51 @@ func TestCheckpointsMarkWithoutArtefactsCommitsTheWorktreeOrAnEmptyCheckpoint(t 
 	}
 }
 
+// A Ticket can edit a tracked core.hooksPath directory, such as husky's
+// .husky/, so Perch's own git commands must run nothing the Project configures.
+func TestCheckpointsAndPushRunNoProjectHooksOrConfiguredPrograms(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newRunRepo(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	script := "#!/bin/sh\necho \"$0\" >> '" + marker + "'\n"
+	for _, name := range []string{"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-push",
+		"post-checkout", "reference-transaction", "post-index-change", "fsmonitor", "diff"} {
+		writeIn(t, c.dir, ".hooks/"+name, script)
+		if err := os.Chmod(filepath.Join(c.dir, ".hooks", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, c.dir, nil, "add", ".hooks")
+	gitIn(t, c.dir, nil, "commit", "-qm", "Add hooks")
+	remote := filepath.Join(t.TempDir(), "origin.git")
+	gitIn(t, c.dir, nil, "init", "-q", "--bare", remote)
+	gitIn(t, c.dir, nil, "remote", "add", "origin", remote)
+	for _, setting := range [][]string{{"core.hooksPath", ".hooks"}, {"core.fsmonitor", filepath.Join(c.dir, ".hooks/fsmonitor")},
+		{"diff.external", filepath.Join(c.dir, ".hooks/diff")}, {"core.pager", filepath.Join(c.dir, ".hooks/diff")}} {
+		gitIn(t, c.dir, nil, "config", setting[0], setting[1])
+	}
+	writeIn(t, c.dir, "limiter.go", "package limiter\n")
+
+	if err := c.mark(ctx, "implement/01"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitStdout(ctx, c.dir, "status", "--porcelain"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plainDiff(ctx, c.dir, "HEAD^..HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pushBranch(ctx, c.dir, "perch/add-a-feature"); err != nil {
+		t.Fatal(err)
+	}
+
+	if ran, err := os.ReadFile(marker); err == nil {
+		t.Fatalf("Perch's git ran Project programs:\n%s", ran)
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
 func TestStartCommandsIgnoreAWorktreeFileTheStartCheckpointLacks(t *testing.T) {
 	c, _ := newRunRepo(t)
 	start := mustRead(t, c).Start

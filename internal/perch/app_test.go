@@ -437,58 +437,6 @@ func TestFeatureCancellationStopsPreflightChildren(t *testing.T) {
 	}
 }
 
-func TestFeatureCancellationStopsGitHooks(t *testing.T) {
-	for _, hook := range []string{"post-checkout", "pre-commit"} {
-		t.Run(hook, func(t *testing.T) {
-			project, config := newProject(t, "true")
-			childFile := filepath.Join(t.TempDir(), "hook-child.pid")
-			hookFile := filepath.Join(project, ".git/hooks", hook)
-			write(t, hookFile, fmt.Sprintf("#!/bin/sh\nsleep 30 &\necho $! > %q\nwait\n", childFile))
-			if err := os.Chmod(hookFile, 0700); err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() {
-				done <- perch.Execute(ctx, []string{"feature", "cancel hook"}, perch.Options{
-					Directory: project, ConfigFile: config, Runner: &replayRunner{t: t},
-					Terminal: &scriptedTerminal{}, Clock: fixedClock{}, Forge: &recordingForge{t: t},
-				})
-			}()
-			deadline := time.Now().Add(5 * time.Second)
-			var pid int
-			for pid == 0 && time.Now().Before(deadline) {
-				if data, err := os.ReadFile(childFile); err == nil {
-					pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if pid == 0 {
-				t.Fatal("Git hook child did not start")
-			}
-			cancel()
-			select {
-			case err := <-done:
-				if err == nil {
-					t.Fatal("cancelled Git hook succeeded")
-				}
-			case <-time.After(time.Second):
-				t.Error("Git hook descendants kept the cancelled command running")
-				process, _ := os.FindProcess(pid)
-				_ = process.Kill()
-				<-done
-			}
-			for _, line := range strings.Split(git(t, project, "worktree", "list", "--porcelain"), "\n") {
-				worktree := strings.TrimPrefix(line, "worktree ")
-				if strings.HasPrefix(line, "worktree ") && worktree != project && !strings.HasPrefix(worktree, project+string(os.PathSeparator)) {
-					t.Fatal("cancelled Git hook left a temporary preflight worktree")
-				}
-			}
-		})
-	}
-}
-
 type privateSessionRunner struct {
 	replayRunner
 	t *testing.T

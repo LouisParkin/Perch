@@ -94,7 +94,7 @@ func specSummary(spec string) string {
 
 // prCall writes pr.md from one Perch-built short prompt.
 func prCall(ctx context.Context, skills, worktree, base string) (shortCall, bool, error) {
-	stat, err := gitStdout(ctx, worktree, "diff", "--stat", base+"..HEAD")
+	stat, err := gitStdout(ctx, worktree, "diff", "--no-ext-diff", "--stat", base+"..HEAD")
 	if err != nil {
 		return shortCall{}, false, err
 	}
@@ -189,7 +189,7 @@ func deliverStage(ctx context.Context, s *stages, questions *questionLog) error 
 		}
 		text = redacted
 	}
-	stat, err := gitStdout(ctx, worktree, "diff", "--stat", base+"..HEAD")
+	stat, err := gitStdout(ctx, worktree, "diff", "--no-ext-diff", "--stat", base+"..HEAD")
 	if err != nil {
 		return err
 	}
@@ -262,10 +262,9 @@ func pullRequestURL(text string) bool {
 // pushBranch pushes the worktree's HEAD to the Run's branch on origin. It
 // never forces, so it cannot overwrite a branch Perch didn't push.
 func pushBranch(ctx context.Context, worktree, branch string) error {
-	cmd := processCommand(ctx, "git", "push", "--quiet", deliverRemote, "HEAD:refs/heads/"+branch)
-	cmd.Dir = worktree
+	cmd := gitProcess(ctx, worktree, "push", "--quiet", deliverRemote, "HEAD:refs/heads/"+branch)
 	// Credential prompts would hang on a terminal Perch doesn't own.
-	cmd.Env = append(gitEnvironment(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0")
 	output := &limitedBuffer{limit: 16 << 10}
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Run(); err != nil {
