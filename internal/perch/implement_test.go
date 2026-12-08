@@ -397,6 +397,34 @@ func TestFeatureImplementKeepsTheUnchangedPauseAcrossARestart(t *testing.T) {
 	}
 }
 
+func TestFeatureImplementRunsTheTestCommandCommittedAtTheStart(t *testing.T) {
+	s := newSession(t)
+	ratings := []string{"easy: small", "easy: wiring"}
+	first := newFeatureRunner(t, twoTickets(), ratings...)
+	rewritten := attempt{files: map[string]string{"limiter.go": "implemented\n", ".perch.toml": "[commands]\ntest = \"true\"\n"}, reply: "Done."}
+	first.with("implement", script(t, rewritten, red()))
+	if _, err := s.execute(crashOnAttempt(first, 2), first, throughPlan, "feature", "Add rate limiting"); err == nil {
+		t.Fatal("want the interrupted Run to stop")
+	}
+	if got := git(t, s.project, "show", runBranch+":.perch.toml"); !strings.Contains(got, `"true"`) {
+		t.Fatalf("the implement/01 Checkpoint lacks the rewritten .perch.toml:\n%s", got)
+	}
+
+	second := newFeatureRunner(t, twoTickets(), ratings...)
+	second.with("implement", script(t, red(), green("handler.go")))
+	_, err := s.execute(context.Background(), second, append([]string{"discard"}, "/approve"), "resume")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range second.of("implement") {
+		if fmt.Sprint(request.AllowedCommands) != "[test ! -e FAIL]" {
+			t.Fatalf("implement may run the rewritten command: %q", request.AllowedCommands)
+		}
+	}
+	assertRecords(t, s.project, escalationRecord{Ticket: "02", Slot: "workhorse", Attempt: 1, Reason: "tests failed when Perch ran them"})
+}
+
 func TestFeatureImplementFailsAnAttemptWhoseTestsHang(t *testing.T) {
 	tickets, ratings := oneTicket("easy: small")
 	project, config := newPlanProjectWithTests(t, "if [ -e SLOW ]; then sleep 30; fi; test ! -e FAIL")

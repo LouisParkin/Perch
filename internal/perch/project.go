@@ -53,15 +53,44 @@ type projectConfig struct {
 // readProjectConfig decodes the .perch.toml in dir. A missing file is an
 // error wrapping fs.ErrNotExist.
 func readProjectConfig(dir string) (projectConfig, error) {
-	var config projectConfig
 	data, err := os.ReadFile(filepath.Join(dir, ".perch.toml"))
 	if err != nil {
-		return config, fmt.Errorf("read the committed .perch.toml: %w", err)
+		return projectConfig{}, fmt.Errorf("read the committed .perch.toml: %w", err)
 	}
+	return decodeProjectConfig(data)
+}
+
+func decodeProjectConfig(data []byte) (projectConfig, error) {
+	var config projectConfig
 	if err := toml.Unmarshal(data, &config); err != nil {
 		return config, fmt.Errorf("parse the committed .perch.toml: %w", err)
 	}
 	return config, nil
+}
+
+// startCommands are the commands in .perch.toml as committed at the Run's
+// start Checkpoint, or the defaults when it has none. The model can edit the
+// worktree's copy, and a Checkpoint commits that edit, so a Stage must not
+// choose the command that verifies it.
+func startCommands(ctx context.Context, worktree, start string) (commands, error) {
+	var config projectConfig
+	entry, err := gitStdout(ctx, worktree, "ls-tree", "--name-only", start, "--", ".perch.toml")
+	if err != nil {
+		return commands{}, fmt.Errorf("read the committed .perch.toml: %w", err)
+	}
+	if entry != "" {
+		data, err := gitStdout(ctx, worktree, "cat-file", "blob", start+":.perch.toml")
+		if err != nil {
+			return commands{}, fmt.Errorf("read the committed .perch.toml: %w", err)
+		}
+		if config, err = decodeProjectConfig([]byte(data)); err != nil {
+			return commands{}, err
+		}
+	}
+	if config.Commands.test() == "" {
+		return commands{}, fmt.Errorf("configure commands.test in the committed .perch.toml")
+	}
+	return config.Commands, nil
 }
 
 func (c commands) test() string { return strings.TrimSpace(c.Test) }

@@ -158,7 +158,7 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 		run  func() error
 	}{
 		{"review", func() error { return reviewStage(ctx, s) }},
-		{"fix", func() error { return fixStage(ctx, s) }},
+		{"fix", func() error { return fixStage(ctx, s, progress.Start) }},
 		{"deliver", func() error { return deliverStage(ctx, s, questions) }},
 	} {
 		if progress.done(stage.name) {
