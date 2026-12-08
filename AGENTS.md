@@ -1,5 +1,13 @@
 # Perch
 
+Perch is a Go CLI that runs end-to-end development Workflows through headless coding agents; see `README.md`.
+
+## Working on Perch
+
+- **Before you change anything, read `CONTRIBUTING.md`.** It has the hard rules: never push to `main`; merge only with `scripts/land.sh` after the maintainer clears the pull request; request no reviewers; ask before spending money or publishing. It also has the development loop and the done checks, which match CI.
+- **What to work on next** is in `docs/ROADMAP.md`. Update it in the pull request that changes the picture.
+- **Use the domain terms** from `GLOSSARY.md` in code, tests, commits and pull requests. Respect the decisions in `docs/adr/`.
+
 ## Agent skills
 
 ### Issue tracker
