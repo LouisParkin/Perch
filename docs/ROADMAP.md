@@ -1,0 +1,85 @@
+# Roadmap
+
+Where Perch stands and what comes next, in order. Update this file in the same pull request that changes the picture: a merge that finishes an item, a new decision, or a reordering the maintainer agreed to. How the work is done is in [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Where things stand (2026-12-08, v0.1.2)
+
+- **Goal:** Hackweek ended on 2026-12-07. The goal is now a daily driver, with the Local model on a remote GPU box (see [The GPU box](#the-gpu-box)).
+- **v0.1.2** is released and contains:
+  - the architecture refactor: Question log, Checkpoint record, Lease, Router, Ledger and Stage run, one module each (#75–#77, #80, #81, #87–#89);
+  - pull-request CI (#86);
+  - four safety fixes: git hooks (#84), PR mentions (#85), `.perch.toml` trust (#78), and the external endpoint's model check (#79).
+- **Live check:** the paid live check passed on the released commit.
+- **Open work:** no pull requests are open. Development moves from Claude Code to Cursor; Copilot CLI stays the reviewer.
+- **Cloud backends:** Perch runs Stages through headless Claude Code (ADR-0003), against the Anthropic API or Bedrock for Cloud slots, and against a colibri endpoint for the Local model.
+
+## Next, in order
+
+### 1. Cursor as a Cloud backend
+
+Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner. Ticket: #98.
+
+- **Background:** SpaceX acquired Cursor in August 2026 and renamed it Grok Build on 2026-11-30. cursor.com/docs now redirects to docs.grok.com/build, and the old headless `cursor-agent -p` CLI is legacy.
+- **Decision (2026-12-08):** the maintainer chose the official **Cursor SDK bridge** (`cursor/sdk-bridge`, authenticated with `CURSOR_API_KEY`). It gives Cursor's own models, such as Composer, billed from the maintainer's Cursor plan. The Grok Build CLI (`grok -p` with an xAI API key) was considered and rejected.
+- **Research:** the findings, with sources, are in [docs/research/cursor-backend.md](research/cursor-backend.md). The file ends with the remaining open decisions and a proposed first slice: a spike that captures real fixtures, then one tool-less Stage end to end.
+- **Before building:** grill those decisions with the maintainer, and design the runner twice (CONTRIBUTING step 2).
+- **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
+
+### 2. More Workflows: a grilling round, then the build
+
+The maintainer's idea:
+- `perch start` (or `create`) for new projects;
+- a design ("deepen") Stage on by default;
+- a short prototype variant, for example `perch feature --prototype`;
+- `perch plan`, which stops after plan, after which `perch resume` builds the work.
+
+**Decisions to grill first:**
+1. **Design-it-twice inside a Stage.** Either let Claude Code's sub-agents do it, which is opaque to the Ledger and the Router, or have Perch run the parallel designer calls as its own Stage calls. Perch running them is the recommendation: cost stays visible, the designers can be routed, and it fits ADR-0004.
+2. **Where the design Stage goes.** grill → design → spec is the recommendation, so `to-spec` records the chosen interfaces directly. The alternative is after spec, as #32 proposes.
+3. **Command names.**
+
+**Proposed build order:**
+1. Make the Workflow a definition: an ordered list of Stages that `Execute` and resume both read. Today `app.go`'s `Execute` and `resume.go`'s Stage list hard-code it. Behaviour stays unchanged. Design it twice first.
+2. The design Stage (#32).
+3. `perch plan`.
+4. `--prototype`, using a scratch worktree that never merges.
+5. `bootstrap` (#2), which adds a scaffold Stage and has to satisfy preflight's preconditions on a new repository.
+
+After the grilling, record the outcome on #2 and #32 and file the Workflow-definition ticket.
+
+### 3. Daily driver on the GPU box
+
+1. **SSH tunnel** to a colibri the maintainer installs by hand on the box. This is the connect half of #57, whose comments hold the agreed decisions. No plain HTTP between hosts.
+2. **Win back a lost Local endpoint.** Re-check it at each Stage start and return to Local when it answers again. Today the rest of the Run stays cloud-only.
+3. **Provision the box over SSH** (#58), later.
+
+## Follow-ups waiting for triage
+
+- **The live check runs only on Bedrock.** `TestLiveFeatureEndToEnd` writes `auth = "bedrock"`, and the Bedrock account used until now was the maintainer's employer's, which is no longer used for Perch. Before the next pin bump or release, either let the test take its Cloud auth from the environment (for example an Anthropic API key) or add a Cursor variant once #98 lands. File it as a ticket when it's picked up.
+
+- #94: the model can change the `[budget]` spending cap in `.perch.toml`, and the change takes effect after a resume. Its comments hold the test plan; #95 was closed as its duplicate.
+- #96: gh's own git calls, and git config includes that point at tracked files, bypass the git overrides from #84.
+- #82: Ledger counting quirks.
+- #83: normalise Stage failure handling.
+- **Workflow candidates:** #31, #33, #34, #50, and #32, which is `ready-for-human`.
+- **Workflow backlog:** #1–#7.
+
+## Release notes owed since v0.1.2
+
+None yet. Add a line here, under the release-note section it belongs in, whenever a merged pull request changes behaviour a user would notice.
+
+## The GPU box
+
+The first remote Local endpoint, recorded on #57. The maintainer's SSH config holds its address; use its wired Ethernet address rather than its Wi-Fi one.
+
+- **Hardware:** Dell XPS 15 9520 on Ubuntu 26.04, 32 GB RAM, RTX 3050 Ti Laptop GPU with 4 GB of VRAM. It is always on.
+- **CUDA:** NVIDIA driver 595.99.02 is installed, but nvcc is not. The maintainer must install the CUDA toolkit before colibri can be built with CUDA support.
+- **Model:** `qwen3-coder-30b`, already on the allowlist. Expected decode speed is about 25–31 tok/s, which is borderline for the full Tier.
+- **Decisions:**
+  - Tier thresholds stay at their defaults.
+  - grill, spec and review-spec stay frontier-only.
+  - After the tunnel lands, run `perch init --remeasure` against the box and record the measured Tier on #57.
+
+## Waiting on the maintainer
+
+- Decide whether to close the Hackweek demo pull requests, perch-demo-api#4 and perch-hello#1, and delete their `perch/…` branches.

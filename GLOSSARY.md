@@ -12,7 +12,7 @@ The developer's repository that **Perch** works on.
 _Avoid_: target, workspace
 
 **Workflow**:
-What a single `perch` command runs, such as `bootstrap`, `feature` or `review`, made of an ordered sequence of **Stages**.
+What a single `perch` command runs, made of an ordered sequence of **Stages**. `perch feature` is the one Workflow today; `bootstrap` and `review` are planned.
 _Avoid_: pipeline, recipe, job
 
 **Stage**:
@@ -48,7 +48,7 @@ Moving a call or **Ticket** from a **Local model** to a **Cloud slot**, or to a 
 _Avoid_: fallback, retry, upgrade
 
 **Router**:
-The decision that sends each call in a **Run** to the **Local model** or a **Cloud slot**, from the **Stage**, the **Tier**, the **Ticket**'s rated difficulty, whether the call fits the time budget and whether the **Local endpoint** is available.
+The decision that sends each call in a **Run** to the **Local model** or a **Cloud slot**, from the **Stage**, the **Tier**, the **Ticket**'s rated difficulty, which model the **Local endpoint** serves, whether the call fits the time budget and the endpoint's context, and whether the **Local endpoint** is available.
 _Avoid_: dispatcher, scheduler
 
 **Ledger**:
@@ -86,11 +86,11 @@ The measured capability of the **Local endpoint** (cloud-only, light or full), w
 _Avoid_: hardware tier, routing tier, level
 
 **Cloud model**:
-A model answered by a hosted provider such as Anthropic or OpenAI.
+A model answered by a hosted provider such as Anthropic or OpenAI. Today Perch supports only Anthropic's models, through an Anthropic API key or AWS Bedrock.
 _Avoid_: online model, big model
 
 **Provider**:
-A company whose **Cloud models** fill the **Cloud slots**, such as Anthropic, OpenAI or xAI. How the developer reaches a Provider (API key, Bedrock, Vertex) is configuration, not a separate concept.
+A company whose **Cloud models** fill the **Cloud slots**, such as Anthropic, OpenAI or xAI. How the developer reaches a Provider (API key, Bedrock, Vertex) is configuration, not a separate concept; `cloud.auth` accepts `api-key` and `bedrock` today.
 _Avoid_: vendor, backend
 
 **Cloud slot**:

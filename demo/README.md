@@ -48,5 +48,6 @@ intro card. `DEMO_SCENARIO=<file>` selects one:
 `DEMO_SCENARIO` takes a path, or a bare name such as `hello.sh` for a scenario in
 `demo/`.
 
-Other environment: `DEMO_PAUSE` (seconds per card in auto mode) and
-`DEMO_TYPE_DELAY` (seconds per typed character).
+Other environment: `PERCH` (the binary, default `perch`), `DEMO_AUTO=1` (advance without
+a key press), `DEMO_PAUSE` (seconds per card in auto mode, default 4) and
+`DEMO_TYPE_DELAY` (seconds per typed character, default 0.012).
