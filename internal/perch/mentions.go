@@ -56,12 +56,21 @@ func defuseInline(s string) string {
 	for i := 0; i < len(s); {
 		if strings.IndexByte("@\\&", s[i]) >= 0 && (i == 0 || !wordByte(s[i-1])) && !inURL(s, i) {
 			// The escape or entity would render literally inside a code span.
-			if at := atSign.FindString(s[i:]); at != "" {
-				if name := mentionName.FindString(s[i+len(at):]); name != "" {
-					out.WriteString("`@" + name + "`")
-					i += len(at) + len(name)
-					continue
+			// Adjacent mentions share one span: a mention right after a
+			// closing backtick is live.
+			mentions := ""
+			for {
+				at := atSign.FindString(s[i:])
+				name := mentionName.FindString(s[i+len(at):])
+				if at == "" || name == "" {
+					break
 				}
+				mentions += "@" + name
+				i += len(at) + len(name)
+			}
+			if mentions != "" {
+				out.WriteString("`" + mentions + "`")
+				continue
 			}
 		}
 		switch c := s[i]; {
@@ -109,8 +118,10 @@ func codeSpanEnd(s string, from, run int) int {
 	return -1
 }
 
+// wordByte excludes _ because GitHub renders _@login_ as emphasis around a
+// live mention.
 func wordByte(b byte) bool {
-	return b == '_' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
 }
 
 // inURL reports whether the @ at i is part of a URL, which GitHub links

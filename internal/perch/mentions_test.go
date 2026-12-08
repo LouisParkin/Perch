@@ -27,6 +27,12 @@ func TestDefuseMentions(t *testing.T) {
 		{"named entity", "&commat;someone", "`@someone`"},
 		{"escape or entity after a word", "dev\\@example.com dev&#64;example.com", "dev\\@example.com dev&#64;example.com"},
 		{"escaped backslash", "\\\\@someone", "\\\\`@someone`"},
+		{"underscore emphasis", "_@someone_", "_`@someone`_"},
+		{"strong underscore emphasis", "__@someone__", "__`@someone`__"},
+		{"escaped in underscore emphasis", "_\\@someone_", "_`@someone`_"},
+		{"entity in underscore emphasis", "_&#64;someone_", "_`@someone`_"},
+		{"underscore before", "foo_@x", "foo_`@x`"},
+		{"adjacent", "\\@a\\@a &#64;b@c", "`@a@a` `@b@c`"},
 		{"escaped and entity in code", "`\\@a &#64;b`", "`\\@a &#64;b`"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
