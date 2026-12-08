@@ -9,16 +9,13 @@ import (
 // fixStage makes one Perch-owned pass over the review findings on
 // workhorse. It never retries or escalates (#8): a failed pass stops the Run
 // at the review Checkpoint.
-func fixStage(ctx context.Context, s *stages) error {
+func fixStage(ctx context.Context, s *stages, start string) error {
 	worktree := s.worktree()
-	project, err := readProjectConfig(worktree)
+	configured, err := startCommands(ctx, worktree, start)
 	if err != nil {
 		return fmt.Errorf("fix: %w", err)
 	}
-	test, allowed := project.Commands.test(), project.Commands.allowed()
-	if test == "" {
-		return fmt.Errorf("fix: configure commands.test in the committed .perch.toml")
-	}
+	test, allowed := configured.test(), configured.allowed()
 	record := worktreeCheckpoints(worktree)
 	standards, spec := record.scratch("review-standards.md"), record.scratch("review-spec.md")
 	deadline := testDeadline(s.options)
