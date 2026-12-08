@@ -55,6 +55,8 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 
 ## Follow-ups waiting for triage
 
+- **The live check runs only on Bedrock.** `TestLiveFeatureEndToEnd` writes `auth = "bedrock"`, and the Bedrock account used until now was the maintainer's employer's, which is no longer used for Perch. Before the next pin bump or release, either let the test take its Cloud auth from the environment (for example an Anthropic API key) or add a Cursor variant once #98 lands. File it as a ticket when it's picked up.
+
 - #94: the model can change the `[budget]` spending cap in `.perch.toml`, and the change takes effect after a resume. Its comments hold the test plan; #95 was closed as its duplicate.
 - #96: gh's own git calls, and git config includes that point at tracked files, bypass the git overrides from #84.
 - #82: Ledger counting quirks.
