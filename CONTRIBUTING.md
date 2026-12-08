@@ -66,7 +66,7 @@ This is how Perch is developed. It is written for the maintainer and for the AI 
    - runs the done checks and guards against leftover conflict markers;
    - pushes, waits for the required `test` check on the new head, and merges with a merge commit.
 
-   It exits non-zero and names the problem on a conflict (exit 2), failing checks (3), leftover conflict markers (4) or failed CI (5). Resolve the problem and run it again.
+   It exits non-zero and names the problem on a conflict (exit 2), failing checks (3), leftover conflict markers (4), failed CI (5), a worktree that is not the PR's branch at the PR's head (6), or a failed merge (7). Resolve the problem and run it again.
 9. **Clean up.** Run `git worktree remove ../perch-<topic>` and `git branch -D <branch>`.
 
 ## Skills the loop uses
