@@ -148,13 +148,7 @@ func (e *localEndpoint) lease(ctx context.Context) (*LocalLease, func(), error) 
 	if r := e.routing(); !r.Available || r.Tier == tierCloudOnly {
 		return nil, none, nil
 	}
-	release, err := e.adapter.hold(ctx, &e.state.Local.localMeasurement)
-	if err == nil {
-		// An external endpoint's agent lease checks only that it answers (#79).
-		if err = e.adapter.probe(ctx, nil); err != nil {
-			release()
-		}
-	}
+	release, err := e.hold(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, none, ctx.Err()
@@ -166,6 +160,20 @@ func (e *localEndpoint) lease(ctx context.Context) (*LocalLease, func(), error) 
 		token = os.Getenv(e.config.APIKeyEnv)
 	}
 	return &LocalLease{URL: e.config.URL, Model: e.state.Local.Model, Token: token}, release, nil
+}
+
+// hold holds the endpoint once it still serves the Tier measurement.
+func (e *localEndpoint) hold(ctx context.Context) (func(), error) {
+	measured := &e.state.Local.localMeasurement
+	release, err := e.adapter.hold(ctx, measured)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.adapter.probe(ctx, measured); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // localCall is one short call to the measured model.
@@ -187,7 +195,7 @@ func (e *localEndpoint) call(ctx context.Context, prompt string, maxTokens int) 
 		return localCall{failure: errLocalUnavailable}, nil
 	}
 	measured := &e.state.Local.localMeasurement
-	release, err := e.adapter.hold(ctx, measured)
+	release, err := e.hold(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return localCall{}, ctx.Err()
