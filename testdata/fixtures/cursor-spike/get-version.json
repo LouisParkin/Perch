@@ -1,0 +1,18 @@
+{
+  "bridgeVersion": "1.0.0",
+  "capabilities": [
+    "agent.create",
+    "agent.resume",
+    "agent.send",
+    "run.observe",
+    "run.wait",
+    "run.cancel",
+    "run.steer",
+    "agent.management",
+    "cursor.catalog",
+    "artifacts.chunked",
+    "agent.usage",
+    "agent.summarize"
+  ],
+  "protocolVersion": "sdk.v1"
+}

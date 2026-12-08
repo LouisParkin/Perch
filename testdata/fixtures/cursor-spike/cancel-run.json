@@ -1,0 +1,144 @@
+{
+  "agent": {
+    "agentId": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+    "model": {
+      "id": "composer-2.5",
+      "params": [
+        {
+          "id": "fast",
+          "value": "false"
+        }
+      ]
+    }
+  },
+  "cancel": {},
+  "run_id_found": true,
+  "stream": [
+    {
+      "offset": "1",
+      "sdkMessage": {
+        "message": {
+          "agent_id": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+          "run_id": "run-2457face-11c1-4950-ae7b-c7907ac43a75",
+          "status": "RUNNING",
+          "type": "status"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "offset": "2",
+      "sdkMessage": {
+        "message": {
+          "agent_id": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+          "run_id": "run-2457face-11c1-4950-ae7b-c7907ac43a75",
+          "text": "The",
+          "type": "thinking"
+        },
+        "type": "thinking"
+      }
+    },
+    {
+      "offset": "3",
+      "sdkMessage": {
+        "message": {
+          "agent_id": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+          "run_id": "run-2457face-11c1-4950-ae7b-c7907ac43a75",
+          "text": " user",
+          "type": "thinking"
+        },
+        "type": "thinking"
+      }
+    },
+    {
+      "offset": "4",
+      "sdkMessage": {
+        "message": {
+          "agent_id": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+          "run_id": "run-2457face-11c1-4950-ae7b-c7907ac43a75",
+          "text": " wants",
+          "type": "thinking"
+        },
+        "type": "thinking"
+      }
+    },
+    {
+      "offset": "5",
+      "sdkMessage": {
+        "message": {
+          "agent_id": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+          "run_id": "run-2457face-11c1-4950-ae7b-c7907ac43a75",
+          "text": " a",
+          "type": "thinking"
+        },
+        "type": "thinking"
+      }
+    },
+    {
+      "_truncated": true,
+      "omitted": 14
+    },
+    {
+      "offset": "20",
+      "sdkMessage": {
+        "message": {
+          "agent_id": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+          "run_id": "run-2457face-11c1-4950-ae7b-c7907ac43a75",
+          "text": " Babbage and Lovelace",
+          "type": "thinking"
+        },
+        "type": "thinking"
+      }
+    },
+    {
+      "offset": "21",
+      "sdkMessage": {
+        "message": {
+          "agent_id": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+          "run_id": "run-2457face-11c1-4950-ae7b-c7907ac43a75",
+          "status": "CANCELLED",
+          "type": "status"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "offset": "22",
+      "result": {
+        "agentId": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+        "result": {
+          "agentId": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+          "createdAt": "2026-12-08T18:22:58.292Z",
+          "durationMs": "3134",
+          "model": {
+            "id": "composer-2.5",
+            "params": [
+              {
+                "id": "fast",
+                "value": "false"
+              }
+            ]
+          },
+          "requestId": "5e2be0d3-2c52-40d3-a5b6-55306dc839f6",
+          "runId": "run-2457face-11c1-4950-ae7b-c7907ac43a75",
+          "status": "RUN_LIFECYCLE_STATUS_CANCELLED"
+        },
+        "runId": "run-2457face-11c1-4950-ae7b-c7907ac43a75",
+        "status": "RUN_LIFECYCLE_STATUS_CANCELLED"
+      }
+    },
+    {
+      "done": {
+        "agentId": "agent-e2211231-88c9-41e8-8a97-4aae976f8400",
+        "runId": "run-2457face-11c1-4950-ae7b-c7907ac43a75"
+      },
+      "offset": "23"
+    },
+    {
+      "_eos": {}
+    }
+  ],
+  "stream_len": 24,
+  "terminal_status": "RUN_LIFECYCLE_STATUS_CANCELLED",
+  "thread_error": null
+}

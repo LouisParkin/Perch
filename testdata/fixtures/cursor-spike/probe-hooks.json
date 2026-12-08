@@ -1,0 +1,253 @@
+[
+  {
+    "offset": "1",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "status": "RUNNING",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "2",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "text": "The",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "3",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "text": " user",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "4",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "text": " wants",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "5",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "text": " me to read README.md in the workspace using the Read tool and quote its first line.",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "6",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "text": "",
+        "thinking_duration_ms": 670,
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "7",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "args": {
+          "path": "/tmp/perch-cursor-spike-b_esish1/project/README.md"
+        },
+        "call_id": "call-53e661d5-07e5-4474-92f8-d2e36d94ea7b-composer_call_yEPYgkMu\nfc_cc754e5d-8ade-955b-8b7b-9c3872ef4b5a_0",
+        "name": "read",
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "status": "running",
+        "type": "tool_call"
+      },
+      "type": "tool_call"
+    }
+  },
+  {
+    "offset": "8",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "args": {
+          "path": "/tmp/perch-cursor-spike-b_esish1/project/README.md"
+        },
+        "call_id": "call-53e661d5-07e5-4474-92f8-d2e36d94ea7b-composer_call_yEPYgkMu\nfc_cc754e5d-8ade-955b-8b7b-9c3872ef4b5a_0",
+        "name": "read",
+        "result": {
+          "error": {
+            "message": "error"
+          },
+          "status": "error"
+        },
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "status": "completed",
+        "type": "tool_call"
+      },
+      "type": "tool_call"
+    }
+  },
+  {
+    "_truncated": true,
+    "omitted": 90
+  },
+  {
+    "offset": "99",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "message": {
+          "content": [
+            {
+              "text": "1",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "100",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "message": {
+          "content": [
+            {
+              "text": " exactly",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "101",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "message": {
+          "content": [
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "102",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "type": "usage",
+        "usage": {
+          "cacheReadTokens": 6912,
+          "cacheWriteTokens": 0,
+          "inputTokens": 14919,
+          "outputTokens": 427,
+          "reasoningTokens": 276,
+          "totalTokens": 15346
+        }
+      },
+      "type": "usage"
+    }
+  },
+  {
+    "offset": "103",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "run_id": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "status": "FINISHED",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "104",
+    "result": {
+      "agentId": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+      "result": {
+        "agentId": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+        "createdAt": "2026-12-08T18:26:58.262Z",
+        "durationMs": "5585",
+        "model": {
+          "id": "composer-2.5",
+          "params": [
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "requestId": "9095f9a9-ba18-4058-8833-1185c8ab38b2",
+        "result": "The **Read** call on `/tmp/perch-cursor-spike-b_esish1/project/README.md` was **blocked by a preToolUse hook**, so I couldn\u2019t load the file with that tool and can\u2019t quote its first line from a successful read.\n\nIf you can unblock Read for that path (or paste the file here), I can quote line 1 exactly.",
+        "runId": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+        "status": "RUN_LIFECYCLE_STATUS_FINISHED",
+        "usage": {
+          "cacheReadTokens": "6912",
+          "inputTokens": "14919",
+          "outputTokens": "427",
+          "reasoningTokens": "276",
+          "totalTokens": "15346"
+        }
+      },
+      "runId": "run-8259080a-0985-4112-8c38-1b8df42601c3",
+      "status": "RUN_LIFECYCLE_STATUS_FINISHED"
+    }
+  },
+  {
+    "done": {
+      "agentId": "agent-5a501f35-574f-437e-b50c-bcaf26bd01a7",
+      "runId": "run-8259080a-0985-4112-8c38-1b8df42601c3"
+    },
+    "offset": "105"
+  },
+  {
+    "_eos": {}
+  }
+]

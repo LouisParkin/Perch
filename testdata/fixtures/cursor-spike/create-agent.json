@@ -1,0 +1,12 @@
+{
+  "agentId": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+  "model": {
+    "id": "composer-2.5",
+    "params": [
+      {
+        "id": "fast",
+        "value": "false"
+      }
+    ]
+  }
+}

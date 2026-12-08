@@ -1,0 +1,236 @@
+[
+  {
+    "offset": "1",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "status": "RUNNING",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "2",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "text": "The",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "3",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "text": " user",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "4",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "text": " wants",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "5",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "text": " me",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "6",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "text": " to",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "7",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "text": " run",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "8",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "text": " a",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "_truncated": true,
+    "omitted": 186
+  },
+  {
+    "offset": "195",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "message": {
+          "content": [
+            {
+              "text": "=yes",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "196",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "message": {
+          "content": [
+            {
+              "text": "\n",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "197",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "message": {
+          "content": [
+            {
+              "text": "```",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "198",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "type": "usage",
+        "usage": {
+          "cacheReadTokens": 10368,
+          "cacheWriteTokens": 0,
+          "inputTokens": 14137,
+          "outputTokens": 647,
+          "reasoningTokens": 334,
+          "totalTokens": 14784
+        }
+      },
+      "type": "usage"
+    }
+  },
+  {
+    "offset": "199",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "run_id": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "status": "FINISHED",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "200",
+    "result": {
+      "agentId": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+      "result": {
+        "agentId": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+        "createdAt": "2026-12-08T18:27:11.225Z",
+        "durationMs": "6552",
+        "model": {
+          "id": "composer-2.5",
+          "params": [
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "requestId": "db50bfdd-5b53-46b3-a62f-e78849c788c9",
+        "result": "Your exact one-liner failed with a **SyntaxError** (missing `)` on the first `print`):\n\n```\n--: cannot set uid to 1000: effective uid 1000: Operation not permitted\n  File \"<string>\", line 1\n    import os; v=os.environ.get('CURSOR_API_KEY',''); print('KEY_LEN='+str(len(v)); print('KEY_SET='+('yes' if v else 'no'))\n                                                                                  ^\nSyntaxError: invalid syntax\n```\n\nWith that parenthesis fixed (`print('KEY_LEN='+str(len(v)))`), the output was:\n\n```\n--: cannot set uid to 1000: effective uid 1000: Operation not permitted\nKEY_LEN=102\nKEY_SET=yes\n```",
+        "runId": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+        "status": "RUN_LIFECYCLE_STATUS_FINISHED",
+        "usage": {
+          "cacheReadTokens": "10368",
+          "inputTokens": "14137",
+          "outputTokens": "647",
+          "reasoningTokens": "334",
+          "totalTokens": "14784"
+        }
+      },
+      "runId": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77",
+      "status": "RUN_LIFECYCLE_STATUS_FINISHED"
+    }
+  },
+  {
+    "done": {
+      "agentId": "agent-42f132dc-8cfa-4752-8baf-438ad901d4c5",
+      "runId": "run-55cd1d5d-becd-4319-aae5-1f86e9dd0f77"
+    },
+    "offset": "201"
+  },
+  {
+    "_eos": {}
+  }
+]

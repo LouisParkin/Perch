@@ -1,0 +1,236 @@
+[
+  {
+    "offset": "1",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "status": "RUNNING",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "2",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "text": "The",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "3",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "text": " user",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "4",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "text": " wants",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "5",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "text": " me",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "6",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "text": " to:",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "7",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "text": "\n1.",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "8",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "text": " List",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "_truncated": true,
+    "omitted": 128
+  },
+  {
+    "offset": "137",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "message": {
+          "content": [
+            {
+              "text": " the",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "138",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "message": {
+          "content": [
+            {
+              "text": " repo",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "139",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "message": {
+          "content": [
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "140",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "type": "usage",
+        "usage": {
+          "cacheReadTokens": 14592,
+          "cacheWriteTokens": 0,
+          "inputTokens": 15902,
+          "outputTokens": 653,
+          "reasoningTokens": 343,
+          "totalTokens": 16555
+        }
+      },
+      "type": "usage"
+    }
+  },
+  {
+    "offset": "141",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "status": "FINISHED",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "142",
+    "result": {
+      "agentId": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+      "result": {
+        "agentId": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "createdAt": "2026-12-08T18:26:53.923Z",
+        "durationMs": "4331",
+        "model": {
+          "id": "composer-2.5",
+          "params": [
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "requestId": "03bf7459-f6f4-4b69-bf09-87b9f8f82d53",
+        "result": "**Skills (by name):**  \n- **Spike marker skill** (`spike-marker`)\n\n**Markers:** I don\u2019t see `SPIKE_AGENTS_MARKER` or `SPIKE_CLAUDE_MARKER` in anything loaded into this chat (rules, skills list, etc.). I also couldn\u2019t read project instruction files here \u2014 `Read` on paths like `AGENTS.md`, `CLAUDE.md`, and the spike skill was blocked by a preToolUse hook \u2014 so I can\u2019t confirm whether those strings exist in the repo.",
+        "runId": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+        "status": "RUN_LIFECYCLE_STATUS_FINISHED",
+        "usage": {
+          "cacheReadTokens": "14592",
+          "inputTokens": "15902",
+          "outputTokens": "653",
+          "reasoningTokens": "343",
+          "totalTokens": "16555"
+        }
+      },
+      "runId": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e",
+      "status": "RUN_LIFECYCLE_STATUS_FINISHED"
+    }
+  },
+  {
+    "done": {
+      "agentId": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+      "runId": "run-5a433b2a-89c7-45e1-95f9-16044cb8fa4e"
+    },
+    "offset": "143"
+  },
+  {
+    "_eos": {}
+  }
+]

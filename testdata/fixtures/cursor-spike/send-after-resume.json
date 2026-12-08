@@ -1,0 +1,205 @@
+[
+  {
+    "offset": "1",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "status": "RUNNING",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "2",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "text": "The",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "3",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "text": " user wants an exact reply: SPIKE_RESUMED.",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "4",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "text": "",
+        "thinking_duration_ms": 250,
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "5",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "message": {
+          "content": [
+            {
+              "text": "SPI",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "6",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "message": {
+          "content": [
+            {
+              "text": "KE",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "7",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "message": {
+          "content": [
+            {
+              "text": "_RES",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "8",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "message": {
+          "content": [
+            {
+              "text": "UMED",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "9",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "type": "usage",
+        "usage": {
+          "cacheReadTokens": 3456,
+          "cacheWriteTokens": 0,
+          "inputTokens": 3656,
+          "outputTokens": 22,
+          "reasoningTokens": 16,
+          "totalTokens": 3678
+        }
+      },
+      "type": "usage"
+    }
+  },
+  {
+    "offset": "10",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "status": "FINISHED",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "11",
+    "result": {
+      "agentId": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+      "result": {
+        "agentId": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "createdAt": "2026-12-08T18:23:06.018Z",
+        "durationMs": "3392",
+        "model": {
+          "id": "composer-2.5",
+          "params": [
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "requestId": "6270e656-c90e-414f-8c09-7ab7b47f9301",
+        "result": "SPIKE_RESUMED",
+        "runId": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+        "status": "RUN_LIFECYCLE_STATUS_FINISHED",
+        "usage": {
+          "cacheReadTokens": "3456",
+          "inputTokens": "3656",
+          "outputTokens": "22",
+          "reasoningTokens": "16",
+          "totalTokens": "3678"
+        }
+      },
+      "runId": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305",
+      "status": "RUN_LIFECYCLE_STATUS_FINISHED"
+    }
+  },
+  {
+    "done": {
+      "agentId": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+      "runId": "run-b71c91c3-04d9-40c1-b0ec-743fef4c2305"
+    },
+    "offset": "12"
+  },
+  {
+    "_eos": {}
+  }
+]

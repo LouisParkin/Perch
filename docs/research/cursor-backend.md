@@ -282,21 +282,27 @@ The bridge has no local-model path: "All inference goes through Grok Build's hos
 
 Perch's runner wiring becomes a selector by `Slot`: Local goes to `ClaudeRunner`, Cloud to `CursorRunner` when `cloud.auth = "cursor-api-key"`. `perch init` must still install Claude Code whenever a Local endpoint is configured.
 
-### Open decisions
+### Settled decisions (maintainer grilling, 2026-12-08)
 
-1. **Bridge distribution.** *Recommend:* fork `cursor/sdk-bridge` to LouisParkin and mirror the pinned release archives unchanged, verifying each against upstream `SHA256SUMS.txt` (ADR 0001 pattern, MIT [S24]). Perch embeds the pinned version and SHA256 per platform.
-2. **Version policy.** The bridge doesn't self-update, unlike Claude Code. *Recommend:* exact pinned versions only, bumped deliberately after the `PERCH_LIVE_CURSOR=1` test. Still run the startup checks each time, because the server side changes on its own.
-3. **Confinement if hooks don't fire.** *Recommend:* if the spike shows the user-level `preToolUse` and `beforeReadFile` hooks don't run under the bridge, replace built-in `edit` and `write` with Perch-executed `write_file` and `edit_file` custom tools that enforce the worktree and deny lists. Accept that built-in `read`/`grep` can't be confined; mitigate with a per-Run `HOME` and an explicit warning. Do not ship implement or fix on Cursor until this is settled.
-4. **Shell.** *Recommend:* no built-in `shell` in any Stage; use `run_project_command` and `git_status` custom tools. This removes the amendment #47 risk and keeps `CURSOR_API_KEY` out of model-run commands. Cost: `tdd` loses ad-hoc commands; the Project's commands cover red/green.
-5. **Steering delivery.** *Recommend:* a user-message preamble (ADR 0004 amendment above). Spike the extra-`dirs` AGENTS.md or rule option only if preamble steering proves weak in the live test.
-6. **Setting sources.** *Recommend:* `[USER]` only, with a Perch-owned per-Run `HOME`. No `PROJECT`, so the Project's `.cursor/` hooks, MCP and agents can't widen policy. No `TEAM`, `MDM` or `PLUGINS`. Revisit `PROJECT` if the Project's AGENTS.md doesn't load without it.
-7. **Skills loading.** *Recommend:* copy the pinned fork's `skills/<name>/` folders into `<per-Run HOME>/.cursor/skills/` (unchanged files, ADR 0001), and name them bare in steering. If they don't load, fall back to passing the copy as an extra `dirs` root. Never inline Skill text into prompts (ADR 0004).
-8. **Skill-presence check.** `system/init` has no skill list. *Recommend:* verify that the files are present before `CreateAgent`, and verify behaviour through Perch's outcome checks (ADR 0004). Optionally add a one-time spike probe asking the agent to name its available skills.
-9. **Pricing basis.** *Recommend:* the list-price equivalent above, capped and reported as such. Optionally reconcile with the dashboard; the Admin API applies only on Enterprise.
-10. **Backstop.** *Recommend:* the Perch-side `CancelRun` on cumulative per-turn usage, documented as overshooting by up to one turn.
-11. **Auto models.** *Recommend:* reject `auto` and `auto-smart` in slot config, since they can't be priced.
-12. **Slot defaults.** *Recommend:* don't guess. `perch init` lists `ListModels` and validates. Proposed starting point, to be confirmed in the spike: workhorse = `composer-2.5`, fast = `composer-2.5` with `fast=true` (more expensive but faster; or plain), frontier = the catalog's Claude Opus 5.5 id.
-13. **Records.** *Recommend:* a new ADR "Cursor SDK bridge runner for Cloud slots". Amend ADR 0003 ("Stage runner is an interface", per-Run `HOME`), ADR 0004 (preamble steering) and ADR 0001 (bridge mirror).
+Recorded on #98. All thirteen recommendations below were accepted.
+
+1. **Bridge distribution.** Fork `cursor/sdk-bridge` to LouisParkin and mirror the pinned release archives unchanged, verifying each against upstream `SHA256SUMS.txt` (ADR 0001 pattern, MIT [S24]). Perch embeds the pinned version and SHA256 per platform.
+2. **Version policy.** Exact pinned versions only, bumped deliberately after the `PERCH_LIVE_CURSOR=1` test. Still run the startup checks each time, because the server side changes on its own.
+3. **Confinement if hooks don't fire.** If the spike shows the user-level `preToolUse` and `beforeReadFile` hooks don't run under the bridge, replace built-in `edit` and `write` with Perch-executed `write_file` and `edit_file` custom tools that enforce the worktree and deny lists. Accept that built-in `read`/`grep` can't be confined; mitigate with a per-Run `HOME` and an explicit warning. Do not ship implement or fix on Cursor until that path is in.
+4. **Shell.** No built-in `shell` in any Stage; use `run_project_command` and `git_status` custom tools. This removes the amendment #47 risk and keeps `CURSOR_API_KEY` out of model-run commands. Cost: `tdd` loses ad-hoc commands; the Project's commands cover red/green.
+5. **Steering delivery.** A user-message preamble (ADR 0004 amendment above). Spike the extra-`dirs` AGENTS.md or rule option only if preamble steering proves weak in the live test.
+6. **Setting sources.** `[USER]` only, with a Perch-owned per-Run `HOME`. No `PROJECT`, so the Project's `.cursor/` hooks, MCP and agents can't widen policy. No `TEAM`, `MDM` or `PLUGINS`. Revisit `PROJECT` if the Project's AGENTS.md doesn't load without it.
+7. **Skills loading.** Copy the pinned fork's `skills/<name>/` folders into `<per-Run HOME>/.cursor/skills/` (unchanged files, ADR 0001), and name them bare in steering. If they don't load, fall back to passing the copy as an extra `dirs` root. Never inline Skill text into prompts (ADR 0004).
+8. **Skill-presence check.** Verify that the Skill files are present before `CreateAgent`, and verify behaviour through Perch's outcome checks (ADR 0004). No skill list in `system/init`. Optionally add a one-time spike probe asking the agent to name its available skills.
+9. **Pricing basis.** The list-price equivalent above, capped and reported as such. Optionally reconcile with the dashboard; the Admin API applies only on Enterprise.
+10. **Backstop.** The Perch-side `CancelRun` on cumulative per-turn usage, documented as overshooting by up to one turn. Neutralise Claude-specific "stopped at…" copy.
+11. **Auto models.** Reject `auto` and `auto-smart` in slot config, since they can't be priced.
+12. **Slot defaults.** Don't guess at runtime. `perch init` lists `ListModels` and validates. Spike-confirmed suggestions only: workhorse = `composer-2.5`, fast = `composer-2.5` with `fast=true`, frontier = the catalog's Claude Opus 5.5 id — not baked-in fallbacks that hide missing config.
+13. **Records.** A new ADR "Cursor SDK bridge runner for Cloud slots". Amend ADR 0003 ("Stage runner is an interface", per-Run `HOME`), ADR 0004 (preamble steering) and ADR 0001 (bridge mirror). Draft with the runner PR (or its follow-on), not as a docs-only change before the spike.
+
+### Spike results (2026-12-08)
+
+Fixtures and conclusions: [`testdata/fixtures/cursor-spike/FINDINGS.md`](../../testdata/fixtures/cursor-spike/FINDINGS.md). Custom-tool callbacks remain open; sandbox needs a `cursorsandbox` helper on this host.
 
 ### Thin first slice
 

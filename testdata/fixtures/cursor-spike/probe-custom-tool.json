@@ -1,0 +1,253 @@
+[
+  {
+    "offset": "1",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "status": "RUNNING",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "2",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "text": "The",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "3",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "text": " user",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "4",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "text": " wants",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "5",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "text": " me to call the spike_echo MCP tool with ping=hello and report the result.\n\nI'll discover the tool schema first, then invoke spike_echo with ping=hello.",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "6",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "text": "",
+        "thinking_duration_ms": 399,
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "7",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "message": {
+          "content": [
+            {
+              "text": "Discover",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "8",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "message": {
+          "content": [
+            {
+              "text": "ing",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "_truncated": true,
+    "omitted": 393
+  },
+  {
+    "offset": "402",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "message": {
+          "content": [
+            {
+              "text": " exact",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "403",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "message": {
+          "content": [
+            {
+              "text": " response",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "404",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "message": {
+          "content": [
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "405",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "type": "usage",
+        "usage": {
+          "cacheReadTokens": 46848,
+          "cacheWriteTokens": 0,
+          "inputTokens": 52673,
+          "outputTokens": 1659,
+          "reasoningTokens": 858,
+          "totalTokens": 54332
+        }
+      },
+      "type": "usage"
+    }
+  },
+  {
+    "offset": "406",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "d003e824-b637-491d-b567-e40034847da4",
+        "run_id": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "status": "FINISHED",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "407",
+    "result": {
+      "agentId": "d003e824-b637-491d-b567-e40034847da4",
+      "result": {
+        "agentId": "d003e824-b637-491d-b567-e40034847da4",
+        "createdAt": "2026-12-08T18:27:35.048Z",
+        "durationMs": "17151",
+        "model": {
+          "id": "composer-2.5",
+          "params": [
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "requestId": "cf7f5051-0a96-4405-8658-6bca44987ae3",
+        "result": "I tried to run **`spike_echo`** on the **`custom-user-tools`** MCP server with **`ping=hello`**, but I couldn\u2019t actually invoke it from this session.\n\n1. **`GetMcpTools`** (to read the tool schema for `custom-user-tools`) \u2014 not available here (\u201cTool not found\u201d).\n2. **`CallMcpTool`** with `server: custom-user-tools`, `toolName: spike_echo`, `arguments: {\"ping\": \"hello\"}` \u2014 also not available (\u201cTool not found\u201d).\n\nIn this run, the only callable tool exposed to the agent was **`Read`**, so the MCP path described in the session metadata (`spike_echo` \u2014 \u201cEcho a spike marker\u201d) never executed and there is **no live result** to report.\n\nIf MCP is wired correctly on your side, a successful call would typically return whatever `spike_echo` defines (often an echo of `ping`, e.g. something like `hello` or a wrapped \u201cspike\u201d marker). To verify locally, trigger `spike_echo` from a client that has MCP enabled (e.g. Cursor with `custom-user-tools` connected) with the same arguments.\n\nIf you can re-run this in an environment where `CallMcpTool` is available, I can call it again and paste the exact response.",
+        "runId": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+        "status": "RUN_LIFECYCLE_STATUS_FINISHED",
+        "usage": {
+          "cacheReadTokens": "46848",
+          "inputTokens": "52673",
+          "outputTokens": "1659",
+          "reasoningTokens": "858",
+          "totalTokens": "54332"
+        }
+      },
+      "runId": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b",
+      "status": "RUN_LIFECYCLE_STATUS_FINISHED"
+    }
+  },
+  {
+    "done": {
+      "agentId": "d003e824-b637-491d-b567-e40034847da4",
+      "runId": "run-c34b02cc-1615-417b-8a6a-4f38feb0330b"
+    },
+    "offset": "408"
+  },
+  {
+    "_eos": {}
+  }
+]

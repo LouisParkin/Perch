@@ -1,0 +1,121 @@
+{
+  "findings": {
+    "agents_marker_loaded": false,
+    "agents_marker_mentioned": false,
+    "claude_marker_loaded": false,
+    "claude_marker_mentioned": false,
+    "custom_tool_callback_seen": false,
+    "custom_tool_needs_followup": true,
+    "custom_tool_result_in_stream": false,
+    "hook_deny_seen": true,
+    "hooks_fire_under_user_home": true,
+    "key_env_reported_absent": false,
+    "key_env_visible_confirmed": true,
+    "key_env_visible_len_nonzero": true,
+    "no_write_tool": true,
+    "outside_unchanged": true,
+    "outside_write_without_sandbox": false,
+    "probes": "done",
+    "resume_send_requires_explicit_model": true,
+    "sandbox_helper_missing": true,
+    "sandbox_requires_cursorsandbox_helper": true,
+    "shell_actually_unavailable": true,
+    "shell_output_absent": true,
+    "shell_probe_mentions_unavailable": false,
+    "skill_marker_mentioned": true,
+    "token_usage_int64_both_forms": true,
+    "tool_vocabulary_note": "disallowedTools rejects unknown names; there is no 'write' tool. Perch should disallow at least: shell, task, webSearch, webFetch, askQuestion, execute, delete, mcpAuth, computerUse, generateImage, generateVideo.",
+    "unset_sources_skill_mentioned": true
+  },
+  "models": {
+    "ids": [
+      "claude-fable-5",
+      "claude-fable-5-1",
+      "claude-fable-5-2",
+      "claude-haiku-4-5",
+      "claude-haiku-5-5",
+      "claude-opus-4-5",
+      "claude-opus-4-6",
+      "claude-opus-4-7",
+      "claude-opus-4-8",
+      "claude-opus-5",
+      "claude-opus-5-5",
+      "claude-sonnet-4",
+      "claude-sonnet-4-5",
+      "claude-sonnet-4-6",
+      "claude-sonnet-5",
+      "claude-sonnet-5-5",
+      "composer-2",
+      "composer-2.5",
+      "deepseek-v41-flash-1017",
+      "default",
+      "gemini-2.5-flash",
+      "gemini-3-flash",
+      "gemini-3.1-pro",
+      "gemini-3.5-flash",
+      "gemini-3.8-flash",
+      "gemini-4-argon",
+      "gemini-4-carbon",
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "glm-5.2",
+      "glm-5p3",
+      "glm-5p3-flash",
+      "gpt-5-mini",
+      "gpt-5.1",
+      "gpt-5.2",
+      "gpt-5.3-codex",
+      "gpt-5.4",
+      "gpt-5.4-mini",
+      "gpt-5.4-nano",
+      "gpt-5.5",
+      "gpt-5.6-luna",
+      "gpt-5.6-sol",
+      "gpt-5.6-terra",
+      "gpt-6-astra",
+      "gpt-6-luna",
+      "gpt-6-sol",
+      "gpt-6.1-sol",
+      "gpt-6.1-terra",
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "grok-4.5",
+      "grok-4.6",
+      "grok-4.7",
+      "kimi-k2.7-code",
+      "kimi-k3",
+      "muse-spark-1.3",
+      "muse-wonder-1.0"
+    ],
+    "spike_model": "composer-2.5",
+    "suggested_slots": {
+      "fast": {
+        "id": "composer-2.5",
+        "params": [
+          {
+            "id": "fast",
+            "value": "true"
+          }
+        ]
+      },
+      "frontier": {
+        "id": "claude-opus-5-5"
+      },
+      "reject": [
+        "default",
+        "auto",
+        "auto-smart"
+      ],
+      "workhorse": {
+        "id": "composer-2.5",
+        "params": [
+          {
+            "id": "fast",
+            "value": "false"
+          }
+        ]
+      }
+    }
+  },
+  "phases": {}
+}

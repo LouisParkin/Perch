@@ -1,0 +1,10 @@
+{
+  "user": {
+    "apiKeyName": "<redacted>",
+    "createdAt": "2026-12-08T18:15:56.535Z",
+    "userEmail": "<redacted-email>",
+    "userFirstName": "<redacted>",
+    "userId": "<redacted>",
+    "userLastName": "<redacted>"
+  }
+}
