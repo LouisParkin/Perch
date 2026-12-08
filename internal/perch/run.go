@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -44,9 +45,24 @@ type exchange struct {
 	Pause    bool   `json:"pause,omitempty"`
 }
 
-func gitCommand(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := processCommand(ctx, "git", args...)
+// gitOverrides stop git running programs the Project configures. A Ticket
+// can edit a tracked core.hooksPath directory, such as husky's .husky/, and
+// Perch's git runs outside Claude Code's deny list with the developer's
+// credentials. Checkpoint commits therefore skip the Project's own hooks.
+// git treats the empty diff.external as a program named "", so a patch
+// without --no-ext-diff fails instead of running anything.
+var gitOverrides = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+	"-c", "diff.external=", "-c", "core.pager=cat", "--no-pager"}
+
+// gitProcess is git args in dir, with gitOverrides and gitEnvironment.
+func gitProcess(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := processCommand(ctx, "git", append(slices.Clone(gitOverrides), args...)...)
 	cmd.Dir, cmd.Env = dir, gitEnvironment()
+	return cmd
+}
+
+func gitCommand(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := gitProcess(ctx, dir, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(output)))
@@ -58,8 +74,7 @@ func gitCommand(ctx context.Context, dir string, args ...string) (string, error)
 // one about a missing directory in a pathspec, on stderr, and callers that
 // compare the output with "" must not read a warning as a change.
 func gitStdout(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := processCommand(ctx, "git", args...)
-	cmd.Dir, cmd.Env = dir, gitEnvironment()
+	cmd := gitProcess(ctx, dir, args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()

@@ -241,8 +241,7 @@ func longestRun(s string, c byte) int {
 // plainDiff is git diff without colour, external diff tools or stderr, so
 // the model sees exactly the change whatever the developer's git config.
 func plainDiff(ctx context.Context, dir, revisions string) (string, error) {
-	cmd := processCommand(ctx, "git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", revisions)
-	cmd.Dir, cmd.Env = dir, gitEnvironment()
+	cmd := gitProcess(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", revisions)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
