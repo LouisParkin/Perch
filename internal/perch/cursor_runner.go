@@ -22,7 +22,7 @@ type cursorRunner struct {
 	// token is the CURSOR_API_KEY value (options.apiKey on RPCs).
 	token string
 	// bridgeAuth is the per-process Connect bearer from the bridge ready
-	// line's authTokenFile. Empty means reuse token (httptest fakes).
+	// line's authTokenFile. It is never the CURSOR_API_KEY.
 	bridgeAuth string
 	// skipStartupProbe disables GetVersion/Me/ListModels before CreateAgent.
 	// Production always probes; a few unit tests that only exercise the stream
@@ -31,13 +31,6 @@ type cursorRunner struct {
 	// priceUsage prices Usage for the spending-cap backstop. Nil uses
 	// cursorUsageCost against Cursor list prices for the request's model.
 	priceUsage func(model string, fast bool, usage Usage) (float64, error)
-}
-
-func (r *cursorRunner) connectBearer() string {
-	if r.bridgeAuth != "" {
-		return r.bridgeAuth
-	}
-	return r.token
 }
 
 // bridgeProcessCommand builds the production child process for the pinned
@@ -288,8 +281,8 @@ func (r *cursorRunner) connectUnary(ctx context.Context, path string, body []byt
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
-	if bearer := r.connectBearer(); bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
+	if r.bridgeAuth != "" {
+		req.Header.Set("Authorization", "Bearer "+r.bridgeAuth)
 	}
 
 	resp, err := http.DefaultClient.Do(req)
@@ -330,8 +323,8 @@ func (r *cursorRunner) connectStream(ctx context.Context, path string, body []by
 	}
 	req.Header.Set("Content-Type", "application/connect+json")
 	req.Header.Set("Connect-Protocol-Version", "1")
-	if bearer := r.connectBearer(); bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
+	if r.bridgeAuth != "" {
+		req.Header.Set("Authorization", "Bearer "+r.bridgeAuth)
 	}
 
 	resp, err := http.DefaultClient.Do(req)

@@ -254,11 +254,11 @@ func TestProbeBridgeStartupAcceptsFixtureCatalog(t *testing.T) {
 
 func TestProbeBridgeStartupAgainstHTTPFake(t *testing.T) {
 	bridge := newFakeBridge(t)
-	bridge.requireKey = "probe-key"
+	bridge.requireAuth("probe-key")
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "probe-key"}
+	runner := fakeCursor(srv.URL, "probe-key", "probe-key")
 	err := probeBridgeStartup(context.Background(), runner, "probe-key", []CloudSlotConfig{
 		{Model: "composer-2.5", Fast: true},
 	})
@@ -269,12 +269,12 @@ func TestProbeBridgeStartupAgainstHTTPFake(t *testing.T) {
 
 func TestProbeBridgeStartupHTTPUnauthorizedMe(t *testing.T) {
 	bridge := newFakeBridge(t)
-	bridge.requireKey = "probe-key"
+	bridge.requireAuth("probe-key")
 	bridge.failMe = "unauthorized"
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "probe-key"}
+	runner := fakeCursor(srv.URL, "probe-key", "probe-key")
 	err := probeBridgeStartup(context.Background(), runner, "probe-key", nil)
 	if err == nil || !strings.Contains(err.Error(), "Me") {
 		t.Fatalf("want Me unauthorized, got %v", err)
