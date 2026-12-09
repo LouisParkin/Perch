@@ -1,0 +1,241 @@
+package perch
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestWaitBridgeReadyReadsURLAndAuthTokenFile(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "auth-token")
+	if err := os.WriteFile(tokenPath, []byte("ready-bearer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload := fmt.Sprintf(
+		`cursor-sdk-bridge ready {"schemaVersion":1,"transport":"tcp","protocol":"connect","url":"http://127.0.0.1:43581","authTokenFile":%q}`+"\n",
+		tokenPath,
+	)
+	ready, err := waitBridgeReady(context.Background(), strings.NewReader("boot\n"+payload), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready.URL != "http://127.0.0.1:43581" {
+		t.Fatalf("want URL, got %q", ready.URL)
+	}
+	if ready.AuthTokenFile != tokenPath {
+		t.Fatalf("want authTokenFile %q, got %q", tokenPath, ready.AuthTokenFile)
+	}
+}
+
+func TestWaitBridgeReadyTimesOut(t *testing.T) {
+	r, w := io.Pipe()
+	defer r.Close()
+	go func() {
+		_, _ = io.WriteString(w, "still starting\n")
+		// Leave the pipe open so the scanner does not see EOF before the timeout.
+	}()
+	_, err := waitBridgeReady(context.Background(), r, 20*time.Millisecond)
+	_ = w.Close()
+	if err == nil || !strings.Contains(err.Error(), "ready timeout") {
+		t.Fatalf("want ready timeout, got %v", err)
+	}
+}
+
+func TestStartBridgeSessionReadsBearerFromAuthTokenFile(t *testing.T) {
+	home := t.TempDir()
+	binary := filepath.Join(t.TempDir(), "fake-bridge")
+	script := `#!/bin/sh
+token="$TMPDIR/auth-token"
+printf 'spawn-bearer' > "$token"
+echo "cursor-sdk-bridge ready {\"schemaVersion\":1,\"transport\":\"tcp\",\"protocol\":\"connect\",\"url\":\"http://127.0.0.1:9\",\"authTokenFile\":\"$token\",\"host\":\"127.0.0.1\",\"port\":9}" >&2
+while true; do sleep 60; done
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	session, err := startBridgeSession(context.Background(), binary, t.TempDir(),
+		filepath.Join(home, "state"), home, "api-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Stop(context.Background())
+	if session.baseURL != "http://127.0.0.1:9" {
+		t.Fatalf("want base URL from ready line, got %q", session.baseURL)
+	}
+	if session.bridgeAuth != "spawn-bearer" {
+		t.Fatalf("want bearer from authTokenFile, got %q", session.bridgeAuth)
+	}
+}
+
+func TestEnsureBridgeInstallsPinnedArchive(t *testing.T) {
+	platform := bridgePlatform()
+	if platform == "" {
+		t.Skip("no bridge archive for this GOOS/GOARCH")
+	}
+	archive := bridgeTestArchive(t, "#!/bin/sh\necho ok\n")
+	sum := sha256.Sum256(archive)
+	digest := hex.EncodeToString(sum[:])
+
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		want := "/v-test/cursor-sdk-bridge-standalone-" + platform + ".tar.gz"
+		if r.URL.Path != want {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(archive)
+	}))
+	defer srv.Close()
+
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	pin := BridgeRelease{
+		URL: srv.URL,
+		Tag: "v-test",
+		Assets: map[string]string{
+			platform: digest,
+		},
+	}
+	binary, err := ensureBridge(context.Background(), pin, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(binary); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 {
+		t.Fatalf("want one download, got %d", hits)
+	}
+	again, err := ensureBridge(context.Background(), pin, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != binary {
+		t.Fatalf("want cached binary %q, got %q", binary, again)
+	}
+	if hits != 1 {
+		t.Fatalf("want cache hit with no second download, got %d hits", hits)
+	}
+}
+
+func TestEnsureBridgeRejectsTamperedArchive(t *testing.T) {
+	platform := bridgePlatform()
+	if platform == "" {
+		t.Skip("no bridge archive for this GOOS/GOARCH")
+	}
+	archive := bridgeTestArchive(t, "#!/bin/sh\necho tampered\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(archive)
+	}))
+	defer srv.Close()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	pin := BridgeRelease{
+		URL: srv.URL,
+		Tag: "v-tamper",
+		Assets: map[string]string{
+			platform: strings.Repeat("a", 64),
+		},
+	}
+	_, err := ensureBridge(context.Background(), pin, time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "does not match the pinned") {
+		t.Fatalf("want SHA256 mismatch, got %v", err)
+	}
+}
+
+func TestCursorRunnerSpawnsBridgeAndUsesReadyBearer(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.requireBridgeAuth = "spawn-bearer"
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	binary := filepath.Join(t.TempDir(), "fake-bridge")
+	script := "#!/bin/sh\n" +
+		"token=\"$TMPDIR/auth-token\"\n" +
+		"printf 'spawn-bearer' > \"$token\"\n" +
+		"cat >&2 <<EOF\n" +
+		"cursor-sdk-bridge ready {\"schemaVersion\":1,\"transport\":\"tcp\",\"protocol\":\"connect\",\"url\":\"" + srv.URL + "\",\"authTokenFile\":\"$token\",\"host\":\"127.0.0.1\",\"port\":1}\n" +
+		"EOF\n" +
+		"while true; do sleep 60; done\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	runner := &cursorRunner{
+		token:        "api-key",
+		bridgeBinary: binary,
+	}
+	turn, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "rate",
+		Directory:       t.TempDir(),
+		ConfigDirectory: home,
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:          "Rate.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !turn.Done {
+		t.Fatal("want Done")
+	}
+	if runner.baseURL != srv.URL {
+		t.Fatalf("want runner baseURL from ready line, got %q", runner.baseURL)
+	}
+	if runner.bridgeAuth != "spawn-bearer" {
+		t.Fatalf("want runner bridgeAuth from file, got %q", runner.bridgeAuth)
+	}
+}
+
+func bridgeTestArchive(t *testing.T, script string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, entry := range []struct {
+		name string
+		mode int64
+		body string
+		dir  bool
+	}{
+		{name: "bin/", mode: 0755, dir: true},
+		{name: "bin/cursor-sdk-bridge", mode: 0755, body: script},
+		{name: "manifest.json", mode: 0644, body: `{"bridgeVersion":"test"}`},
+	} {
+		hdr := &tar.Header{Name: entry.name, Mode: entry.mode}
+		if entry.dir {
+			hdr.Typeflag = tar.TypeDir
+		} else {
+			hdr.Typeflag = tar.TypeReg
+			hdr.Size = int64(len(entry.body))
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if !entry.dir {
+			if _, err := io.WriteString(tw, entry.body); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}

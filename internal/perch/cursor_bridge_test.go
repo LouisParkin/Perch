@@ -59,9 +59,18 @@ func TestVerifyBridgeArchiveSHA256RejectsEmptyPin(t *testing.T) {
 	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := verifyBridgeArchiveSHA256(path, pinnedBridge, "linux-x64")
+	pin := BridgeRelease{Tag: "v1.5.5", Assets: map[string]string{"linux-x64": ""}}
+	err := verifyBridgeArchiveSHA256(path, pin, "linux-x64")
 	if err == nil || !strings.Contains(err.Error(), "no SHA256 pin") {
 		t.Fatalf("want empty-pin failure, got %v", err)
+	}
+}
+
+func TestParseBridgeReadyLineRejectsMissingAuthTokenFile(t *testing.T) {
+	line := `cursor-sdk-bridge ready {"schemaVersion":1,"transport":"tcp","protocol":"connect","url":"http://127.0.0.1:1"}`
+	_, err := parseBridgeReadyLine(line)
+	if err == nil || !strings.Contains(err.Error(), "authTokenFile") {
+		t.Fatalf("want authTokenFile error, got %v", err)
 	}
 }
 

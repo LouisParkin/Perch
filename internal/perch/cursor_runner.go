@@ -10,7 +10,9 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 // cursorRunner is the unexported Cursor SDK bridge backend for Cloud slots
@@ -31,6 +33,9 @@ type cursorRunner struct {
 	// priceUsage prices Usage for the spending-cap backstop. Nil uses
 	// cursorUsageCost against Cursor list prices for the request's model.
 	priceUsage func(model string, fast bool, usage Usage) (float64, error)
+	// bridgeBinary, when set, skips ensureBridge and spawns this path. Tests
+	// use it with a fake ready-line script; production leaves it empty.
+	bridgeBinary string
 }
 
 // bridgeProcessCommand builds the production child process for the pinned
@@ -47,8 +52,12 @@ func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, e
 	if err := r.requireRate(request); err != nil {
 		return Turn{}, err
 	}
-	if err := r.requireBridge(); err != nil {
+	bridge, err := r.connect(ctx, request)
+	if err != nil {
 		return Turn{}, err
+	}
+	if bridge != nil {
+		defer bridge.Stop(context.Background())
 	}
 	stage := stageRunners[request.Stage]
 
@@ -81,8 +90,12 @@ func (r *cursorRunner) Continue(ctx context.Context, request StageRequest, sessi
 	if err := r.requireRate(request); err != nil {
 		return Turn{}, err
 	}
-	if err := r.requireBridge(); err != nil {
+	bridge, err := r.connect(ctx, request)
+	if err != nil {
 		return Turn{}, err
+	}
+	if bridge != nil {
+		defer bridge.Stop(context.Background())
 	}
 	if session == "" {
 		return Turn{}, fmt.Errorf("cannot continue without a session ID")
@@ -95,19 +108,43 @@ func (r *cursorRunner) Continue(ctx context.Context, request StageRequest, sessi
 	return turn, nil
 }
 
+// connect attaches to an already-configured bridge (tests) or installs and
+// spawns the pinned bridge, filling baseURL and bridgeAuth from the ready line.
+func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*bridgeSession, error) {
+	if r.baseURL != "" {
+		if r.bridgeAuth == "" {
+			return nil, fmt.Errorf("cursor bridge is connected but has no bearer token")
+		}
+		return nil, nil
+	}
+	if request.ConfigDirectory == "" {
+		return nil, fmt.Errorf("cursor bridge needs ConfigDirectory for HOME and state")
+	}
+	binary := r.bridgeBinary
+	if binary == "" {
+		var err error
+		binary, err = ensureBridge(ctx, pinnedBridge, 5*time.Minute)
+		if err != nil {
+			return nil, err
+		}
+	}
+	home := request.ConfigDirectory
+	stateRoot := filepath.Join(home, "state")
+	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, home, r.token)
+	if err != nil {
+		return nil, err
+	}
+	r.baseURL = session.baseURL
+	r.bridgeAuth = session.bridgeAuth
+	return session, nil
+}
+
 // requireRate refuses Stages other than rate until custom tools land (#98).
 func (r *cursorRunner) requireRate(request StageRequest) error {
 	if request.Stage == "rate" {
 		return nil
 	}
 	return fmt.Errorf("cursor backend supports only the rate Stage until custom tools land; got %q", request.Stage)
-}
-
-func (r *cursorRunner) requireBridge() error {
-	if r.baseURL != "" {
-		return nil
-	}
-	return fmt.Errorf("cursor bridge is not connected: no base URL (live bridge install is not wired yet)")
 }
 
 func (r *cursorRunner) createAgent(ctx context.Context, request StageRequest) (string, error) {
