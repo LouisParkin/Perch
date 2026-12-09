@@ -307,3 +307,20 @@ func TestCursorUsageCostComposerFast(t *testing.T) {
 		t.Fatalf("want ~18, got %v", cost)
 	}
 }
+
+func TestBridgeParamValsUnmarshalStringAndObjectForms(t *testing.T) {
+	var summary bridgeModelParam
+	if err := json.Unmarshal([]byte(`{"id":"fast","values":["false","true"]}`), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Values) != 2 || summary.Values[1] != "true" {
+		t.Fatalf("summary form: %+v", summary.Values)
+	}
+	var live bridgeModelParam
+	if err := json.Unmarshal([]byte(`{"id":"fast","values":[{"value":"false"},{"value":"true","displayName":"Fast"}]}`), &live); err != nil {
+		t.Fatal(err)
+	}
+	if len(live.Values) != 2 || live.Values[1] != "true" {
+		t.Fatalf("live form: %+v", live.Values)
+	}
+}

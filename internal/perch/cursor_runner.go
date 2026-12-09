@@ -19,8 +19,11 @@ import (
 type cursorRunner struct {
 	// baseURL is the bridge's HTTP base URL, e.g. "http://127.0.0.1:43581".
 	baseURL string
-	// token is the CURSOR_API_KEY value.
+	// token is the CURSOR_API_KEY value (options.apiKey on RPCs).
 	token string
+	// bridgeAuth is the per-process Connect bearer from the bridge ready
+	// line's authTokenFile. Empty means reuse token (httptest fakes).
+	bridgeAuth string
 	// skipStartupProbe disables GetVersion/Me/ListModels before CreateAgent.
 	// Production always probes; a few unit tests that only exercise the stream
 	// parser leave the probe on.
@@ -28,6 +31,13 @@ type cursorRunner struct {
 	// priceUsage prices Usage for the spending-cap backstop. Nil uses
 	// cursorUsageCost against Cursor list prices for the request's model.
 	priceUsage func(model string, fast bool, usage Usage) (float64, error)
+}
+
+func (r *cursorRunner) connectBearer() string {
+	if r.bridgeAuth != "" {
+		return r.bridgeAuth
+	}
+	return r.token
 }
 
 // bridgeProcessCommand builds the production child process for the pinned
@@ -278,8 +288,8 @@ func (r *cursorRunner) connectUnary(ctx context.Context, path string, body []byt
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
-	if r.token != "" {
-		req.Header.Set("Authorization", "Bearer "+r.token)
+	if bearer := r.connectBearer(); bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 
 	resp, err := http.DefaultClient.Do(req)
@@ -298,19 +308,30 @@ func (r *cursorRunner) connectUnary(ctx context.Context, path string, body []byt
 	return data, nil
 }
 
+// frameConnectJSON wraps a JSON body in one Connect envelope (flag 0x00 +
+// big-endian length + payload), as required for application/connect+json
+// request streams.
+func frameConnectJSON(body []byte) []byte {
+	framed := make([]byte, 5+len(body))
+	framed[0] = 0x00
+	binary.BigEndian.PutUint32(framed[1:5], uint32(len(body)))
+	copy(framed[5:], body)
+	return framed
+}
+
 // connectStream makes a Connect streaming POST and returns the parsed frames.
 // When MaxBudgetUSD is set, cumulative priced usage triggers CancelRun and
 // cancelled is true once the stream ends.
 func (r *cursorRunner) connectStream(ctx context.Context, path string, body []byte, request StageRequest, agentID string) ([]json.RawMessage, []byte, bool, error) {
 	url := strings.TrimSuffix(r.baseURL, "/") + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(frameConnectJSON(body)))
 	if err != nil {
 		return nil, nil, false, err
 	}
 	req.Header.Set("Content-Type", "application/connect+json")
 	req.Header.Set("Connect-Protocol-Version", "1")
-	if r.token != "" {
-		req.Header.Set("Authorization", "Bearer "+r.token)
+	if bearer := r.connectBearer(); bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 
 	resp, err := http.DefaultClient.Do(req)

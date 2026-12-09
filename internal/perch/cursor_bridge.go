@@ -186,8 +186,36 @@ type bridgeModel struct {
 }
 
 type bridgeModelParam struct {
-	ID     string   `json:"id"`
-	Values []string `json:"values"`
+	ID     string          `json:"id"`
+	Values bridgeParamVals `json:"values"`
+}
+
+// bridgeParamVals accepts both the spike summary form (["false","true"]) and
+// the live ListModels form ([{"value":"false"},{"value":"true",...}]).
+type bridgeParamVals []string
+
+func (v *bridgeParamVals) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*v = nil
+		return nil
+	}
+	var strings []string
+	if err := json.Unmarshal(data, &strings); err == nil {
+		*v = strings
+		return nil
+	}
+	var objects []struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(data, &objects); err != nil {
+		return fmt.Errorf("parameter values: %w", err)
+	}
+	out := make([]string, 0, len(objects))
+	for _, o := range objects {
+		out = append(out, o.Value)
+	}
+	*v = out
+	return nil
 }
 
 // probeBridgeStartup fail-closes on a wrong protocol, missing capability,
