@@ -254,11 +254,11 @@ func TestProbeBridgeStartupAcceptsFixtureCatalog(t *testing.T) {
 
 func TestProbeBridgeStartupAgainstHTTPFake(t *testing.T) {
 	bridge := newFakeBridge(t)
-	bridge.requireKey = "probe-key"
+	bridge.requireAuth("probe-key")
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "probe-key"}
+	runner := fakeCursor(srv.URL, "probe-key", "probe-key")
 	err := probeBridgeStartup(context.Background(), runner, "probe-key", []CloudSlotConfig{
 		{Model: "composer-2.5", Fast: true},
 	})
@@ -269,12 +269,12 @@ func TestProbeBridgeStartupAgainstHTTPFake(t *testing.T) {
 
 func TestProbeBridgeStartupHTTPUnauthorizedMe(t *testing.T) {
 	bridge := newFakeBridge(t)
-	bridge.requireKey = "probe-key"
+	bridge.requireAuth("probe-key")
 	bridge.failMe = "unauthorized"
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "probe-key"}
+	runner := fakeCursor(srv.URL, "probe-key", "probe-key")
 	err := probeBridgeStartup(context.Background(), runner, "probe-key", nil)
 	if err == nil || !strings.Contains(err.Error(), "Me") {
 		t.Fatalf("want Me unauthorized, got %v", err)
@@ -305,5 +305,22 @@ func TestCursorUsageCostComposerFast(t *testing.T) {
 	// $3 input + $15 output
 	if cost < 17.99 || cost > 18.01 {
 		t.Fatalf("want ~18, got %v", cost)
+	}
+}
+
+func TestBridgeParamValsUnmarshalStringAndObjectForms(t *testing.T) {
+	var summary bridgeModelParam
+	if err := json.Unmarshal([]byte(`{"id":"fast","values":["false","true"]}`), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Values) != 2 || summary.Values[1] != "true" {
+		t.Fatalf("summary form: %+v", summary.Values)
+	}
+	var live bridgeModelParam
+	if err := json.Unmarshal([]byte(`{"id":"fast","values":[{"value":"false"},{"value":"true","displayName":"Fast"}]}`), &live); err != nil {
+		t.Fatal(err)
+	}
+	if len(live.Values) != 2 || live.Values[1] != "true" {
+		t.Fatalf("live form: %+v", live.Values)
 	}
 }

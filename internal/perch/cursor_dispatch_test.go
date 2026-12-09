@@ -14,7 +14,7 @@ import (
 func TestDispatchRunnerRoutesCursorAPIKeyToCursorBackend(t *testing.T) {
 	bridge := newFakeBridge(t)
 	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
-	bridge.requireKey = "test-cursor-dispatch-key"
+	bridge.requireAuth("test-cursor-dispatch-key")
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
@@ -22,7 +22,7 @@ func TestDispatchRunnerRoutesCursorAPIKeyToCursorBackend(t *testing.T) {
 
 	runner := RunnerFrom(RunnerDeps{
 		NewCursor: func(token string, _ StageRequest) StageRunner {
-			return &cursorRunner{baseURL: srv.URL, token: token}
+			return fakeCursor(srv.URL, token, token)
 		},
 	})
 	request := StageRequest{
@@ -217,7 +217,7 @@ func TestCreateAgentSendsCorrectFields(t *testing.T) {
 	srv := httptest.NewServer(&captureHandler{bridge: bridge, captured: &received})
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "k"}
+	runner := fakeCursor(srv.URL, "k", "k")
 	request := StageRequest{
 		Stage:     "rate",
 		Directory: "/tmp/test-project",

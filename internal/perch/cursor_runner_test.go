@@ -1,6 +1,7 @@
 package perch
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -34,11 +35,24 @@ type fakeBridge struct {
 	failMe string
 	// models overrides ListModels items; nil uses a default composer-2.5 catalog.
 	models []bridgeModel
-	// requireKey is the API key every RPC must carry.
-	requireKey string
+	// requireBridgeAuth is the Connect Bearer token (ready-line authTokenFile).
+	requireBridgeAuth string
+	// requireAPIKey is CURSOR_API_KEY on options.apiKey for catalog/agent RPCs.
+	requireAPIKey string
 	// budgetGate, when set, pauses Send after the first usage frame until
 	// CancelRun is observed (or the timeout elapses).
 	budgetGate bool
+}
+
+// requireAuth sets the same value for bridge Bearer and options.apiKey.
+func (b *fakeBridge) requireAuth(key string) {
+	b.requireBridgeAuth = key
+	b.requireAPIKey = key
+}
+
+// fakeCursor builds a cursorRunner with separate bridge Bearer and API key.
+func fakeCursor(baseURL, bridgeAuth, apiKey string) *cursorRunner {
+	return &cursorRunner{baseURL: baseURL, bridgeAuth: bridgeAuth, token: apiKey}
 }
 
 func newFakeBridge(t *testing.T) *fakeBridge {
@@ -61,7 +75,7 @@ func (b *fakeBridge) handler() http.Handler {
 }
 
 func (b *fakeBridge) handleGetVersion(w http.ResponseWriter, r *http.Request) {
-	if !b.checkAuth(w, r) {
+	if !b.checkBridgeAuth(w, r) {
 		return
 	}
 	if b.failVersion != "" {
@@ -84,7 +98,11 @@ func (b *fakeBridge) handleGetVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *fakeBridge) handleMe(w http.ResponseWriter, r *http.Request) {
-	if !b.checkAuth(w, r) {
+	if !b.checkBridgeAuth(w, r) {
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	if !b.checkAPIKey(w, body) {
 		return
 	}
 	if b.failMe != "" {
@@ -96,7 +114,11 @@ func (b *fakeBridge) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *fakeBridge) handleListModels(w http.ResponseWriter, r *http.Request) {
-	if !b.checkAuth(w, r) {
+	if !b.checkBridgeAuth(w, r) {
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	if !b.checkAPIKey(w, body) {
 		return
 	}
 	items := b.models
@@ -111,7 +133,7 @@ func (b *fakeBridge) handleListModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *fakeBridge) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
-	if !b.checkAuth(w, r) {
+	if !b.checkBridgeAuth(w, r) {
 		return
 	}
 	if b.failCreate != "" {
@@ -119,6 +141,9 @@ func (b *fakeBridge) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
+	if !b.checkAPIKey(w, body) {
+		return
+	}
 	var req struct {
 		Options struct {
 			APIKey string `json:"apiKey"`
@@ -126,10 +151,6 @@ func (b *fakeBridge) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 				ID string `json:"id"`
 			} `json:"model"`
 		} `json:"options"`
-		DisallowedTools []string `json:"disallowedTools"`
-		Tools           struct {
-			Names []string `json:"names"`
-		} `json:"tools"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -140,7 +161,20 @@ func (b *fakeBridge) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *fakeBridge) handleSend(w http.ResponseWriter, r *http.Request) {
-	if !b.checkAuth(w, r) {
+	if !b.checkBridgeAuth(w, r) {
+		return
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	payload, ok := unwrapConnectJSON(raw)
+	if !ok {
+		http.Error(w, "Send body must be a Connect JSON frame", http.StatusBadRequest)
+		return
+	}
+	if !b.checkAPIKey(w, payload) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/connect+json")
@@ -176,7 +210,7 @@ func (b *fakeBridge) handleSend(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *fakeBridge) handleCancelRun(w http.ResponseWriter, r *http.Request) {
-	if !b.checkAuth(w, r) {
+	if !b.checkBridgeAuth(w, r) {
 		return
 	}
 	b.cancelMu.Lock()
@@ -186,15 +220,43 @@ func (b *fakeBridge) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{}`))
 }
 
-func (b *fakeBridge) checkAuth(w http.ResponseWriter, r *http.Request) bool {
-	if b.requireKey != "" {
-		auth := r.Header.Get("Authorization")
-		if auth != "Bearer "+b.requireKey {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return false
-		}
+func (b *fakeBridge) checkBridgeAuth(w http.ResponseWriter, r *http.Request) bool {
+	if b.requireBridgeAuth == "" {
+		return true
+	}
+	if r.Header.Get("Authorization") != "Bearer "+b.requireBridgeAuth {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
 	}
 	return true
+}
+
+func (b *fakeBridge) checkAPIKey(w http.ResponseWriter, body []byte) bool {
+	if b.requireAPIKey == "" {
+		return true
+	}
+	var envelope struct {
+		Options struct {
+			APIKey string `json:"apiKey"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil || envelope.Options.APIKey != b.requireAPIKey {
+		http.Error(w, "invalid api key", http.StatusUnauthorized)
+		return false
+	}
+	return true
+}
+
+// unwrapConnectJSON returns the JSON payload of a single 0x00 Connect frame.
+func unwrapConnectJSON(raw []byte) ([]byte, bool) {
+	if len(raw) < 5 || raw[0] != 0x00 {
+		return nil, false
+	}
+	n := binary.BigEndian.Uint32(raw[1:5])
+	if int(n) != len(raw)-5 {
+		return nil, false
+	}
+	return raw[5:], true
 }
 
 func writeConnectFrame(w io.Writer, flags byte, payload []byte) {
@@ -225,11 +287,11 @@ func (b *fakeBridge) loadSendFrames(path string) {
 func TestCursorRunnerStartSucceeds(t *testing.T) {
 	bridge := newFakeBridge(t)
 	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
-	bridge.requireKey = "test-cursor-key"
+	bridge.requireAuth("test-cursor-key")
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "test-cursor-key"}
+	runner := fakeCursor(srv.URL, "test-cursor-key", "test-cursor-key")
 	request := StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
@@ -262,7 +324,7 @@ func TestCursorRunnerFinishedWithoutUsageErrors(t *testing.T) {
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "k"}
+	runner := fakeCursor(srv.URL, "k", "k")
 	request := StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
@@ -286,7 +348,7 @@ func TestCursorRunnerErrorStatusReturnsError(t *testing.T) {
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "k"}
+	runner := fakeCursor(srv.URL, "k", "k")
 	request := StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
@@ -307,7 +369,7 @@ func TestCursorRunnerErrorStatusReturnsError(t *testing.T) {
 }
 
 func TestCursorRunnerRefusesNonRateStages(t *testing.T) {
-	runner := &cursorRunner{baseURL: "http://127.0.0.1:1", token: "k"}
+	runner := &cursorRunner{baseURL: "http://127.0.0.1:1", bridgeAuth: "k", token: "k"}
 	_, err := runner.Start(context.Background(), StageRequest{
 		Stage:     "implement",
 		Directory: t.TempDir(),
@@ -320,7 +382,7 @@ func TestCursorRunnerRefusesNonRateStages(t *testing.T) {
 }
 
 func TestCursorRunnerRequiresBridgeURL(t *testing.T) {
-	runner := &cursorRunner{token: "k"}
+	runner := &cursorRunner{bridgeAuth: "k", token: "k"}
 	_, err := runner.Start(context.Background(), StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
@@ -334,12 +396,12 @@ func TestCursorRunnerRequiresBridgeURL(t *testing.T) {
 
 func TestCursorRunnerRequiresAPIKeyOnEveryRPC(t *testing.T) {
 	bridge := newFakeBridge(t)
-	bridge.requireKey = "correct-key"
+	bridge.requireAuth("correct-key")
 	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "wrong-key"}
+	runner := fakeCursor(srv.URL, "wrong-key", "wrong-key")
 	request := StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
@@ -365,7 +427,7 @@ func TestCursorRunnerExternalCancelIsNotBudgetStop(t *testing.T) {
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "k"}
+	runner := fakeCursor(srv.URL, "k", "k")
 	request := StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
@@ -394,6 +456,7 @@ func TestCursorRunnerBudgetBackstopUsesInjectedPrices(t *testing.T) {
 
 	runner := &cursorRunner{
 		baseURL:          srv.URL,
+		bridgeAuth:       "k",
 		token:            "k",
 		skipStartupProbe: true,
 		priceUsage: func(string, bool, Usage) (float64, error) {
@@ -422,7 +485,8 @@ func TestCursorRunnerBudgetBackstopFailsClosedWithoutPrice(t *testing.T) {
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "k", skipStartupProbe: true}
+	runner := fakeCursor(srv.URL, "k", "k")
+	runner.skipStartupProbe = true
 	_, err := runner.Start(context.Background(), StageRequest{
 		Stage:        "rate",
 		Directory:    t.TempDir(),
@@ -443,7 +507,7 @@ func TestCursorRunnerKeepaliveIgnored(t *testing.T) {
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "k"}
+	runner := fakeCursor(srv.URL, "k", "k")
 	request := StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
@@ -462,13 +526,13 @@ func TestCursorRunnerKeepaliveIgnored(t *testing.T) {
 
 func TestCursorRunnerStartRunsStartupProbe(t *testing.T) {
 	bridge := newFakeBridge(t)
-	bridge.requireKey = "start-probe-key"
+	bridge.requireAuth("start-probe-key")
 	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
 	bridge.failVersion = "wrong"
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "start-probe-key"}
+	runner := fakeCursor(srv.URL, "start-probe-key", "start-probe-key")
 	_, err := runner.Start(context.Background(), StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
@@ -490,7 +554,7 @@ func TestCursorRunnerCancelRunOnBudget(t *testing.T) {
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	runner := &cursorRunner{baseURL: srv.URL, token: "k"}
+	runner := fakeCursor(srv.URL, "k", "k")
 	request := StageRequest{
 		Stage:        "rate",
 		Directory:    t.TempDir(),
@@ -508,5 +572,93 @@ func TestCursorRunnerCancelRunOnBudget(t *testing.T) {
 	bridge.cancelMu.Unlock()
 	if !called {
 		t.Fatal("want CancelRun called when usage crossed MaxBudgetUSD")
+	}
+}
+
+func TestFakeBridgeRejectsUnframedSend(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.requireAuth("bridge-tok")
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	body := []byte(`{"agentId":"a","message":{"text":"hi"},"options":{"apiKey":"bridge-tok"}}`)
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/sdk.v1.SdkAgentService/Send", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer bridge-tok")
+	req.Header.Set("Content-Type", "application/connect+json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("want 400 for unframed Send, got %d", resp.StatusCode)
+	}
+}
+
+func TestCursorRunnerSeparateBridgeAuthAndAPIKey(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.requireBridgeAuth = "bridge-tok"
+	bridge.requireAPIKey = "cursor-api-key"
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	runner := fakeCursor(srv.URL, "bridge-tok", "cursor-api-key")
+	turn, err := runner.Start(context.Background(), StageRequest{
+		Stage:     "rate",
+		Directory: t.TempDir(),
+		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:    "Rate.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Text != "SPIKE_OK" {
+		t.Fatalf("want SPIKE_OK, got %q", turn.Text)
+	}
+}
+
+func TestCursorRunnerAPIKeyIsNotAcceptedAsBridgeAuth(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.requireBridgeAuth = "bridge-tok"
+	bridge.requireAPIKey = "cursor-api-key"
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	// Regression: using the API key as the Connect Bearer must fail.
+	runner := fakeCursor(srv.URL, "cursor-api-key", "cursor-api-key")
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:     "rate",
+		Directory: t.TempDir(),
+		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:    "Rate.",
+	})
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("want 401 when API key is used as bridge Bearer, got %v", err)
+	}
+}
+
+func TestCursorRunnerWrongAPIKeyRejected(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.requireBridgeAuth = "bridge-tok"
+	bridge.requireAPIKey = "cursor-api-key"
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	runner := fakeCursor(srv.URL, "bridge-tok", "wrong-api-key")
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:     "rate",
+		Directory: t.TempDir(),
+		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:    "Rate.",
+	})
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("want 401 for wrong API key, got %v", err)
 	}
 }
