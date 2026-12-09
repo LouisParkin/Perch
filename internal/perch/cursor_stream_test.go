@@ -16,29 +16,28 @@ func TestParseCursorStreamFromSend1Fixture(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	turn, err := parseCursorStream(frames)
+	parsed, err := parseCursorStream(frames)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if turn.Text != "SPIKE_OK" {
-		t.Fatalf("want text SPIKE_OK, got %q", turn.Text)
+	if parsed.Text != "SPIKE_OK" {
+		t.Fatalf("want text SPIKE_OK, got %q", parsed.Text)
 	}
-	if !turn.Done {
+	if !parsed.Done {
 		t.Fatal("want Done=true for a FINISHED result")
 	}
-	// result.result.usage has string-encoded int64
-	if turn.Usage.Input != 3476 {
-		t.Fatalf("want Input 3476, got %d", turn.Usage.Input)
+	if parsed.Usage.Input != 3476 {
+		t.Fatalf("want Input 3476, got %d", parsed.Usage.Input)
 	}
-	if turn.Usage.Output != 32 {
-		t.Fatalf("want Output 32, got %d", turn.Usage.Output)
+	if parsed.Usage.Output != 32 {
+		t.Fatalf("want Output 32, got %d", parsed.Usage.Output)
 	}
-	if turn.Usage.CacheRead != 512 {
-		t.Fatalf("want CacheRead 512, got %d", turn.Usage.CacheRead)
+	if parsed.Usage.CacheRead != 512 {
+		t.Fatalf("want CacheRead 512, got %d", parsed.Usage.CacheRead)
 	}
-	if turn.Usage.CacheCreation != 0 {
-		t.Fatalf("want CacheCreation 0, got %d", turn.Usage.CacheCreation)
+	if parsed.Usage.CacheCreation != 0 {
+		t.Fatalf("want CacheCreation 0, got %d", parsed.Usage.CacheCreation)
 	}
 }
 
@@ -52,22 +51,22 @@ func TestParseCursorStreamFromSend2Fixture(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	turn, err := parseCursorStream(frames)
+	parsed, err := parseCursorStream(frames)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if turn.Text != "SPIKE_TURN2" {
-		t.Fatalf("want text SPIKE_TURN2, got %q", turn.Text)
+	if parsed.Text != "SPIKE_TURN2" {
+		t.Fatalf("want text SPIKE_TURN2, got %q", parsed.Text)
 	}
-	if !turn.Done {
+	if !parsed.Done {
 		t.Fatal("want Done=true")
 	}
-	if turn.Usage.Input != 3554 {
-		t.Fatalf("want Input 3554, got %d", turn.Usage.Input)
+	if parsed.Usage.Input != 3554 {
+		t.Fatalf("want Input 3554, got %d", parsed.Usage.Input)
 	}
-	if turn.Usage.Output != 56 {
-		t.Fatalf("want Output 56, got %d", turn.Usage.Output)
+	if parsed.Usage.Output != 56 {
+		t.Fatalf("want Output 56, got %d", parsed.Usage.Output)
 	}
 }
 
@@ -83,13 +82,16 @@ func TestParseCursorStreamCancelledRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	turn, err := parseCursorStream(envelope.Stream)
+	parsed, err := parseCursorStream(envelope.Stream)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if turn.Done {
+	if parsed.Done {
 		t.Fatal("want Done=false for a CANCELLED result")
+	}
+	if parsed.Status != "RUN_LIFECYCLE_STATUS_CANCELLED" {
+		t.Fatalf("want CANCELLED status, got %q", parsed.Status)
 	}
 }
 
@@ -102,13 +104,13 @@ func TestParseCursorStreamNoResult(t *testing.T) {
 }
 
 func TestParseCursorStreamFinishedWithoutUsage(t *testing.T) {
-	frame := `{"result":{"agentId":"a","runId":"r","status":"RUN_LIFECYCLE_STATUS_FINISHED","result":{"agentId":"a","runId":"r","result":"ok","status":"RUN_LIFECYCLE_STATUS_FINISHED","usage":{}}}}`
-	turn, err := parseCursorStream([]json.RawMessage{[]byte(frame)})
+	frame := `{"result":{"agentId":"a","runId":"r","status":"RUN_LIFECYCLE_STATUS_FINISHED","result":{"agentId":"a","runId":"r","result":"ok","status":"RUN_LIFECYCLE_STATUS_FINISHED"}}}`
+	parsed, err := parseCursorStream([]json.RawMessage{[]byte(frame)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if turn.Usage.Input != 0 && turn.Usage.Output != 0 {
-		t.Fatalf("want zero usage, got %+v", turn.Usage)
+	if parsed.Usage != (Usage{}) {
+		t.Fatalf("want empty usage when field omitted, got %+v", parsed.Usage)
 	}
 }
 

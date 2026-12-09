@@ -93,11 +93,17 @@ type cursorResult struct {
 }
 
 type cursorResultInner struct {
-	AgentID string      `json:"agentId"`
-	RunID   string      `json:"runId"`
-	Result  string      `json:"result"`
-	Status  string      `json:"status"`
-	Usage   cursorUsage `json:"usage"`
+	AgentID string       `json:"agentId"`
+	RunID   string       `json:"runId"`
+	Result  string       `json:"result"`
+	Status  string       `json:"status"`
+	Usage   *cursorUsage `json:"usage"`
+}
+
+// cursorParsed is a Turn plus the bridge lifecycle status that produced it.
+type cursorParsed struct {
+	Turn
+	Status string
 }
 
 // parseCursorStream parses the bridge's JSON array of stream frames
@@ -105,15 +111,16 @@ type cursorResultInner struct {
 // text from sdkMessage assistant messages, takes the final result, and merges
 // usage from both sdkMessage usage and result.result.usage (preferring the
 // result's).
-func parseCursorStream(frames []json.RawMessage) (Turn, error) {
-	var turn Turn
+func parseCursorStream(frames []json.RawMessage) (cursorParsed, error) {
+	var out cursorParsed
 	var resultSeen bool
 	var lastUsage Usage
+	var lastUsageOK bool
 
 	for _, raw := range frames {
 		var frame cursorStreamFrame
 		if err := json.Unmarshal(raw, &frame); err != nil {
-			return turn, fmt.Errorf("parse cursor stream frame: %w", err)
+			return out, fmt.Errorf("parse cursor stream frame: %w", err)
 		}
 
 		if frame.SDKMessage != nil {
@@ -123,9 +130,10 @@ func parseCursorStream(frames []json.RawMessage) (Turn, error) {
 					Usage cursorUsage `json:"usage"`
 				}
 				if err := json.Unmarshal(frame.SDKMessage.Message, &msg); err != nil {
-					return turn, fmt.Errorf("parse cursor usage message: %w", err)
+					return out, fmt.Errorf("parse cursor usage message: %w", err)
 				}
 				lastUsage = msg.Usage.toUsage()
+				lastUsageOK = true
 			case "assistant":
 				var msg struct {
 					Message struct {
@@ -138,7 +146,7 @@ func parseCursorStream(frames []json.RawMessage) (Turn, error) {
 				if err := json.Unmarshal(frame.SDKMessage.Message, &msg); err == nil {
 					for _, c := range msg.Message.Content {
 						if c.Type == "text" {
-							turn.Text += c.Text
+							out.Text += c.Text
 						}
 					}
 				}
@@ -149,29 +157,33 @@ func parseCursorStream(frames []json.RawMessage) (Turn, error) {
 		if frame.Result != nil {
 			resultSeen = true
 			r := frame.Result
+			out.Status = r.Status
 			if r.Result != nil {
-				turn.Text = r.Result.Result
-				turn.Usage = r.Result.Usage.toUsage()
-				turn.SessionID = r.Result.AgentID
-				switch r.Result.Status {
+				if r.Result.Status != "" {
+					out.Status = r.Result.Status
+				}
+				out.Text = r.Result.Result
+				out.SessionID = r.Result.AgentID
+				if r.Result.Usage != nil {
+					out.Usage = r.Result.Usage.toUsage()
+				}
+				switch out.Status {
 				case "RUN_LIFECYCLE_STATUS_FINISHED":
-					turn.Done = true
-				case "RUN_LIFECYCLE_STATUS_CANCELLED":
-					turn.Done = false
-				case "RUN_LIFECYCLE_STATUS_ERROR":
-					turn.Done = false
+					out.Done = true
+				case "RUN_LIFECYCLE_STATUS_CANCELLED", "RUN_LIFECYCLE_STATUS_ERROR":
+					out.Done = false
 				}
 			}
-			if turn.Usage == (Usage{}) {
-				turn.Usage = lastUsage
+			if out.Usage == (Usage{}) && lastUsageOK {
+				out.Usage = lastUsage
 			}
 			continue
 		}
 	}
 
 	if !resultSeen {
-		return turn, fmt.Errorf("cursor stream ended without a result")
+		return out, fmt.Errorf("cursor stream ended without a result")
 	}
 
-	return turn, nil
+	return out, nil
 }

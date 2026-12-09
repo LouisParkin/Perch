@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -257,7 +256,7 @@ func TestCursorRunnerStartSucceeds(t *testing.T) {
 }
 
 func TestCursorRunnerFinishedWithoutUsageErrors(t *testing.T) {
-	finished := `{"result":{"agentId":"a","runId":"r","status":"RUN_LIFECYCLE_STATUS_FINISHED","result":{"agentId":"a","runId":"r","result":"ok","status":"RUN_LIFECYCLE_STATUS_FINISHED","usage":{}}}}`
+	finished := `{"result":{"agentId":"a","runId":"r","status":"RUN_LIFECYCLE_STATUS_FINISHED","result":{"agentId":"a","runId":"r","result":"ok","status":"RUN_LIFECYCLE_STATUS_FINISHED"}}}`
 	bridge := newFakeBridge(t)
 	bridge.sendFrames = []json.RawMessage{json.RawMessage(finished)}
 	srv := httptest.NewServer(bridge.handler())
@@ -271,16 +270,13 @@ func TestCursorRunnerFinishedWithoutUsageErrors(t *testing.T) {
 		Prompt:    "Rate this.",
 	}
 
-	turn, err := runner.Start(context.Background(), request)
-	// FINISHED with zero usage is still a valid turn — the runner treats it
-	// as done. The usage is just zero.
-	if err != nil {
-		t.Fatal(err)
+	_, err := runner.Start(context.Background(), request)
+	if err == nil || !strings.Contains(err.Error(), "missing or invalid usage") {
+		t.Fatalf("want missing usage error, got %v", err)
 	}
-	if !turn.Done {
-		t.Fatal("want Done=true")
+	if errors.Is(err, ErrBudgetStop) {
+		t.Fatal("missing usage must not be ErrBudgetStop")
 	}
-	_ = turn
 }
 
 func TestCursorRunnerErrorStatusReturnsError(t *testing.T) {
@@ -302,8 +298,37 @@ func TestCursorRunnerErrorStatusReturnsError(t *testing.T) {
 	if err == nil {
 		t.Fatal("want error for ERROR status")
 	}
-	if !strings.Contains(err.Error(), "not finished") {
-		t.Fatalf("want 'not finished' error, got %v", err)
+	if !strings.Contains(err.Error(), "cursor turn failed") {
+		t.Fatalf("want 'cursor turn failed' error, got %v", err)
+	}
+	if errors.Is(err, ErrBudgetStop) {
+		t.Fatal("ERROR status must not be ErrBudgetStop")
+	}
+}
+
+func TestCursorRunnerRefusesNonRateStages(t *testing.T) {
+	runner := &cursorRunner{baseURL: "http://127.0.0.1:1", token: "k"}
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:     "implement",
+		Directory: t.TempDir(),
+		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:    "Implement.",
+	})
+	if err == nil || !strings.Contains(err.Error(), "only the rate Stage") {
+		t.Fatalf("want rate-only refusal, got %v", err)
+	}
+}
+
+func TestCursorRunnerRequiresBridgeURL(t *testing.T) {
+	runner := &cursorRunner{token: "k"}
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:     "rate",
+		Directory: t.TempDir(),
+		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:    "Rate.",
+	})
+	if err == nil || !strings.Contains(err.Error(), "not connected") {
+		t.Fatalf("want missing bridge URL error, got %v", err)
 	}
 }
 
@@ -328,12 +353,12 @@ func TestCursorRunnerRequiresAPIKeyOnEveryRPC(t *testing.T) {
 	}
 }
 
-func TestCursorRunnerCancelledReturnsBudgetStop(t *testing.T) {
+func TestCursorRunnerExternalCancelIsNotBudgetStop(t *testing.T) {
 	cancelledFrames := []json.RawMessage{
 		json.RawMessage(`{"offset":"1","sdkMessage":{"type":"status","message":{"status":"RUNNING","type":"status"}}}`),
 		json.RawMessage(`{"offset":"2","sdkMessage":{"type":"usage","message":{"type":"usage","usage":{"inputTokens":1000,"outputTokens":50,"cacheReadTokens":0,"cacheWriteTokens":0}}}}`),
 		json.RawMessage(`{"offset":"3","result":{"agentId":"a","runId":"r","status":"RUN_LIFECYCLE_STATUS_CANCELLED","result":{"agentId":"a","runId":"r","status":"RUN_LIFECYCLE_STATUS_CANCELLED","usage":{"inputTokens":"1000","outputTokens":"50","cacheReadTokens":"0","cacheWriteTokens":"0"}}}}`),
-		json.RawMessage(fmt.Sprintf(`{"offset":"4","done":{"agentId":"a","runId":"r"}}`)),
+		json.RawMessage(`{"offset":"4","done":{"agentId":"a","runId":"r"}}`),
 	}
 	bridge := newFakeBridge(t)
 	bridge.sendFrames = cancelledFrames
@@ -349,11 +374,64 @@ func TestCursorRunnerCancelledReturnsBudgetStop(t *testing.T) {
 	}
 
 	_, err := runner.Start(context.Background(), request)
-	if err == nil {
-		t.Fatal("want error for cancelled run")
+	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("want cancelled error, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "not finished") {
-		t.Fatalf("want not finished error, got %v", err)
+	if errors.Is(err, ErrBudgetStop) {
+		t.Fatal("external cancel must not be ErrBudgetStop")
+	}
+}
+
+func TestCursorRunnerBudgetBackstopUsesInjectedPrices(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.budgetGate = true
+	bridge.sendFrames = []json.RawMessage{
+		json.RawMessage(`{"offset":"1","sdkMessage":{"type":"status","message":{"run_id":"run-budget","status":"RUNNING","type":"status"}}}`),
+		json.RawMessage(`{"offset":"2","sdkMessage":{"type":"usage","message":{"type":"usage","usage":{"inputTokens":1000,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0}}}}`),
+	}
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	runner := &cursorRunner{
+		baseURL:          srv.URL,
+		token:            "k",
+		skipStartupProbe: true,
+		priceUsage: func(string, bool, Usage) (float64, error) {
+			return 1.0, nil // config-only model: $1 for this usage
+		},
+	}
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:        "rate",
+		Directory:    t.TempDir(),
+		Cloud:        CloudSlotConfig{Auth: "cursor-api-key", Model: "custom-only-in-config"},
+		Prompt:       "Rate.",
+		MaxBudgetUSD: 0.5,
+	})
+	if err == nil || !errors.Is(err, ErrBudgetStop) {
+		t.Fatalf("want ErrBudgetStop from injected prices, got %v", err)
+	}
+}
+
+func TestCursorRunnerBudgetBackstopFailsClosedWithoutPrice(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.sendFrames = []json.RawMessage{
+		json.RawMessage(`{"offset":"1","sdkMessage":{"type":"status","message":{"run_id":"run-budget","status":"RUNNING","type":"status"}}}`),
+		json.RawMessage(`{"offset":"2","sdkMessage":{"type":"usage","message":{"type":"usage","usage":{"inputTokens":1000,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0}}}}`),
+		json.RawMessage(`{"offset":"3","result":{"agentId":"a","runId":"run-budget","status":"RUN_LIFECYCLE_STATUS_FINISHED","result":{"agentId":"a","runId":"run-budget","result":"ok","status":"RUN_LIFECYCLE_STATUS_FINISHED","usage":{"inputTokens":"1000","outputTokens":"0","cacheReadTokens":"0","cacheWriteTokens":"0"}}}}`),
+	}
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	runner := &cursorRunner{baseURL: srv.URL, token: "k", skipStartupProbe: true}
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:        "rate",
+		Directory:    t.TempDir(),
+		Cloud:        CloudSlotConfig{Auth: "cursor-api-key", Model: "custom-only-in-config"},
+		Prompt:       "Rate.",
+		MaxBudgetUSD: 0.5,
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot enforce spending cap") {
+		t.Fatalf("want fail-closed pricing error, got %v", err)
 	}
 }
 

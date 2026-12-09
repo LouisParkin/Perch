@@ -25,6 +25,9 @@ type cursorRunner struct {
 	// Production always probes; a few unit tests that only exercise the stream
 	// parser leave the probe on.
 	skipStartupProbe bool
+	// priceUsage prices Usage for the spending-cap backstop. Nil uses
+	// cursorUsageCost against Cursor list prices for the request's model.
+	priceUsage func(model string, fast bool, usage Usage) (float64, error)
 }
 
 // bridgeProcessCommand builds the production child process for the pinned
@@ -38,10 +41,13 @@ func bridgeProcessCommand(ctx context.Context, binary, workspace, stateRoot, hom
 // cursorStart runs a single-turn rate Stage: CreateAgent, Send with preamble,
 // parse the stream, and return the Turn.
 func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, error) {
-	stage, ok := stageRunners[request.Stage]
-	if !ok {
-		return Turn{}, fmt.Errorf("unsupported Stage %q", request.Stage)
+	if err := r.requireRate(request); err != nil {
+		return Turn{}, err
 	}
+	if err := r.requireBridge(); err != nil {
+		return Turn{}, err
+	}
+	stage := stageRunners[request.Stage]
 
 	if !r.skipStartupProbe {
 		if err := probeBridgeStartup(ctx, r, r.token, []CloudSlotConfig{request.Cloud}); err != nil {
@@ -69,6 +75,12 @@ func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, e
 }
 
 func (r *cursorRunner) Continue(ctx context.Context, request StageRequest, session, answer string) (Turn, error) {
+	if err := r.requireRate(request); err != nil {
+		return Turn{}, err
+	}
+	if err := r.requireBridge(); err != nil {
+		return Turn{}, err
+	}
 	if session == "" {
 		return Turn{}, fmt.Errorf("cannot continue without a session ID")
 	}
@@ -78,6 +90,21 @@ func (r *cursorRunner) Continue(ctx context.Context, request StageRequest, sessi
 	}
 	turn.SessionID = session
 	return turn, nil
+}
+
+// requireRate refuses Stages other than rate until custom tools land (#98).
+func (r *cursorRunner) requireRate(request StageRequest) error {
+	if request.Stage == "rate" {
+		return nil
+	}
+	return fmt.Errorf("cursor backend supports only the rate Stage until custom tools land; got %q", request.Stage)
+}
+
+func (r *cursorRunner) requireBridge() error {
+	if r.baseURL != "" {
+		return nil
+	}
+	return fmt.Errorf("cursor bridge is not connected: no base URL (live bridge install is not wired yet)")
 }
 
 func (r *cursorRunner) createAgent(ctx context.Context, request StageRequest) (string, error) {
@@ -140,28 +167,42 @@ func (r *cursorRunner) send(ctx context.Context, agentID, message string, reques
 		return Turn{}, fmt.Errorf("cursor Send: %w", err)
 	}
 
-	turn, err := parseCursorStream(frames)
-	turn.Transcript = transcript
+	parsed, err := parseCursorStream(frames)
+	parsed.Transcript = transcript
 	if err != nil {
-		return turn, fmt.Errorf("cursor Send stream: %w", err)
+		return parsed.Turn, fmt.Errorf("cursor Send stream: %w", err)
 	}
 
 	if cancelled {
-		return turn, fmt.Errorf("the runner stopped at the spending cap: %w", ErrBudgetStop)
+		return parsed.Turn, fmt.Errorf("the runner stopped at the spending cap: %w", ErrBudgetStop)
 	}
 
-	if !turn.Done {
-		if turn.Usage == (Usage{}) {
-			return turn, fmt.Errorf("cursor turn FINISHED without usage")
+	switch parsed.Status {
+	case "RUN_LIFECYCLE_STATUS_FINISHED":
+		if parsed.Usage == (Usage{}) ||
+			parsed.Usage.Input < 0 || parsed.Usage.Output < 0 ||
+			parsed.Usage.CacheRead < 0 || parsed.Usage.CacheCreation < 0 {
+			return parsed.Turn, fmt.Errorf("cursor result has missing or invalid usage")
 		}
-		return turn, fmt.Errorf("cursor turn not finished: %w", ErrBudgetStop)
+		return parsed.Turn, nil
+	case "RUN_LIFECYCLE_STATUS_ERROR":
+		msg := parsed.Text
+		if msg == "" {
+			msg = "unknown error"
+		}
+		return parsed.Turn, fmt.Errorf("cursor turn failed: %s", msg)
+	case "RUN_LIFECYCLE_STATUS_CANCELLED":
+		return parsed.Turn, fmt.Errorf("cursor turn cancelled")
+	default:
+		return parsed.Turn, fmt.Errorf("cursor turn ended with status %q", parsed.Status)
 	}
+}
 
-	if turn.Usage.Input < 0 || turn.Usage.Output < 0 || turn.Usage.CacheRead < 0 || turn.Usage.CacheCreation < 0 {
-		return turn, fmt.Errorf("cursor result has negative usage")
+func (r *cursorRunner) price(request StageRequest, usage Usage) (float64, error) {
+	if r.priceUsage != nil {
+		return r.priceUsage(request.Cloud.Model, request.Cloud.Fast, usage)
 	}
-
-	return turn, nil
+	return cursorUsageCost(request.Cloud.Model, request.Cloud.Fast, usage)
 }
 
 func (r *cursorRunner) modelSpec(request StageRequest) map[string]any {
@@ -336,8 +377,11 @@ func (r *cursorRunner) connectStream(ctx context.Context, path string, body []by
 		if !ok {
 			continue
 		}
-		cost, err := cursorUsageCost(request.Cloud.Model, request.Cloud.Fast, usage)
-		if err != nil || cost < request.MaxBudgetUSD {
+		cost, err := r.price(request, usage)
+		if err != nil {
+			return frames, transcript.Bytes(), false, fmt.Errorf("cannot enforce spending cap: %w", err)
+		}
+		if cost < request.MaxBudgetUSD {
 			continue
 		}
 		if err := r.cancelRun(ctx, runID); err != nil {
