@@ -1,0 +1,434 @@
+package perch
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os/exec"
+	"strings"
+)
+
+// cursorRunner is the unexported Cursor SDK bridge backend for Cloud slots
+// with auth = "cursor-api-key". It speaks the Connect unary+streaming
+// protocol to the bridge process (or, in tests, to an httptest server).
+type cursorRunner struct {
+	// baseURL is the bridge's HTTP base URL, e.g. "http://127.0.0.1:43581".
+	baseURL string
+	// token is the CURSOR_API_KEY value.
+	token string
+	// skipStartupProbe disables GetVersion/Me/ListModels before CreateAgent.
+	// Production always probes; a few unit tests that only exercise the stream
+	// parser leave the probe on.
+	skipStartupProbe bool
+	// priceUsage prices Usage for the spending-cap backstop. Nil uses
+	// cursorUsageCost against Cursor list prices for the request's model.
+	priceUsage func(model string, fast bool, usage Usage) (float64, error)
+}
+
+// bridgeProcessCommand builds the production child process for the pinned
+// bridge binary. Its Env is exactly bridgeEnv(...).
+func bridgeProcessCommand(ctx context.Context, binary, workspace, stateRoot, home, tmpdir, apiKey string, baseEnviron []string) *exec.Cmd {
+	cmd := processCommand(ctx, binary, bridgeCommandArgs(workspace, stateRoot)...)
+	cmd.Env = bridgeEnv(baseEnviron, home, tmpdir, apiKey)
+	return cmd
+}
+
+// cursorStart runs a single-turn rate Stage: CreateAgent, Send with preamble,
+// parse the stream, and return the Turn.
+func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, error) {
+	if err := r.requireRate(request); err != nil {
+		return Turn{}, err
+	}
+	if err := r.requireBridge(); err != nil {
+		return Turn{}, err
+	}
+	stage := stageRunners[request.Stage]
+
+	if !r.skipStartupProbe {
+		if err := probeBridgeStartup(ctx, r, r.token, []CloudSlotConfig{request.Cloud}); err != nil {
+			return Turn{}, err
+		}
+	}
+
+	agentID, err := r.createAgent(ctx, request)
+	if err != nil {
+		return Turn{}, fmt.Errorf("cursor CreateAgent: %w", err)
+	}
+
+	prompt := request.Prompt
+	if stage.steering != "" {
+		prompt = "<perch-steering>\n" + stage.steering + "\n</perch-steering>\n\n" + prompt
+	}
+
+	turn, err := r.send(ctx, agentID, prompt, request)
+	if err != nil {
+		return turn, err
+	}
+
+	turn.SessionID = agentID
+	return turn, nil
+}
+
+func (r *cursorRunner) Continue(ctx context.Context, request StageRequest, session, answer string) (Turn, error) {
+	if err := r.requireRate(request); err != nil {
+		return Turn{}, err
+	}
+	if err := r.requireBridge(); err != nil {
+		return Turn{}, err
+	}
+	if session == "" {
+		return Turn{}, fmt.Errorf("cannot continue without a session ID")
+	}
+	turn, err := r.send(ctx, session, answer, request)
+	if err != nil {
+		return turn, err
+	}
+	turn.SessionID = session
+	return turn, nil
+}
+
+// requireRate refuses Stages other than rate until custom tools land (#98).
+func (r *cursorRunner) requireRate(request StageRequest) error {
+	if request.Stage == "rate" {
+		return nil
+	}
+	return fmt.Errorf("cursor backend supports only the rate Stage until custom tools land; got %q", request.Stage)
+}
+
+func (r *cursorRunner) requireBridge() error {
+	if r.baseURL != "" {
+		return nil
+	}
+	return fmt.Errorf("cursor bridge is not connected: no base URL (live bridge install is not wired yet)")
+}
+
+func (r *cursorRunner) createAgent(ctx context.Context, request StageRequest) (string, error) {
+	// Wire shape matches the spike (CreateAgent options): local.cwd[], tools.names,
+	// disallowedTools, apiKey and model all under options.
+	body := map[string]any{
+		"options": map[string]any{
+			"apiKey": r.token,
+			"model":  r.modelSpec(request),
+			"local": map[string]any{
+				"cwd":            []string{request.Directory},
+				"settingSources": []string{"SETTING_SOURCE_USER"},
+			},
+			"tools": map[string]any{
+				"names": []string{},
+			},
+			"disallowedTools": cursorDisallowedTools(),
+		},
+	}
+
+	data, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := r.connectUnary(ctx, "/sdk.v1.SdkAgentService/CreateAgent", data)
+	if err != nil {
+		return "", err
+	}
+
+	var result struct {
+		AgentID string `json:"agentId"`
+	}
+	if err := json.Unmarshal(resp, &result); err != nil {
+		return "", fmt.Errorf("parse CreateAgent response: %w", err)
+	}
+	if result.AgentID == "" {
+		return "", fmt.Errorf("CreateAgent returned no agent ID")
+	}
+	return result.AgentID, nil
+}
+
+func (r *cursorRunner) send(ctx context.Context, agentID, message string, request StageRequest) (Turn, error) {
+	body := map[string]any{
+		"agentId": agentID,
+		"message": map[string]any{"text": message},
+		"options": map[string]any{
+			"apiKey": r.token,
+			"model":  r.modelSpec(request),
+		},
+	}
+
+	data, err := json.Marshal(body)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	frames, transcript, cancelled, err := r.connectStream(ctx, "/sdk.v1.SdkAgentService/Send", data, request, agentID)
+	if err != nil {
+		return Turn{}, fmt.Errorf("cursor Send: %w", err)
+	}
+
+	parsed, err := parseCursorStream(frames)
+	parsed.Transcript = transcript
+	if err != nil {
+		return parsed.Turn, fmt.Errorf("cursor Send stream: %w", err)
+	}
+
+	if cancelled {
+		return parsed.Turn, fmt.Errorf("the runner stopped at the spending cap: %w", ErrBudgetStop)
+	}
+
+	switch parsed.Status {
+	case "RUN_LIFECYCLE_STATUS_FINISHED":
+		if parsed.Usage == (Usage{}) ||
+			parsed.Usage.Input < 0 || parsed.Usage.Output < 0 ||
+			parsed.Usage.CacheRead < 0 || parsed.Usage.CacheCreation < 0 {
+			return parsed.Turn, fmt.Errorf("cursor result has missing or invalid usage")
+		}
+		return parsed.Turn, nil
+	case "RUN_LIFECYCLE_STATUS_ERROR":
+		msg := parsed.Text
+		if msg == "" {
+			msg = "unknown error"
+		}
+		return parsed.Turn, fmt.Errorf("cursor turn failed: %s", msg)
+	case "RUN_LIFECYCLE_STATUS_CANCELLED":
+		return parsed.Turn, fmt.Errorf("cursor turn cancelled")
+	default:
+		return parsed.Turn, fmt.Errorf("cursor turn ended with status %q", parsed.Status)
+	}
+}
+
+func (r *cursorRunner) price(request StageRequest, usage Usage) (float64, error) {
+	if r.priceUsage != nil {
+		return r.priceUsage(request.Cloud.Model, request.Cloud.Fast, usage)
+	}
+	return cursorUsageCost(request.Cloud.Model, request.Cloud.Fast, usage)
+}
+
+func (r *cursorRunner) modelSpec(request StageRequest) map[string]any {
+	spec := map[string]any{"id": request.Cloud.Model}
+	if request.Cloud.Fast {
+		spec["params"] = []map[string]string{{"id": "fast", "value": "true"}}
+	}
+	return spec
+}
+
+func cursorDisallowedTools() []string {
+	return []string{
+		"shell", "task", "webSearch", "webFetch", "askQuestion",
+		"execute", "delete", "mcpAuth", "computerUse",
+		"generateImage", "generateVideo",
+	}
+}
+
+func (r *cursorRunner) getVersion(ctx context.Context) (bridgeVersionInfo, error) {
+	data, err := r.connectUnary(ctx, "/sdk.v1.SdkBridgeControlService/GetVersion", []byte(`{}`))
+	if err != nil {
+		return bridgeVersionInfo{}, err
+	}
+	var ver bridgeVersionInfo
+	if err := json.Unmarshal(data, &ver); err != nil {
+		return bridgeVersionInfo{}, fmt.Errorf("parse GetVersion: %w", err)
+	}
+	return ver, nil
+}
+
+func (r *cursorRunner) me(ctx context.Context, apiKey string) error {
+	body, err := json.Marshal(map[string]any{"options": map[string]any{"apiKey": apiKey}})
+	if err != nil {
+		return err
+	}
+	_, err = r.connectUnary(ctx, "/sdk.v1.SdkCursorService/Me", body)
+	return err
+}
+
+func (r *cursorRunner) listModels(ctx context.Context, apiKey string) ([]bridgeModel, error) {
+	body, err := json.Marshal(map[string]any{"options": map[string]any{"apiKey": apiKey}})
+	if err != nil {
+		return nil, err
+	}
+	data, err := r.connectUnary(ctx, "/sdk.v1.SdkCursorService/ListModels", body)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Items []bridgeModel `json:"items"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("parse ListModels: %w", err)
+	}
+	return result.Items, nil
+}
+
+func (r *cursorRunner) cancelRun(ctx context.Context, runID string) error {
+	body, err := json.Marshal(map[string]any{"runId": runID})
+	if err != nil {
+		return err
+	}
+	_, err = r.connectUnary(ctx, "/sdk.v1.SdkAgentService/CancelRun", body)
+	return err
+}
+
+// connectUnary makes a Connect unary POST and returns the response body.
+func (r *cursorRunner) connectUnary(ctx context.Context, path string, body []byte) ([]byte, error) {
+	url := strings.TrimSuffix(r.baseURL, "/") + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	if r.token != "" {
+		req.Header.Set("Authorization", "Bearer "+r.token)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("connect %s: %s: %s", path, resp.Status, string(data))
+	}
+	return data, nil
+}
+
+// connectStream makes a Connect streaming POST and returns the parsed frames.
+// When MaxBudgetUSD is set, cumulative priced usage triggers CancelRun and
+// cancelled is true once the stream ends.
+func (r *cursorRunner) connectStream(ctx context.Context, path string, body []byte, request StageRequest, agentID string) ([]json.RawMessage, []byte, bool, error) {
+	url := strings.TrimSuffix(r.baseURL, "/") + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, false, err
+	}
+	req.Header.Set("Content-Type", "application/connect+json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	if r.token != "" {
+		req.Header.Set("Authorization", "Bearer "+r.token)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return nil, nil, false, fmt.Errorf("connect stream %s: %s: %s", path, resp.Status, string(errBody))
+	}
+
+	var frames []json.RawMessage
+	var transcript bytes.Buffer
+	var runID string
+	var cancelled bool
+
+	reader := io.LimitReader(resp.Body, 64<<20)
+	for {
+		var flags byte
+		if err := binary.Read(reader, binary.BigEndian, &flags); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return frames, transcript.Bytes(), cancelled, fmt.Errorf("read frame flag: %w", err)
+		}
+
+		var length uint32
+		if err := binary.Read(reader, binary.BigEndian, &length); err != nil {
+			return frames, transcript.Bytes(), cancelled, fmt.Errorf("read frame length: %w", err)
+		}
+
+		if length > 16<<20 {
+			return frames, transcript.Bytes(), cancelled, fmt.Errorf("frame too large: %d bytes", length)
+		}
+
+		payload := make([]byte, length)
+		if _, err := io.ReadFull(reader, payload); err != nil {
+			return frames, transcript.Bytes(), cancelled, fmt.Errorf("read frame payload: %w", err)
+		}
+
+		transcript.Write(payload)
+		transcript.WriteByte('\n')
+
+		if flags == 0x02 {
+			break
+		}
+		if flags != 0x00 {
+			continue
+		}
+
+		raw := json.RawMessage(payload)
+		frames = append(frames, raw)
+
+		if id := cursorFrameRunID(raw); id != "" {
+			runID = id
+		}
+
+		if cancelled || request.MaxBudgetUSD <= 0 || runID == "" {
+			continue
+		}
+		usage, ok := cursorFrameUsage(raw)
+		if !ok {
+			continue
+		}
+		cost, err := r.price(request, usage)
+		if err != nil {
+			return frames, transcript.Bytes(), false, fmt.Errorf("cannot enforce spending cap: %w", err)
+		}
+		if cost < request.MaxBudgetUSD {
+			continue
+		}
+		if err := r.cancelRun(ctx, runID); err != nil {
+			return frames, transcript.Bytes(), false, fmt.Errorf("cursor CancelRun: %w", err)
+		}
+		cancelled = true
+		_ = agentID
+	}
+
+	return frames, transcript.Bytes(), cancelled, nil
+}
+
+func cursorFrameRunID(raw json.RawMessage) string {
+	var frame struct {
+		SDKMessage *struct {
+			Message json.RawMessage `json:"message"`
+		} `json:"sdkMessage"`
+		Result *struct {
+			RunID string `json:"runId"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		return ""
+	}
+	if frame.Result != nil && frame.Result.RunID != "" {
+		return frame.Result.RunID
+	}
+	if frame.SDKMessage == nil {
+		return ""
+	}
+	var msg struct {
+		RunID string `json:"run_id"`
+	}
+	_ = json.Unmarshal(frame.SDKMessage.Message, &msg)
+	return msg.RunID
+}
+
+func cursorFrameUsage(raw json.RawMessage) (Usage, bool) {
+	var frame cursorStreamFrame
+	if err := json.Unmarshal(raw, &frame); err != nil || frame.SDKMessage == nil || frame.SDKMessage.Type != "usage" {
+		return Usage{}, false
+	}
+	var msg struct {
+		Usage cursorUsage `json:"usage"`
+	}
+	if err := json.Unmarshal(frame.SDKMessage.Message, &msg); err != nil {
+		return Usage{}, false
+	}
+	return msg.Usage.toUsage(), true
+}

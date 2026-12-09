@@ -33,7 +33,7 @@ Escalation: plan on the Local model: plan: Ticket 01-limiter.md must start with 
 plan: workhorse, 1 call, 40 input tokens, 20 output tokens, 0 cache creation tokens, 0 cache read tokens, 3s
 rate: local qwen3-coder-30b, 2 calls, 442 input tokens, 12 output tokens, 0 cache creation tokens, 0 cache read tokens, 461ms
 Checkpoint: perch/add-rate-limiting (plan).
-Claude Code stopped at the $5.00 spending cap; Perch counts $0.30 spent.
+The runner stopped at the $5.00 spending cap; Perch counts $0.30 spent.
 Answer raise <USD> to set a higher cap for this Run, or stop to pause it.
 Ticket 02: frontier Attempt 1 changed nothing and the tests pass.
 Choose mark done, another attempt.

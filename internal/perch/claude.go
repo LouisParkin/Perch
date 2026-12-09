@@ -386,7 +386,7 @@ func (r *ClaudeRunner) run(ctx context.Context, request StageRequest, session, p
 			turn.Done = event.Subtype == "success" && !event.IsError
 			resultSeen = true
 			if event.Subtype == "error_max_budget_usd" {
-				err = fmt.Errorf("Claude stopped at --max-budget-usd: %w", ErrBudgetStop)
+				err = fmt.Errorf("the runner stopped at --max-budget-usd: %w", ErrBudgetStop)
 				break
 			}
 			if !turn.Done {

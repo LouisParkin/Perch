@@ -17,6 +17,7 @@ var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var anthropicModel = regexp.MustCompile(`^claude-[a-z0-9-]+-[0-9][a-z0-9-]*$`)
 var bedrockModel = regexp.MustCompile(`^(?:(?:us|eu|apac|global|us-gov)\.)?anthropic\.claude-[a-z0-9.-]+(?::[0-9]+)?$`)
 var bedrockProfile = regexp.MustCompile(`^arn:(?:aws|aws-us-gov|aws-cn):bedrock:[a-z0-9-]+:[0-9]{12}:(?:application-inference-profile|inference-profile)/[A-Za-z0-9._:-]+$`)
+var cursorModel = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 
 type commands struct {
 	Test  string `toml:"test,omitempty"`
@@ -26,20 +27,36 @@ type commands struct {
 
 type slotSettings struct {
 	Model string `toml:"model"`
+	Fast  bool   `toml:"fast,omitempty"`
 	// Prices are USD per million tokens.
-	InputPrice  *float64 `toml:"input_price"`
-	OutputPrice *float64 `toml:"output_price"`
+	InputPrice      *float64 `toml:"input_price"`
+	OutputPrice     *float64 `toml:"output_price"`
+	CacheReadPrice  *float64 `toml:"cache_read_price"`
+	CacheWritePrice *float64 `toml:"cache_write_price"`
 }
 
-type slotPrice struct{ input, output float64 }
+type slotPrice struct {
+	input, output         float64
+	cacheRead, cacheWrite float64
+	absoluteCache         bool
+}
 
 // listPrices are Anthropic's published list prices, in USD per million
 // tokens, for the default first-party models. They apply only with an API
 // key; any other model must be priced in the machine config.
 var listPrices = map[string]slotPrice{
-	"claude-opus-5-5":   {4.00, 20.00},
-	"claude-sonnet-5-5": {2.00, 10.00},
-	"claude-haiku-5-5":  {0.10, 0.50},
+	"claude-opus-5-5":   {input: 4.00, output: 20.00},
+	"claude-sonnet-5-5": {input: 2.00, output: 10.00},
+	"claude-haiku-5-5":  {input: 0.10, output: 0.50},
+}
+
+// cursorListPrices are the built-in prices for Cursor models, in USD per
+// million tokens. Cache read and write prices are absolute (not factors of
+// input), since Cursor's pricing differs from Anthropic's.
+var cursorListPrices = map[string]slotPrice{
+	"composer-2.5":      {input: 0.50, output: 2.50, cacheRead: 0.20, absoluteCache: true},
+	"composer-2.5-fast": {input: 3.00, output: 15.00, cacheRead: 0.50, absoluteCache: true},
+	"claude-opus-5-5":   {input: 4.00, output: 20.00, cacheWrite: 5.00, cacheRead: 0.20, absoluteCache: true},
 }
 
 type machineConfig struct {
@@ -122,11 +139,17 @@ func loadConfig(path string) (machineConfig, error) {
 		if config.Cloud.Auth == "bedrock" {
 			valid = bedrockModel.MatchString(model) || bedrockProfile.MatchString(model)
 		}
+		if config.Cloud.Auth == "cursor-api-key" {
+			valid = cursorModel.MatchString(model)
+		}
 		if !valid || model != settings.Model {
 			return config, fmt.Errorf("slots.%s.model must be an exact model ID or inference-profile ARN, not an alias", slot)
 		}
 		if (settings.InputPrice != nil && *settings.InputPrice < 0) || (settings.OutputPrice != nil && *settings.OutputPrice < 0) {
 			return config, fmt.Errorf("slots.%s prices must not be negative", slot)
+		}
+		if (settings.CacheReadPrice != nil && *settings.CacheReadPrice < 0) || (settings.CacheWritePrice != nil && *settings.CacheWritePrice < 0) {
+			return config, fmt.Errorf("slots.%s cache prices must not be negative", slot)
 		}
 	}
 	if err := config.Local.validate(); err != nil {
@@ -150,8 +173,18 @@ func loadConfig(path string) (machineConfig, error) {
 		if config.Cloud.Profile == "" {
 			config.Cloud.Profile = "default"
 		}
+	case "cursor-api-key":
+		if config.Cloud.APIKeyEnv == "" {
+			config.Cloud.APIKeyEnv = "CURSOR_API_KEY"
+		}
+		if !environmentName.MatchString(config.Cloud.APIKeyEnv) {
+			return config, fmt.Errorf("cloud.api_key_env must be an environment variable name")
+		}
+		if os.Getenv(config.Cloud.APIKeyEnv) == "" {
+			return config, fmt.Errorf("credential environment variable %s is empty", config.Cloud.APIKeyEnv)
+		}
 	default:
-		return config, fmt.Errorf("cloud.auth must be api-key or bedrock")
+		return config, fmt.Errorf("cloud.auth must be api-key, bedrock or cursor-api-key")
 	}
 	if config.Skills.Directory == "" {
 		dir, err := skillsDirectory(pinnedSkills)
@@ -179,6 +212,7 @@ func (c machineConfig) slot(name string) CloudSlotConfig {
 	} else if model := apiKeySlotDefaults[name]; model != "" {
 		slot.Model = model
 	}
+	slot.Fast = c.Slots[name].Fast
 	return slot
 }
 
@@ -224,16 +258,39 @@ func (c machineConfig) requirePrices() error {
 }
 
 // price is the slot's configured price, else the list price of its default
-// model under an API key.
+// model under an API key or cursor-api-key.
 func (c machineConfig) price(name string) (slotPrice, bool) {
 	if s := c.Slots[name]; s.InputPrice != nil && s.OutputPrice != nil {
-		return slotPrice{*s.InputPrice, *s.OutputPrice}, true
+		p := slotPrice{input: *s.InputPrice, output: *s.OutputPrice}
+		if s.CacheReadPrice != nil {
+			p.cacheRead = *s.CacheReadPrice
+			p.absoluteCache = true
+		}
+		if s.CacheWritePrice != nil {
+			p.cacheWrite = *s.CacheWritePrice
+			p.absoluteCache = true
+		}
+		return p, true
 	}
-	if c.Cloud.Auth != "api-key" {
+	model := c.slot(name).Model
+	switch c.Cloud.Auth {
+	case "cursor-api-key":
+		key := model
+		if s := c.Slots[name]; s.Fast {
+			key = model + "-fast"
+		}
+		if price, ok := cursorListPrices[key]; ok {
+			return price, true
+		}
+		if price, ok := cursorListPrices[model]; ok {
+			return price, true
+		}
 		return slotPrice{}, false
+	case "api-key":
+		price, ok := listPrices[model]
+		return price, ok
 	}
-	price, ok := listPrices[c.slot(name).Model]
-	return price, ok
+	return slotPrice{}, false
 }
 
 func (c machineConfig) frontier() CloudSlotConfig {

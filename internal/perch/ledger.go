@@ -200,7 +200,7 @@ func (l *Ledger) check(ctx context.Context, stage string) error {
 	}
 	reached := fmt.Sprintf("Spending cap of $%.2f reached: $%.2f spent.\n", l.limit(), l.state.Cost)
 	if l.state.BudgetPause.Backstop {
-		reached = fmt.Sprintf("Claude Code stopped at the $%.2f spending cap; Perch counts $%.2f spent.\n", l.limit(), l.state.Cost)
+		reached = fmt.Sprintf("The runner stopped at the $%.2f spending cap; Perch counts $%.2f spent.\n", l.limit(), l.state.Cost)
 	}
 	floor := max(l.state.Cost, l.limit())
 	cap, err := Ask(ctx, l.questions,
@@ -222,10 +222,18 @@ func (l *Ledger) check(ctx context.Context, stage string) error {
 
 func (l *Ledger) price(stage, slot string, usage Usage, elapsed time.Duration) {
 	price, _ := l.config.price(slot)
-	cost := (float64(usage.Input)*price.input +
-		float64(usage.CacheCreation)*price.input*cacheWriteFactor +
-		float64(usage.CacheRead)*price.input*cacheReadFactor +
-		float64(usage.Output)*price.output) / 1e6
+	var cost float64
+	if price.absoluteCache {
+		cost = (float64(usage.Input)*price.input +
+			float64(usage.CacheCreation)*price.cacheWrite +
+			float64(usage.CacheRead)*price.cacheRead +
+			float64(usage.Output)*price.output) / 1e6
+	} else {
+		cost = (float64(usage.Input)*price.input +
+			float64(usage.CacheCreation)*price.input*cacheWriteFactor +
+			float64(usage.CacheRead)*price.input*cacheReadFactor +
+			float64(usage.Output)*price.output) / 1e6
+	}
 	l.state.Cost += cost
 	for i := range l.state.Ledger {
 		if e := &l.state.Ledger[i]; e.Stage == stage && e.Slot == slot {
