@@ -22,12 +22,13 @@ type BridgeRelease struct {
 	Assets map[string]string
 }
 
-const bridgeRepository = "LouisParkin/sdk-bridge"
+// bridgeRepository is the GitHub owner/name of the release Perch downloads.
+// The LouisParkin/sdk-bridge mirror is not published yet (ADR-0001/0006);
+// until it is, this is upstream cursor/sdk-bridge.
+const bridgeRepository = "cursor/sdk-bridge"
 
 // pinnedBridge is the exact bridge release Perch accepts. Digests match
-// upstream cursor/sdk-bridge v1.5.5 SHA256SUMS (unchanged bytes). The
-// LouisParkin/sdk-bridge mirror is not published yet, so downloads use
-// upstream until the ADR-0001 mirror serves the same archives.
+// upstream cursor/sdk-bridge v1.5.5 SHA256SUMS (unchanged bytes).
 var pinnedBridge = BridgeRelease{
 	URL: "https://github.com/cursor/sdk-bridge/releases/download",
 	Tag: "v1.5.5",

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -25,10 +26,13 @@ const (
 )
 
 type bridgeMarkerFile struct {
+	// Repository is the owner/name the archive was downloaded from.
 	Repository string `json:"repository"`
-	Tag        string `json:"tag"`
-	Platform   string `json:"platform"`
-	SHA256     string `json:"sha256"`
+	// URL is the release download prefix (pin.URL) used for that install.
+	URL      string `json:"url"`
+	Tag      string `json:"tag"`
+	Platform string `json:"platform"`
+	SHA256   string `json:"sha256"`
 }
 
 // bridgeSession is one spawned bridge process for a Stage call.
@@ -128,6 +132,7 @@ func ensureBridge(ctx context.Context, pin BridgeRelease, timeout time.Duration)
 	}
 	marker, err := json.Marshal(bridgeMarkerFile{
 		Repository: bridgeRepository,
+		URL:        pin.URL,
 		Tag:        pin.Tag,
 		Platform:   platform,
 		SHA256:     want,
@@ -257,6 +262,8 @@ func (s *bridgeSession) drainStderr() {
 }
 
 // Stop shuts the bridge down. It is safe to call more than once.
+// processCommand starts the child in its own process group, so signals go to
+// the group (-pid), matching processCommand's Cancel path.
 func (s *bridgeSession) Stop(ctx context.Context) {
 	if s == nil {
 		return
@@ -264,10 +271,13 @@ func (s *bridgeSession) Stop(ctx context.Context) {
 	s.stopOnce.Do(func() {
 		if s.baseURL != "" && s.bridgeAuth != "" {
 			runner := &cursorRunner{baseURL: s.baseURL, bridgeAuth: s.bridgeAuth}
-			_, _ = runner.connectUnary(ctx, "/sdk.v1.SdkBridgeControlService/Shutdown", []byte(`{"graceSeconds":2}`))
+			shutdownCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_, _ = runner.connectUnary(shutdownCtx, "/sdk.v1.SdkBridgeControlService/Shutdown", []byte(`{"graceSeconds":2}`))
+			cancel()
 		}
 		if s.cmd != nil && s.cmd.Process != nil {
-			_ = s.cmd.Process.Signal(os.Interrupt)
+			pid := s.cmd.Process.Pid
+			_ = syscall.Kill(-pid, syscall.SIGINT)
 			done := make(chan struct{})
 			go func() {
 				_ = s.cmd.Wait()
@@ -276,7 +286,7 @@ func (s *bridgeSession) Stop(ctx context.Context) {
 			select {
 			case <-done:
 			case <-time.After(bridgeShutdownGrace):
-				_ = s.cmd.Process.Kill()
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
 				<-done
 			}
 		}

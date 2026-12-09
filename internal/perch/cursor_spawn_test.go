@@ -7,13 +7,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -55,16 +58,7 @@ func TestWaitBridgeReadyTimesOut(t *testing.T) {
 
 func TestStartBridgeSessionReadsBearerFromAuthTokenFile(t *testing.T) {
 	home := t.TempDir()
-	binary := filepath.Join(t.TempDir(), "fake-bridge")
-	script := `#!/bin/sh
-token="$TMPDIR/auth-token"
-printf 'spawn-bearer' > "$token"
-echo "cursor-sdk-bridge ready {\"schemaVersion\":1,\"transport\":\"tcp\",\"protocol\":\"connect\",\"url\":\"http://127.0.0.1:9\",\"authTokenFile\":\"$token\",\"host\":\"127.0.0.1\",\"port\":9}" >&2
-while true; do sleep 60; done
-`
-	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	binary := writeFakeBridgeScript(t, "http://127.0.0.1:9", "spawn-bearer")
 	session, err := startBridgeSession(context.Background(), binary, t.TempDir(),
 		filepath.Join(home, "state"), home, "api-key")
 	if err != nil {
@@ -77,6 +71,17 @@ while true; do sleep 60; done
 	if session.bridgeAuth != "spawn-bearer" {
 		t.Fatalf("want bearer from authTokenFile, got %q", session.bridgeAuth)
 	}
+}
+
+func TestStartBridgeSessionRejectsEmptyAuthTokenFile(t *testing.T) {
+	home := t.TempDir()
+	binary := writeFakeBridgeScript(t, "http://127.0.0.1:9", "")
+	_, err := startBridgeSession(context.Background(), binary, t.TempDir(),
+		filepath.Join(home, "state"), home, "api-key")
+	if err == nil || !strings.Contains(err.Error(), "auth token file is empty") {
+		t.Fatalf("want empty token failure, got %v", err)
+	}
+	assertBridgeProcessStopped(t, home)
 }
 
 func TestEnsureBridgeInstallsPinnedArchive(t *testing.T) {
@@ -118,6 +123,24 @@ func TestEnsureBridgeInstallsPinnedArchive(t *testing.T) {
 	}
 	if hits != 1 {
 		t.Fatalf("want one download, got %d", hits)
+	}
+	markerPath := filepath.Join(filepath.Dir(filepath.Dir(binary)), bridgeMarker)
+	raw, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marker bridgeMarkerFile
+	if err := json.Unmarshal(raw, &marker); err != nil {
+		t.Fatal(err)
+	}
+	if marker.URL != pin.URL {
+		t.Fatalf("install marker URL: want %q, got %q", pin.URL, marker.URL)
+	}
+	if marker.Repository != bridgeRepository {
+		t.Fatalf("install marker repository: want %q, got %q", bridgeRepository, marker.Repository)
+	}
+	if marker.SHA256 != digest {
+		t.Fatalf("install marker SHA256: want %q, got %q", digest, marker.SHA256)
 	}
 	again, err := ensureBridge(context.Background(), pin, time.Minute)
 	if err != nil {
@@ -162,19 +185,8 @@ func TestCursorRunnerSpawnsBridgeAndUsesReadyBearer(t *testing.T) {
 	srv := httptest.NewServer(bridge.handler())
 	defer srv.Close()
 
-	binary := filepath.Join(t.TempDir(), "fake-bridge")
-	script := "#!/bin/sh\n" +
-		"token=\"$TMPDIR/auth-token\"\n" +
-		"printf 'spawn-bearer' > \"$token\"\n" +
-		"cat >&2 <<EOF\n" +
-		"cursor-sdk-bridge ready {\"schemaVersion\":1,\"transport\":\"tcp\",\"protocol\":\"connect\",\"url\":\"" + srv.URL + "\",\"authTokenFile\":\"$token\",\"host\":\"127.0.0.1\",\"port\":1}\n" +
-		"EOF\n" +
-		"while true; do sleep 60; done\n"
-	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
 	home := t.TempDir()
+	binary := writeFakeBridgeScript(t, srv.URL, "spawn-bearer")
 	runner := &cursorRunner{
 		token:        "api-key",
 		bridgeBinary: binary,
@@ -197,6 +209,79 @@ func TestCursorRunnerSpawnsBridgeAndUsesReadyBearer(t *testing.T) {
 	}
 	if runner.bridgeAuth != "spawn-bearer" {
 		t.Fatalf("want runner bridgeAuth from file, got %q", runner.bridgeAuth)
+	}
+	assertBridgeProcessStopped(t, home)
+}
+
+func TestCursorRunnerStopsBridgeAfterFailedCall(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.requireBridgeAuth = "spawn-bearer"
+	bridge.failCreate = "create failed"
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	home := t.TempDir()
+	binary := writeFakeBridgeScript(t, srv.URL, "spawn-bearer")
+	runner := &cursorRunner{
+		token:        "api-key",
+		bridgeBinary: binary,
+	}
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "rate",
+		Directory:       t.TempDir(),
+		ConfigDirectory: home,
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:          "Rate.",
+	})
+	if err == nil || !strings.Contains(err.Error(), "CreateAgent") {
+		t.Fatalf("want CreateAgent failure, got %v", err)
+	}
+	assertBridgeProcessStopped(t, home)
+}
+
+// writeFakeBridgeScript installs a long-lived fake bridge that records its pid,
+// traps INT/TERM into HOME/bridge.stopped, and prints a ready line for url.
+func writeFakeBridgeScript(t *testing.T, url, bearer string) string {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "fake-bridge")
+	script := "#!/bin/sh\n" +
+		"echo $$ > \"$HOME/bridge.pid\"\n" +
+		"trap 'echo stopped > \"$HOME/bridge.stopped\"; exit 0' INT TERM\n" +
+		"token=\"$TMPDIR/auth-token\"\n" +
+		"printf '%s' '" + bearer + "' > \"$token\"\n" +
+		"cat >&2 <<EOF\n" +
+		"cursor-sdk-bridge ready {\"schemaVersion\":1,\"transport\":\"tcp\",\"protocol\":\"connect\",\"url\":\"" + url + "\",\"authTokenFile\":\"$token\",\"host\":\"127.0.0.1\",\"port\":1}\n" +
+		"EOF\n" +
+		"while true; do sleep 60; done\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+func assertBridgeProcessStopped(t *testing.T, home string) {
+	t.Helper()
+	stopped := filepath.Join(home, "bridge.stopped")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(stopped); err == nil && strings.TrimSpace(string(data)) == "stopped" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if data, err := os.ReadFile(stopped); err != nil || strings.TrimSpace(string(data)) != "stopped" {
+		t.Fatalf("bridge did not write stop marker under %s: %v", stopped, err)
+	}
+	pidData, err := os.ReadFile(filepath.Join(home, "bridge.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("bad bridge pid %q: %v", pidData, err)
+	}
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Fatalf("bridge process %d still running after Stop", pid)
 	}
 }
 
