@@ -241,18 +241,21 @@ func TestCursorRunnerStopsBridgeAfterFailedCall(t *testing.T) {
 
 // writeFakeBridgeScript installs a long-lived fake bridge that records its pid,
 // traps INT/TERM into HOME/bridge.stopped, and prints a ready line for url.
+// Ready goes through printf (builtin) and the keep-alive is "sleep & wait $!" so
+// a trapped SIGINT is not dropped when /bin/sh is bash (dash is fine either way).
 func writeFakeBridgeScript(t *testing.T, url, bearer string) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "fake-bridge")
+	// Escaped quotes: the shell double-quoted printf argument must survive
+	// bash/dash, then expand $token, then print valid ready-line JSON.
+	ready := `cursor-sdk-bridge ready {\"schemaVersion\":1,\"transport\":\"tcp\",\"protocol\":\"connect\",\"url\":\"` + url + `\",\"authTokenFile\":\"$token\",\"host\":\"127.0.0.1\",\"port\":1}`
 	script := "#!/bin/sh\n" +
 		"echo $$ > \"$HOME/bridge.pid\"\n" +
 		"trap 'echo stopped > \"$HOME/bridge.stopped\"; exit 0' INT TERM\n" +
 		"token=\"$TMPDIR/auth-token\"\n" +
 		"printf '%s' '" + bearer + "' > \"$token\"\n" +
-		"cat >&2 <<EOF\n" +
-		"cursor-sdk-bridge ready {\"schemaVersion\":1,\"transport\":\"tcp\",\"protocol\":\"connect\",\"url\":\"" + url + "\",\"authTokenFile\":\"$token\",\"host\":\"127.0.0.1\",\"port\":1}\n" +
-		"EOF\n" +
-		"while true; do sleep 60; done\n"
+		"printf '%s\\n' \"" + ready + "\" >&2\n" +
+		"while true; do sleep 60 & wait $!; done\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

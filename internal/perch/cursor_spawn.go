@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,7 +186,8 @@ func startBridgeSession(ctx context.Context, binary, workspace, stateRoot, home,
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stdout = io.Discard
+	// Leave Stdout nil (null device). io.Discard starts a copy goroutine that
+	// can keep Wait blocked after the process group is killed.
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start cursor-sdk-bridge: %w", err)
 	}
@@ -270,10 +272,15 @@ func (s *bridgeSession) Stop(ctx context.Context) {
 	}
 	s.stopOnce.Do(func() {
 		if s.baseURL != "" && s.bridgeAuth != "" {
-			runner := &cursorRunner{baseURL: s.baseURL, bridgeAuth: s.bridgeAuth}
-			shutdownCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			_, _ = runner.connectUnary(shutdownCtx, "/sdk.v1.SdkBridgeControlService/Shutdown", []byte(`{"graceSeconds":2}`))
-			cancel()
+			// Best-effort Shutdown on a fresh client: a prior Connect stream can
+			// leave DefaultClient's keep-alive conn wedged, which would block
+			// signals for the full request timeout.
+			runner := &cursorRunner{
+				baseURL:    s.baseURL,
+				bridgeAuth: s.bridgeAuth,
+				httpClient: &http.Client{Timeout: 200 * time.Millisecond},
+			}
+			_, _ = runner.connectUnary(ctx, "/sdk.v1.SdkBridgeControlService/Shutdown", []byte(`{"graceSeconds":2}`))
 		}
 		if s.cmd != nil && s.cmd.Process != nil {
 			pid := s.cmd.Process.Pid
@@ -287,7 +294,10 @@ func (s *bridgeSession) Stop(ctx context.Context) {
 			case <-done:
 			case <-time.After(bridgeShutdownGrace):
 				_ = syscall.Kill(-pid, syscall.SIGKILL)
-				<-done
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+				}
 			}
 		}
 	})

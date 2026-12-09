@@ -36,6 +36,8 @@ type cursorRunner struct {
 	// bridgeBinary, when set, skips ensureBridge and spawns this path. Tests
 	// use it with a fake ready-line script; production leaves it empty.
 	bridgeBinary string
+	// httpClient, when set, is used for Connect calls. Nil uses http.DefaultClient.
+	httpClient *http.Client
 }
 
 // bridgeProcessCommand builds the production child process for the pinned
@@ -322,7 +324,7 @@ func (r *cursorRunner) connectUnary(ctx context.Context, path string, body []byt
 		req.Header.Set("Authorization", "Bearer "+r.bridgeAuth)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := r.client().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -336,6 +338,13 @@ func (r *cursorRunner) connectUnary(ctx context.Context, path string, body []byt
 		return nil, fmt.Errorf("connect %s: %s: %s", path, resp.Status, string(data))
 	}
 	return data, nil
+}
+
+func (r *cursorRunner) client() *http.Client {
+	if r != nil && r.httpClient != nil {
+		return r.httpClient
+	}
+	return http.DefaultClient
 }
 
 // frameConnectJSON wraps a JSON body in one Connect envelope (flag 0x00 +
@@ -364,7 +373,7 @@ func (r *cursorRunner) connectStream(ctx context.Context, path string, body []by
 		req.Header.Set("Authorization", "Bearer "+r.bridgeAuth)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := r.client().Do(req)
 	if err != nil {
 		return nil, nil, false, err
 	}
