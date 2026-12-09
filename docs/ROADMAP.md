@@ -10,8 +10,8 @@ Where Perch stands and what comes next, in order. Update this file in the same p
   - pull-request CI (#86);
   - four safety fixes: git hooks (#84), PR mentions (#85), `.perch.toml` trust (#78), and the external endpoint's model check (#79).
 - **Live check:** the paid live check passed on the released commit.
-- **Open work:** #101 and #102 are merged. Design-it-twice settled (2026-12-09): `perch.Runner()` + unexported bridge. Tool-less `rate` Stage slice landed: `Runner()` dispatcher, Cursor stream parser, httptest fake bridge, absolute-cache Ledger pricing, `cursor-api-key` config auth. Copilot CLI stays the reviewer.
-- **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend. The Local path is unchanged.
+- **Open work:** #101 and #102 are merged. #98 Cursor rate slice in progress on `feat/cursor-rate`: dispatcher, stream parser, fake bridge, pricing, startup fail-closed probe, bridge env allowlist, `CancelRun` budget backstop, ADR-0006. Copilot CLI stays the reviewer.
+- **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). The Local path is unchanged.
 
 ## Next, in order
 
@@ -24,8 +24,8 @@ Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner
 - **Research:** [docs/research/cursor-backend.md](research/cursor-backend.md).
 - **Grilling (2026-12-08):** all thirteen decisions settled on #98 (mirror + exact pins; no shell; preamble; `[USER]` HOME; Skills copy; list-price Ledger + `CancelRun`; reject `auto`; `ListModels` validation; new ADR + amend 0001/0003/0004).
 - **Spike (2026-12-08):** fixtures in `testdata/fixtures/cursor-spike/` — see `FINDINGS.md`. Usage + dual int64 JSON forms, cancel/busy/resume, USER skills + hooks, no `write` tool, shell exposes `CURSOR_API_KEY`, sandbox needs `cursorsandbox`. Custom-tool callbacks still open.
-- **Design (2026-12-09):** `perch.Runner()` dispatcher; Cursor backend unexported.
-- **Rate slice (2026-12-09):** tool-less `rate` Stage: `Runner()` dispatcher, Connect stream parser, httptest fake bridge, `cursor-api-key` auth in config, Cursor model prices (absolute cache), runner-neutral wording. **Next:** bridge process lifecycle (pin, install, startup checks), remaining Stages.
+- **Design (2026-12-09):** `perch.Runner()` dispatcher; Cursor backend unexported (ADR-0006).
+- **Rate slice (2026-12-09):** tool-less `rate` Stage: `Runner()` dispatcher, Connect stream parser, httptest fake bridge, `cursor-api-key` auth, absolute-cache prices, pin/`BridgeRelease` shape, ready-line + GetVersion/Me/ListModels fail-closed probe, `bridgeEnv` allowlist wired into spawn helper, cumulative usage → `CancelRun` → `ErrBudgetStop`. **Next:** live install/download of the mirrored archive, Skills copy into per-Run HOME, remaining Stages (`spec` blocked on custom-tool callbacks).
 - **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
 
 ### 2. More Workflows: a grilling round, then the build
