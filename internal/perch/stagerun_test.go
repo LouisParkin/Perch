@@ -449,7 +449,7 @@ func TestTheSpendingCapStopsOrRerunsAStageRunWithoutAStrike(t *testing.T) {
 		{name: "a Skill run stops its Stage", spent: 1000, developer: "stop", calls: 0, want: "plan: spending cap reached",
 			run: func(f *stageFixture) error { _, err := f.stages.Run(ctx, Skill{Stage: "plan"}); return err }},
 		{name: "a raised cap stops the Stage for perch resume to rerun", answer: backstop, developer: "raise 2000", calls: 1,
-			want: "review-spec: spending cap raised after Claude Code stopped at it: the cap is now $2000.00; perch resume reruns the review-spec Stage",
+			want: "review-spec: spending cap raised after the runner stopped at it: the cap is now $2000.00; perch resume reruns the review-spec Stage",
 			run:  func(f *stageFixture) error { _, err := f.stages.Run(ctx, Skill{Stage: "review-spec"}); return err }},
 		{name: "a Cloud short call", spent: 1000, developer: "stop", calls: 0, want: "spending cap reached",
 			run: func(f *stageFixture) error { _, err := f.stages.Short(ctx, ratingCall()); return err }},

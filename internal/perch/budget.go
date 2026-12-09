@@ -13,14 +13,14 @@ const defaultCap = 10.0
 
 var errSpendingCap = errors.New("spending cap reached")
 
-// errBudgetRaised reports that Claude Code stopped at the backstop and the
+// errBudgetRaised reports that the runner stopped at the backstop and the
 // developer raised the cap, so the stopped call should run again.
-var errBudgetRaised = errors.New("spending cap raised after Claude Code stopped at it")
+var errBudgetRaised = errors.New("spending cap raised after the runner stopped at it")
 
 type budgetPause struct {
 	Spent float64 `json:"spent"`
 	Cap   float64 `json:"cap"`
-	// Backstop is set when Claude Code stopped at --max-budget-usd before
+	// Backstop is set when the runner stopped at its spending cap before
 	// Perch's own ledger reached the cap.
 	Backstop bool `json:"backstop,omitempty"`
 }

@@ -416,7 +416,7 @@ func TestLedgerPausesAtTheCapBeforeACloudCallAndAsksAgainOnResume(t *testing.T) 
 func TestLedgerAsksWhenClaudeCodeStopsAtTheBackstop(t *testing.T) {
 	stopped := cloud("implement", "workhorse", tokens(200, 100), time.Second)
 	stopped.err = fmt.Errorf("Claude stopped at --max-budget-usd: %w", ErrBudgetStop)
-	asked := "Claude Code stopped at the $5.00 spending cap; Perch counts $0.30 spent.\nAnswer raise <USD>"
+	asked := "The runner stopped at the $5.00 spending cap; Perch counts $0.30 spent.\nAnswer raise <USD>"
 	t.Run("raise reruns the call", func(t *testing.T) {
 		f := newLedgerFixture(t, pricedConfig, 5, "raise 4", "raise 6")
 
