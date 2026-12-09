@@ -212,6 +212,7 @@ func (c machineConfig) slot(name string) CloudSlotConfig {
 	} else if model := apiKeySlotDefaults[name]; model != "" {
 		slot.Model = model
 	}
+	slot.Fast = c.Slots[name].Fast
 	return slot
 }
 

@@ -109,6 +109,8 @@ type CloudSlotConfig struct {
 	APIKeyEnv string
 	Profile   string
 	Region    string
+	// Fast selects the model's fast param for Cursor slots (list-priced separately).
+	Fast bool
 }
 
 // LocalLease is the Local endpoint a Local run uses, held for the run.
