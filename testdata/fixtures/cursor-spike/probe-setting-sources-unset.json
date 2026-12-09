@@ -1,0 +1,245 @@
+[
+  {
+    "offset": "1",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "status": "RUNNING",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "2",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "text": "The",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "3",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "text": " user",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "4",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "text": " is",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "5",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "text": " asking",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "6",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "text": " two things:\n1.\n\nChecking whether a skill named spike-marker exists.\n\nI will search the workspace for skill files. Skills are typically stored in directories like .cursor/skills or a skills folder.",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "7",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "text": "",
+        "thinking_duration_ms": 809,
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "8",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "message": {
+          "content": [
+            {
+              "text": "Searching",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "_truncated": true,
+    "omitted": 156
+  },
+  {
+    "offset": "165",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "message": {
+          "content": [
+            {
+              "text": " in",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "166",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "message": {
+          "content": [
+            {
+              "text": " context",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "167",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "message": {
+          "content": [
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "168",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "type": "usage",
+        "usage": {
+          "cacheReadTokens": 25600,
+          "cacheWriteTokens": 0,
+          "inputTokens": 30096,
+          "outputTokens": 1185,
+          "reasoningTokens": 694,
+          "totalTokens": 31281
+        }
+      },
+      "type": "usage"
+    }
+  },
+  {
+    "offset": "169",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "run_id": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "status": "FINISHED",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "170",
+    "result": {
+      "agentId": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+      "result": {
+        "agentId": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+        "createdAt": "2026-12-08T18:27:19.697Z",
+        "durationMs": "13530",
+        "model": {
+          "id": "composer-2.5",
+          "params": [
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "requestId": "1d786984-ee94-45e8-b730-93773f445032",
+        "result": "**Yes** \u2014 there is a skill named `spike-marker` (at `.cursor/skills/spike-marker/SKILL.md` in this Cursor environment).\n\n**Skill names I can confirm here:**\n\n- `spike-marker`\n\nI don\u2019t have a full catalog injected into this chat, and I can\u2019t list directories with the tools available in this turn, so I\u2019m not claiming any other skill names unless you point me at their paths or they show up in context.",
+        "runId": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+        "status": "RUN_LIFECYCLE_STATUS_FINISHED",
+        "usage": {
+          "cacheReadTokens": "25600",
+          "inputTokens": "30096",
+          "outputTokens": "1185",
+          "reasoningTokens": "694",
+          "totalTokens": "31281"
+        }
+      },
+      "runId": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6",
+      "status": "RUN_LIFECYCLE_STATUS_FINISHED"
+    }
+  },
+  {
+    "done": {
+      "agentId": "agent-fabb4b7a-4725-4c67-be0e-d90967e5d6cb",
+      "runId": "run-f5c262a8-eb32-4687-a1e3-ee16e82540b6"
+    },
+    "offset": "171"
+  },
+  {
+    "_eos": {}
+  }
+]

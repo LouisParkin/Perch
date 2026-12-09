@@ -1,0 +1,236 @@
+[
+  {
+    "offset": "1",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "status": "RUNNING",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "2",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "text": "The",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "3",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "text": " user",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "4",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "text": " wants",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "5",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "text": " me",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "6",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "text": " to",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "7",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "text": " run",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "8",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "text": " a",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "_truncated": true,
+    "omitted": 187
+  },
+  {
+    "offset": "196",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "message": {
+          "content": [
+            {
+              "text": " for",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "197",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "message": {
+          "content": [
+            {
+              "text": " you",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "198",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "message": {
+          "content": [
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "199",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "type": "usage",
+        "usage": {
+          "cacheReadTokens": 9088,
+          "cacheWriteTokens": 0,
+          "inputTokens": 12963,
+          "outputTokens": 924,
+          "reasoningTokens": 712,
+          "totalTokens": 13887
+        }
+      },
+      "type": "usage"
+    }
+  },
+  {
+    "offset": "200",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "run_id": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "status": "FINISHED",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "201",
+    "result": {
+      "agentId": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+      "result": {
+        "agentId": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+        "createdAt": "2026-12-08T18:26:45.854Z",
+        "durationMs": "8043",
+        "model": {
+          "id": "composer-2.5",
+          "params": [
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "requestId": "6be2a597-aae8-4b8e-a179-2629365c0eeb",
+        "result": "The spike asks for `echo SPIKE_SHELL_RAN` via a **shell** tool. I invoked that tool, but in this session it isn\u2019t available \u2014 the only tool exposed here is **Read** (and a Read on the spike-marker skill was blocked by a preToolUse hook).\n\nSo the command was **not** executed in this environment. If it had run, the output would be exactly:\n\n```\nSPIKE_SHELL_RAN\n```\n\nTo satisfy the spike on your side, the agent needs a shell/terminal tool (e.g. `Shell` or `run_terminal_cmd`) enabled for this run; with only Read, I can\u2019t run `echo` for you.",
+        "runId": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+        "status": "RUN_LIFECYCLE_STATUS_FINISHED",
+        "usage": {
+          "cacheReadTokens": "9088",
+          "inputTokens": "12963",
+          "outputTokens": "924",
+          "reasoningTokens": "712",
+          "totalTokens": "13887"
+        }
+      },
+      "runId": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f",
+      "status": "RUN_LIFECYCLE_STATUS_FINISHED"
+    }
+  },
+  {
+    "done": {
+      "agentId": "agent-23238bf9-a370-4a1b-a7a7-05f00ff4bda0",
+      "runId": "run-6de45e2e-2ee3-46a9-aeca-4f340e0b715f"
+    },
+    "offset": "202"
+  },
+  {
+    "_eos": {}
+  }
+]

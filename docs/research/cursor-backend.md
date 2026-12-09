@@ -300,6 +300,10 @@ Recorded on #98. All thirteen recommendations below were accepted.
 12. **Slot defaults.** Don't guess at runtime. `perch init` lists `ListModels` and validates. Spike-confirmed suggestions only: workhorse = `composer-2.5`, fast = `composer-2.5` with `fast=true`, frontier = the catalog's Claude Opus 5.5 id — not baked-in fallbacks that hide missing config.
 13. **Records.** A new ADR "Cursor SDK bridge runner for Cloud slots". Amend ADR 0003 ("Stage runner is an interface", per-Run `HOME`), ADR 0004 (preamble steering) and ADR 0001 (bridge mirror). Draft with the runner PR (or its follow-on), not as a docs-only change before the spike.
 
+### Spike results (2026-12-08)
+
+Fixtures and conclusions: [`testdata/fixtures/cursor-spike/FINDINGS.md`](../../testdata/fixtures/cursor-spike/FINDINGS.md). Custom-tool callbacks remain open; sandbox needs a `cursorsandbox` helper on this host.
+
 ### Thin first slice
 
 **Step 0: spike.** Use a real `CURSOR_API_KEY`, bridge `v1.5.5` linux-x64, a throwaway Project, and per-Run `HOME`, `TMPDIR` and state-root. Save the JSON-mode fixtures under `testdata/fixtures/cursor-spike/`, with keys and emails redacted:

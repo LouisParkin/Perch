@@ -1,0 +1,237 @@
+[
+  {
+    "offset": "1",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "status": "RUNNING",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "2",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "text": "The",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "3",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "text": " user",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "4",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "text": " wants me to reply with exactly \"SPIKE_TURN2\" and said no tools in the previous message style - this message doesn't say no tools but it's a simple exact reply request.",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "5",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "text": "",
+        "thinking_duration_ms": 292,
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "6",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "message": {
+          "content": [
+            {
+              "text": "SPI",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "7",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "message": {
+          "content": [
+            {
+              "text": "KE",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "8",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "message": {
+          "content": [
+            {
+              "text": "_T",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "9",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "message": {
+          "content": [
+            {
+              "text": "URN",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "10",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "message": {
+          "content": [
+            {
+              "text": "2",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "11",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "type": "usage",
+        "usage": {
+          "cacheReadTokens": 512,
+          "cacheWriteTokens": 0,
+          "inputTokens": 3554,
+          "outputTokens": 56,
+          "reasoningTokens": 49,
+          "totalTokens": 3610
+        }
+      },
+      "type": "usage"
+    }
+  },
+  {
+    "offset": "12",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "run_id": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "status": "FINISHED",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "13",
+    "result": {
+      "agentId": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+      "result": {
+        "agentId": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+        "createdAt": "2026-12-08T18:22:53.143Z",
+        "durationMs": "1572",
+        "model": {
+          "id": "composer-2.5",
+          "params": [
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "requestId": "1f68a2de-6760-4496-9bb0-54a9996181aa",
+        "result": "SPIKE_TURN2",
+        "runId": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+        "status": "RUN_LIFECYCLE_STATUS_FINISHED",
+        "usage": {
+          "cacheReadTokens": "512",
+          "inputTokens": "3554",
+          "outputTokens": "56",
+          "reasoningTokens": "49",
+          "totalTokens": "3610"
+        }
+      },
+      "runId": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913",
+      "status": "RUN_LIFECYCLE_STATUS_FINISHED"
+    }
+  },
+  {
+    "done": {
+      "agentId": "agent-c047d9e6-d761-4515-b6d7-e17913832459",
+      "runId": "run-e463a989-9bdc-4acb-a2d2-e0e263b05913"
+    },
+    "offset": "14"
+  },
+  {
+    "_eos": {}
+  }
+]

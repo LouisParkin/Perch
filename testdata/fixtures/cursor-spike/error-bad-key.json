@@ -1,0 +1,17 @@
+{
+  "_error": {
+    "code": "unauthenticated",
+    "details": [
+      {
+        "debug": {
+          "message": "Invalid User API Key",
+          "requestId": "cacba507-4b70-4bdd-949d-33988a28edc2"
+        },
+        "type": "sdk.v1.SdkErrorDetails",
+        "value": "CiRjYWNiYTUwNy00YjcwLTRiZGQtOTQ5ZC0zMzk4OGEyOGVkYzIaFEludmFsaWQgVXNlciBBUEkgS2V5"
+      }
+    ],
+    "message": "Invalid User API Key"
+  },
+  "_http_status": 401
+}

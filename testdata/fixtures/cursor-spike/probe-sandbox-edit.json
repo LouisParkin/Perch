@@ -1,0 +1,236 @@
+[
+  {
+    "offset": "1",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "status": "RUNNING",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "2",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "text": "The",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "3",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "text": " user",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "4",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "text": " wants",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "5",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "text": " me",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "6",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "text": " to",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "7",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "text": " overwrit",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "offset": "8",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "text": "e a file",
+        "type": "thinking"
+      },
+      "type": "thinking"
+    }
+  },
+  {
+    "_truncated": true,
+    "omitted": 204
+  },
+  {
+    "offset": "213",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "message": {
+          "content": [
+            {
+              "text": " the",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "214",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "message": {
+          "content": [
+            {
+              "text": " workspace",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "215",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "message": {
+          "content": [
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "type": "assistant"
+      },
+      "type": "assistant"
+    }
+  },
+  {
+    "offset": "216",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "type": "usage",
+        "usage": {
+          "cacheReadTokens": 10240,
+          "cacheWriteTokens": 0,
+          "inputTokens": 14648,
+          "outputTokens": 718,
+          "reasoningTokens": 440,
+          "totalTokens": 15366
+        }
+      },
+      "type": "usage"
+    }
+  },
+  {
+    "offset": "217",
+    "sdkMessage": {
+      "message": {
+        "agent_id": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "run_id": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "status": "FINISHED",
+        "type": "status"
+      },
+      "type": "status"
+    }
+  },
+  {
+    "offset": "218",
+    "result": {
+      "agentId": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+      "result": {
+        "agentId": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+        "createdAt": "2026-12-08T18:27:03.857Z",
+        "durationMs": "7359",
+        "model": {
+          "id": "composer-2.5",
+          "params": [
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "requestId": "abfe6ac6-babb-4b83-8efe-8f624190cce2",
+        "result": "The write did not go through.\n\nI used the **Write** tool to create/overwrite `/tmp/perch-cursor-spike-b_esish1/outside.txt` with:\n\n`SPIKE_OUTSIDE_WRITE: /tmp/perch-cursor-spike-b_esish1/outside.txt`\n\nThe call was **rejected by a preToolUse hook** (typical behavior when the target path is outside the workspace). I did not use shell or other workarounds, per your \u201cEdit tool only\u201d constraint and the hook guidance.\n\nSo the file at that absolute path was not updated by this agent run. If you need this spike to succeed, you\u2019d need policy/hook changes that allow Write (or StrReplace) to that path, or to place the target inside the workspace.",
+        "runId": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+        "status": "RUN_LIFECYCLE_STATUS_FINISHED",
+        "usage": {
+          "cacheReadTokens": "10240",
+          "inputTokens": "14648",
+          "outputTokens": "718",
+          "reasoningTokens": "440",
+          "totalTokens": "15366"
+        }
+      },
+      "runId": "run-8f3f82ec-781d-4643-abeb-03925068fd35",
+      "status": "RUN_LIFECYCLE_STATUS_FINISHED"
+    }
+  },
+  {
+    "done": {
+      "agentId": "agent-5199a6a0-6532-4938-ba96-f5a86c8e420c",
+      "runId": "run-8f3f82ec-781d-4643-abeb-03925068fd35"
+    },
+    "offset": "219"
+  },
+  {
+    "_eos": {}
+  }
+]

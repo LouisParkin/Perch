@@ -1,0 +1,13 @@
+{
+  "authTokenFile": "<redacted>",
+  "host": "127.0.0.1",
+  "pid": 2702005,
+  "port": 43581,
+  "protocol": "connect",
+  "schemaVersion": 1,
+  "serverVersion": "1.0.0",
+  "stateRoot": "/tmp/perch-cursor-spike-jj2k_ib1/state",
+  "transport": "tcp",
+  "url": "http://127.0.0.1:43581",
+  "workspaceRef": "/tmp/perch-cursor-spike-jj2k_ib1/project"
+}

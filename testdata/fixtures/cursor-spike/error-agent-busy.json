@@ -1,0 +1,39 @@
+{
+  "agent": {
+    "agentId": "agent-cf9fe5a2-e3da-4325-9a70-289201fa61c4",
+    "model": {
+      "id": "composer-2.5",
+      "params": [
+        {
+          "id": "fast",
+          "value": "false"
+        }
+      ]
+    }
+  },
+  "streams": {
+    "first_len": 145,
+    "first_terminal": "RUN_LIFECYCLE_STATUS_FINISHED",
+    "second": [
+      {
+        "_eos": {
+          "error": {
+            "code": "failed_precondition",
+            "details": [
+              {
+                "debug": {
+                  "message": "Agent agent-cf9fe5a2-e3da-4325-9a70-289201fa61c4 already has active run run-2eef2fab-c752-4772-af0a-a686af19155d. Cancel it with Agent.cancelRun(\"run-2eef2fab-c752-4772-af0a-a686af19155d\") or preempt it with send(message, { local: { force: true } }).",
+                  "sdkErrorCode": "SDK_ERROR_CODE_AGENT_BUSY"
+                },
+                "type": "sdk.v1.SdkErrorDetails",
+                "value": "EA8a+gFBZ2VudCBhZ2VudC1jZjlmZTVhMi1lM2RhLTQzMjUtOWE3MC0yODkyMDFmYTYxYzQgYWxyZWFkeSBoYXMgYWN0aXZlIHJ1biBydW4tMmVlZjJmYWItYzc1Mi00NzcyLWFmMGEtYTY4NmFmMTkxNTVkLiBDYW5jZWwgaXQgd2l0aCBBZ2VudC5jYW5jZWxSdW4oInJ1bi0yZWVmMmZhYi1jNzUyLTQ3NzItYWYwYS1hNjg2YWYxOTE1NWQiKSBvciBwcmVlbXB0IGl0IHdpdGggc2VuZChtZXNzYWdlLCB7IGxvY2FsOiB7IGZvcmNlOiB0cnVlIH0gfSku"
+              }
+            ],
+            "message": "Agent agent-cf9fe5a2-e3da-4325-9a70-289201fa61c4 already has active run run-2eef2fab-c752-4772-af0a-a686af19155d. Cancel it with Agent.cancelRun(\"run-2eef2fab-c752-4772-af0a-a686af19155d\") or preempt it with send(message, { local: { force: true } })."
+          }
+        }
+      }
+    ],
+    "second_error": null
+  }
+}
