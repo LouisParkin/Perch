@@ -20,7 +20,11 @@ func TestDispatchRunnerRoutesCursorAPIKeyToCursorBackend(t *testing.T) {
 
 	t.Setenv("CURSOR_API_KEY", "test-cursor-dispatch-key")
 
-	runner := Runner()
+	runner := RunnerFrom(RunnerDeps{
+		NewCursor: func(token string, _ StageRequest) StageRunner {
+			return &cursorRunner{baseURL: srv.URL, token: token}
+		},
+	})
 	request := StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
@@ -28,7 +32,6 @@ func TestDispatchRunnerRoutesCursorAPIKeyToCursorBackend(t *testing.T) {
 			Auth:      "cursor-api-key",
 			Model:     "composer-2.5",
 			APIKeyEnv: "CURSOR_API_KEY",
-			Region:    srv.URL, // Region carries the bridge URL in tests.
 		},
 		Prompt: "Rate this ticket.",
 	}
@@ -46,8 +49,7 @@ func TestDispatchRunnerRoutesCursorAPIKeyToCursorBackend(t *testing.T) {
 }
 
 func TestDispatchRunnerRoutesAPIKeyToClaude(t *testing.T) {
-	// A minimal test: pick returns the Claude runner for api-key auth.
-	runner := &dispatchRunner{claude: &ClaudeRunner{Executable: "/nonexistent"}}
+	runner := RunnerFrom(RunnerDeps{Claude: &ClaudeRunner{Executable: "/nonexistent"}}).(*dispatchRunner)
 	request := StageRequest{
 		Stage: "rate",
 		Cloud: CloudSlotConfig{Auth: "api-key", Model: "claude-sonnet-5-5", APIKeyEnv: "TEST_KEY"},
@@ -65,7 +67,7 @@ func TestDispatchRunnerRoutesAPIKeyToClaude(t *testing.T) {
 }
 
 func TestDispatchRunnerRoutesLocalToClaude(t *testing.T) {
-	runner := &dispatchRunner{claude: &ClaudeRunner{Executable: "/nonexistent"}}
+	runner := RunnerFrom(RunnerDeps{Claude: &ClaudeRunner{Executable: "/nonexistent"}}).(*dispatchRunner)
 	request := StageRequest{
 		Stage: "rate",
 		Slot:  routeLocal,
@@ -226,16 +228,16 @@ func TestCreateAgentSendsCorrectFields(t *testing.T) {
 	_, _ = runner.Start(context.Background(), request)
 
 	var body struct {
-		Local struct {
-			WorkspaceRootPath string   `json:"workspaceRootPath"`
-			SettingSources    []string `json:"settingSources"`
-		} `json:"local"`
-		Tools struct {
-			Names []string `json:"names"`
-		} `json:"tools"`
-		DisallowedTools []string `json:"disallowedTools"`
-		Options         struct {
+		Options struct {
 			APIKey string `json:"apiKey"`
+			Local  struct {
+				Cwd            []string `json:"cwd"`
+				SettingSources []string `json:"settingSources"`
+			} `json:"local"`
+			Tools struct {
+				Names []string `json:"names"`
+			} `json:"tools"`
+			DisallowedTools []string `json:"disallowedTools"`
 		} `json:"options"`
 	}
 	if received != nil {
@@ -243,11 +245,11 @@ func TestCreateAgentSendsCorrectFields(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if body.Local.WorkspaceRootPath != "/tmp/test-project" {
-		t.Fatalf("want workspace /tmp/test-project, got %q", body.Local.WorkspaceRootPath)
+	if len(body.Options.Local.Cwd) != 1 || body.Options.Local.Cwd[0] != "/tmp/test-project" {
+		t.Fatalf("want local.cwd [/tmp/test-project], got %v", body.Options.Local.Cwd)
 	}
-	if len(body.Tools.Names) != 0 {
-		t.Fatalf("rate Stage must have empty tools, got %v", body.Tools.Names)
+	if len(body.Options.Tools.Names) != 0 {
+		t.Fatalf("rate Stage must have empty tools, got %v", body.Options.Tools.Names)
 	}
 	if body.Options.APIKey != "k" {
 		t.Fatalf("want apiKey on options, got %q", body.Options.APIKey)
@@ -262,7 +264,7 @@ type captureHandler struct {
 }
 
 func (h *captureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/sdk.v1.AgentService/CreateAgent" && *h.captured == nil {
+	if r.URL.Path == "/sdk.v1.SdkAgentService/CreateAgent" && *h.captured == nil {
 		body, _ := io.ReadAll(r.Body)
 		raw := json.RawMessage(body)
 		*h.captured = raw

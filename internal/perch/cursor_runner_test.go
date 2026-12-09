@@ -55,9 +55,9 @@ func (b *fakeBridge) handler() http.Handler {
 	mux.HandleFunc("/sdk.v1.SdkBridgeControlService/GetVersion", b.handleGetVersion)
 	mux.HandleFunc("/sdk.v1.SdkCursorService/Me", b.handleMe)
 	mux.HandleFunc("/sdk.v1.SdkCursorService/ListModels", b.handleListModels)
-	mux.HandleFunc("/sdk.v1.AgentService/CreateAgent", b.handleCreateAgent)
-	mux.HandleFunc("/sdk.v1.AgentService/Send", b.handleSend)
-	mux.HandleFunc("/sdk.v1.AgentService/CancelRun", b.handleCancelRun)
+	mux.HandleFunc("/sdk.v1.SdkAgentService/CreateAgent", b.handleCreateAgent)
+	mux.HandleFunc("/sdk.v1.SdkAgentService/Send", b.handleSend)
+	mux.HandleFunc("/sdk.v1.SdkAgentService/CancelRun", b.handleCancelRun)
 	return mux
 }
 

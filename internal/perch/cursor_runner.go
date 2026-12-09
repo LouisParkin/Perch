@@ -81,18 +81,20 @@ func (r *cursorRunner) Continue(ctx context.Context, request StageRequest, sessi
 }
 
 func (r *cursorRunner) createAgent(ctx context.Context, request StageRequest) (string, error) {
+	// Wire shape matches the spike (CreateAgent options): local.cwd[], tools.names,
+	// disallowedTools, apiKey and model all under options.
 	body := map[string]any{
-		"local": map[string]any{
-			"workspaceRootPath": request.Directory,
-			"settingSources":    []string{"SETTING_SOURCE_USER"},
-		},
-		"tools": map[string]any{
-			"names": []string{},
-		},
-		"disallowedTools": cursorDisallowedTools(),
 		"options": map[string]any{
 			"apiKey": r.token,
 			"model":  r.modelSpec(request),
+			"local": map[string]any{
+				"cwd":            []string{request.Directory},
+				"settingSources": []string{"SETTING_SOURCE_USER"},
+			},
+			"tools": map[string]any{
+				"names": []string{},
+			},
+			"disallowedTools": cursorDisallowedTools(),
 		},
 	}
 
@@ -101,7 +103,7 @@ func (r *cursorRunner) createAgent(ctx context.Context, request StageRequest) (s
 		return "", err
 	}
 
-	resp, err := r.connectUnary(ctx, "/sdk.v1.AgentService/CreateAgent", data)
+	resp, err := r.connectUnary(ctx, "/sdk.v1.SdkAgentService/CreateAgent", data)
 	if err != nil {
 		return "", err
 	}
@@ -121,7 +123,7 @@ func (r *cursorRunner) createAgent(ctx context.Context, request StageRequest) (s
 func (r *cursorRunner) send(ctx context.Context, agentID, message string, request StageRequest) (Turn, error) {
 	body := map[string]any{
 		"agentId": agentID,
-		"message": message,
+		"message": map[string]any{"text": message},
 		"options": map[string]any{
 			"apiKey": r.token,
 			"model":  r.modelSpec(request),
@@ -133,7 +135,7 @@ func (r *cursorRunner) send(ctx context.Context, agentID, message string, reques
 		return Turn{}, err
 	}
 
-	frames, transcript, cancelled, err := r.connectStream(ctx, "/sdk.v1.AgentService/Send", data, request, agentID)
+	frames, transcript, cancelled, err := r.connectStream(ctx, "/sdk.v1.SdkAgentService/Send", data, request, agentID)
 	if err != nil {
 		return Turn{}, fmt.Errorf("cursor Send: %w", err)
 	}
@@ -222,7 +224,7 @@ func (r *cursorRunner) cancelRun(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.connectUnary(ctx, "/sdk.v1.AgentService/CancelRun", body)
+	_, err = r.connectUnary(ctx, "/sdk.v1.SdkAgentService/CancelRun", body)
 	return err
 }
 
