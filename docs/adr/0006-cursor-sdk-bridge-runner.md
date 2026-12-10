@@ -13,3 +13,5 @@ When `cloud.auth = "cursor-api-key"`, Perch runs Cloud Stages through a pinned `
 - Local slots are unchanged: Claude Code pointed at colibri.
 
 Amendment (#98, 2026-12-09): until LouisParkin/sdk-bridge publishes mirrored release archives, Perch downloads the pinned tag from upstream `cursor/sdk-bridge` releases and verifies each platform SHA256 against the pin. The install marker records that upstream repository and download URL prefix, not the unpublished mirror. Switch the pin URL (and marker) to the LouisParkin mirror once it serves the same bytes.
+
+Amendment (#98, 2026-12-10): `perch init` for `cloud.auth = "cursor-api-key"` installs the pinned bridge when needed and runs the same fail-closed `GetVersion` / `Me` / `ListModels` probe as Stage start (configured Cloud slots only; no model call).
