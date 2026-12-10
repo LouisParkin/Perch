@@ -10,7 +10,7 @@ Where Perch stands and what comes next, in order. Update this file in the same p
   - pull-request CI (#86);
   - four safety fixes: git hooks (#84), PR mentions (#85), `.perch.toml` trust (#78), and the external endpoint's model check (#79).
 - **Live check:** the paid live check passed on the released commit.
-- **Open work:** #101 and #102 are merged. #98 Cursor: rate (#104) and live auth/framing (#105) landed; bridge pin/install/spawn is next. Copilot CLI stays the reviewer.
+- **Open work:** #101 and #102 are merged. #98 Cursor: rate (#104), live auth (#105), and bridge spawn (#106) landed; Skills into per-Run HOME is next, then init credential verify. Copilot CLI stays the reviewer.
 - **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). The Local path is unchanged.
 
 ## Next, in order
@@ -27,7 +27,8 @@ Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner
 - **Design (2026-12-09):** `perch.Runner()` dispatcher; Cursor backend unexported (ADR-0006).
 - **Rate slice (2026-12-09):** tool-less `rate` Stage: `Runner()` dispatcher, Connect stream parser, httptest fake bridge, `cursor-api-key` auth, absolute-cache prices, pin/`BridgeRelease` shape, ready-line + GetVersion/Me/ListModels fail-closed probe, `bridgeEnv` allowlist wired into spawn helper, cumulative usage → `CancelRun` → `ErrBudgetStop`.
 - **Live auth (2026-12-09):** Connect-framed Send, separate bridge Bearer vs `CURSOR_API_KEY`, ListModels `{value}` form (#105).
-- **Bridge spawn (2026-12-09):** pinned SHA256 digests, colibri-shaped install under `XDG_DATA_HOME`, per-Stage child process, ready-line URL + `authTokenFile` Bearer. Downloads use upstream `cursor/sdk-bridge` until the LouisParkin mirror serves the same bytes. **Next:** Skills copy into per-Run HOME, purpose-pool routing, remaining Stages (`spec` blocked on custom-tool callbacks).
+- **Bridge spawn (2026-12-09):** pinned SHA256 digests, colibri-shaped install under `XDG_DATA_HOME`, per-Stage child process, ready-line URL + `authTokenFile` Bearer. Downloads use upstream `cursor/sdk-bridge` until the LouisParkin mirror serves the same bytes (#106).
+- **Skills HOME (2026-12-10):** on Cursor attach, flatten-copy Skills listed in `.claude-plugin/plugin.json` into `<ConfigDirectory>/.cursor/skills/<name>/` and presence-check `requiredSkills`. **Next:** `perch init` Cursor credential verify (`Me`/`ListModels`), purpose-pool routing, remaining Stages (`spec` blocked on custom-tool callbacks).
 - **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
 
 ### 2. More Workflows: a grilling round, then the build

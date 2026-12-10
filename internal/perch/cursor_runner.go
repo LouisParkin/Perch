@@ -122,6 +122,13 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 	if request.ConfigDirectory == "" {
 		return nil, fmt.Errorf("cursor bridge needs ConfigDirectory for HOME and state")
 	}
+	home := request.ConfigDirectory
+	if err := materializeCursorSkills(request.SkillsDirectory, home); err != nil {
+		return nil, err
+	}
+	if err := requireCursorSkills(home, stageRunners[request.Stage].requiredSkills); err != nil {
+		return nil, err
+	}
 	binary := r.bridgeBinary
 	if binary == "" {
 		var err error
@@ -130,7 +137,6 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 			return nil, err
 		}
 	}
-	home := request.ConfigDirectory
 	stateRoot := filepath.Join(home, "state")
 	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, home, r.token)
 	if err != nil {
