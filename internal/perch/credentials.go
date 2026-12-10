@@ -2,6 +2,7 @@ package perch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +15,15 @@ import (
 )
 
 const anthropicAPI = "https://api.anthropic.com"
+
+// errCursorUnauthorized is returned (wrapped) when Me rejects the API key.
+var errCursorUnauthorized = errors.New("cursor API key rejected")
+
+// cursorCheckTempDir creates the scratch root for an init Cursor credential
+// check. Tests replace it to observe cleanup.
+var cursorCheckTempDir = func() (string, error) {
+	return os.MkdirTemp("", "perch-cursor-check-")
+}
 
 // verifyCredentials checks the configured Cloud credentials with a free
 // metadata request, never a model call.
@@ -74,7 +84,7 @@ func verifyCursor(ctx context.Context, config machineConfig, options Options) (s
 	if err != nil {
 		return "", fmt.Errorf("check the Cursor API key from %s: %w", env, err)
 	}
-	root, err := os.MkdirTemp("", "perch-cursor-check-")
+	root, err := cursorCheckTempDir()
 	if err != nil {
 		return "", err
 	}
@@ -99,25 +109,15 @@ func verifyCursor(ctx context.Context, config machineConfig, options Options) (s
 			slots = append(slots, config.slot(name))
 		}
 	}
-	if err := probeBridgeStartup(ctx, client, apiKey, slots); err != nil {
-		if cursorCredentialRejected(err) {
+	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := probeBridgeStartup(probeCtx, client, apiKey, slots); err != nil {
+		if errors.Is(err, errCursorUnauthorized) {
 			return "", fmt.Errorf("Cursor rejected the API key from %s", env)
 		}
 		return "", fmt.Errorf("check the Cursor API key from %s: %w", env, err)
 	}
 	return fmt.Sprintf("Cursor API key from %s: accepted", env), nil
-}
-
-func cursorCredentialRejected(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "cursor Me:") &&
-		(strings.Contains(msg, "401") ||
-			strings.Contains(msg, "403") ||
-			strings.Contains(strings.ToLower(msg), "unauthorized") ||
-			strings.Contains(strings.ToLower(msg), "forbidden"))
 }
 
 // bedrockCheckCommand is the hidden subcommand that authenticates a Bedrock

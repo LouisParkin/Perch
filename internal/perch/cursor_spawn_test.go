@@ -261,7 +261,7 @@ func cursorTestSkills(t *testing.T) string {
 func writeFakeBridgeScript(t *testing.T, url, bearer string) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "fake-bridge")
-	if err := os.WriteFile(binary, []byte(fakeBridgeScript(url, bearer)), 0o700); err != nil {
+	if err := os.WriteFile(binary, []byte(fakeBridgeScript(url, bearer, "")), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return binary
