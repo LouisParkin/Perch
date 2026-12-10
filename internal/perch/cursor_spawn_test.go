@@ -186,6 +186,7 @@ func TestCursorRunnerSpawnsBridgeAndUsesReadyBearer(t *testing.T) {
 	defer srv.Close()
 
 	home := t.TempDir()
+	skills := cursorTestSkills(t)
 	binary := writeFakeBridgeScript(t, srv.URL, "spawn-bearer")
 	runner := &cursorRunner{
 		token:        "api-key",
@@ -195,6 +196,7 @@ func TestCursorRunnerSpawnsBridgeAndUsesReadyBearer(t *testing.T) {
 		Stage:           "rate",
 		Directory:       t.TempDir(),
 		ConfigDirectory: home,
+		SkillsDirectory: skills,
 		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
 		Prompt:          "Rate.",
 	})
@@ -209,6 +211,9 @@ func TestCursorRunnerSpawnsBridgeAndUsesReadyBearer(t *testing.T) {
 	}
 	if runner.bridgeAuth != "spawn-bearer" {
 		t.Fatalf("want runner bridgeAuth from file, got %q", runner.bridgeAuth)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cursor", "skills", "grilling", "SKILL.md")); err != nil {
+		t.Fatalf("want Skills materialized under HOME: %v", err)
 	}
 	assertBridgeProcessStopped(t, home)
 }
@@ -230,6 +235,7 @@ func TestCursorRunnerStopsBridgeAfterFailedCall(t *testing.T) {
 		Stage:           "rate",
 		Directory:       t.TempDir(),
 		ConfigDirectory: home,
+		SkillsDirectory: cursorTestSkills(t),
 		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
 		Prompt:          "Rate.",
 	})
@@ -237,6 +243,13 @@ func TestCursorRunnerStopsBridgeAfterFailedCall(t *testing.T) {
 		t.Fatalf("want CreateAgent failure, got %v", err)
 	}
 	assertBridgeProcessStopped(t, home)
+}
+
+func cursorTestSkills(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeSkill(t, root, "mattpocock-skills", "grilling", "# grilling\n")
+	return root
 }
 
 // writeFakeBridgeScript installs a long-lived fake bridge that records its pid,
