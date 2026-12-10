@@ -132,8 +132,10 @@ Then set up the machine:
 - **Cloud credentials**: an API key is checked against Anthropic's free models endpoint;
   a Bedrock profile is authenticated with AWS STS `GetCallerIdentity` in a child process
   with the same isolated environment as a Run, so only the configured profile and region
-  (and that profile's own SSO or `credential_process` helpers) are used. No model is
-  called, so this costs nothing.
+  (and that profile's own SSO or `credential_process` helpers) are used; a
+  `cursor-api-key` installs the pinned `cursor-sdk-bridge` if needed, spawns a short-lived
+  session, and checks `Me` plus `ListModels` for the configured Cloud slots (the same
+  startup probe a Cursor Stage runs). No model is called, so this costs nothing.
   STS proves the profile authenticates, not that it may invoke the configured model.
 - **colibri** and **Local model** (managed Local endpoint only; see below).
 - **Local endpoint**: measures the configured Local endpoint's **Tier** (below), or

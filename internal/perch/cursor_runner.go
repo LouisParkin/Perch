@@ -287,7 +287,21 @@ func (r *cursorRunner) me(ctx context.Context, apiKey string) error {
 		return err
 	}
 	_, err = r.connectUnary(ctx, "/sdk.v1.SdkCursorService/Me", body)
+	if err != nil && connectHTTPUnauthorized(err) {
+		return fmt.Errorf("%w: %v", errCursorUnauthorized, err)
+	}
 	return err
+}
+
+func connectHTTPUnauthorized(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "401") ||
+		strings.Contains(msg, "403") ||
+		strings.Contains(strings.ToLower(msg), "unauthorized") ||
+		strings.Contains(strings.ToLower(msg), "forbidden")
 }
 
 func (r *cursorRunner) listModels(ctx context.Context, apiKey string) ([]bridgeModel, error) {

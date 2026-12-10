@@ -168,6 +168,10 @@ type Options struct {
 	OSRelease string
 	// AnthropicURL overrides https://api.anthropic.com for credential checks.
 	AnthropicURL string
+	// BridgeRelease overrides the pinned cursor-sdk-bridge download; nil means
+	// the pin. Init's Cursor credential check uses it the way ColibriRelease
+	// overrides the colibri pin.
+	BridgeRelease *BridgeRelease
 	// DownloadTimeout bounds the Skills and engine downloads, a stalled model
 	// download, and the wait for another perch init's lock; zero means the
 	// default.
