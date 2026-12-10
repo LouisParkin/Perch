@@ -381,16 +381,16 @@ func TestCursorRunnerRefusesNonRateStages(t *testing.T) {
 	}
 }
 
-func TestCursorRunnerRequiresBridgeURL(t *testing.T) {
-	runner := &cursorRunner{bridgeAuth: "k", token: "k"}
+func TestCursorRunnerRequiresConfigDirectoryToSpawn(t *testing.T) {
+	runner := &cursorRunner{token: "k"}
 	_, err := runner.Start(context.Background(), StageRequest{
 		Stage:     "rate",
 		Directory: t.TempDir(),
 		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
 		Prompt:    "Rate.",
 	})
-	if err == nil || !strings.Contains(err.Error(), "not connected") {
-		t.Fatalf("want missing bridge URL error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "ConfigDirectory") {
+		t.Fatalf("want ConfigDirectory error before spawn, got %v", err)
 	}
 }
 

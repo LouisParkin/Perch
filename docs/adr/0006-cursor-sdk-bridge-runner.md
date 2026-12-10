@@ -4,10 +4,12 @@ When `cloud.auth = "cursor-api-key"`, Perch runs Cloud Stages through a pinned `
 
 ## Consequences
 
-- Bridge archives are mirrored on a LouisParkin fork and SHA256-pinned per platform (ADR-0001). Exact tags only; bump after a passing `PERCH_LIVE_CURSOR=1` check. Startup fail-closes every Stage on a wrong archive digest, a ready line whose `schemaVersion` / transport / protocol are wrong, `GetVersion` protocol ≠ `sdk.v1` or a missing capability (e.g. `agent.create`), unauthorized `Me`, or a slot model (and `fast` when the slot sets it) missing from `ListModels`.
+- Bridge archives are SHA256-pinned per platform (ADR-0001). Exact tags only; bump after a passing `PERCH_LIVE_CURSOR=1` check. Startup fail-closes every Stage on a wrong archive digest, a ready line whose `schemaVersion` / transport / protocol are wrong, `GetVersion` protocol ≠ `sdk.v1` or a missing capability (e.g. `agent.create`), unauthorized `Me`, or a slot model (and `fast` when the slot sets it) missing from `ListModels`.
 - The child environment is built from scratch: `PATH`, `LANG`, `TERM`, `HOME=<per-Run>`, `TMPDIR=<per-Run>/tmp`, `CURSOR_API_KEY`, `CURSOR_SDK_CLIENT_LANGUAGE=go`. Parent `CURSOR_*`, `ANTHROPIC_*` and `CLAUDE*` never inherit.
 - Setting sources are `[USER]` only from that Perch-owned `HOME`. Skills are copied into `<HOME>/.cursor/skills/` from the pinned fork (ADR-0001); steering names bare Skill folder names.
 - The bridge has no system-prompt field, so Stage steering is a user-message preamble (ADR-0004 amendment). Outcome checks stay the enforcement.
 - No built-in `shell` in any Stage. Tool allow/deny is whole-tool only; later Stages that need Project commands use Perch-executed custom tools once the callback path is proven.
 - The Ledger prices `TokenUsage` at Cursor list rates (absolute cache prices). The spending-cap backstop is Perch calling `CancelRun` when cumulative per-turn usage crosses `MaxBudgetUSD`, returning `ErrBudgetStop` (overshoot up to one turn). `auto` / `auto-smart` slot models are rejected because they cannot be priced.
 - Local slots are unchanged: Claude Code pointed at colibri.
+
+Amendment (#98, 2026-12-09): until LouisParkin/sdk-bridge publishes mirrored release archives, Perch downloads the pinned tag from upstream `cursor/sdk-bridge` releases and verifies each platform SHA256 against the pin. The install marker records that upstream repository and download URL prefix, not the unpublished mirror. Switch the pin URL (and marker) to the LouisParkin mirror once it serves the same bytes.

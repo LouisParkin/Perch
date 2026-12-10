@@ -14,27 +14,30 @@ import (
 
 // BridgeRelease pins the Cursor SDK bridge the way ColibriRelease pins
 // colibri: a mirror URL prefix, a release tag, and per-platform archive
-// SHA256 digests (ADR-0001). Live download is not wired yet; startup still
-// fail-closes when a local archive does not match Assets.
+// SHA256 digests (ADR-0001). ensureBridge downloads and fail-closes when
+// the archive digest is not Assets[platform].
 type BridgeRelease struct {
 	URL    string
 	Tag    string
 	Assets map[string]string
 }
 
-const bridgeRepository = "LouisParkin/sdk-bridge"
+// bridgeRepository is the GitHub owner/name of the release Perch downloads.
+// The LouisParkin/sdk-bridge mirror is not published yet (ADR-0001/0006);
+// until it is, this is upstream cursor/sdk-bridge.
+const bridgeRepository = "cursor/sdk-bridge"
 
-// pinnedBridge is the exact bridge release Perch accepts. Digests are filled
-// when the LouisParkin mirror lands; an empty digest fails closed.
+// pinnedBridge is the exact bridge release Perch accepts. Digests match
+// upstream cursor/sdk-bridge v1.5.5 SHA256SUMS (unchanged bytes).
 var pinnedBridge = BridgeRelease{
-	URL: "https://github.com/LouisParkin/sdk-bridge/releases/download",
+	URL: "https://github.com/cursor/sdk-bridge/releases/download",
 	Tag: "v1.5.5",
 	Assets: map[string]string{
-		"linux-x64":    "",
-		"linux-arm64":  "",
-		"darwin-x64":   "",
-		"darwin-arm64": "",
-		"win32-x64":    "",
+		"linux-x64":    "585bb7988b44998d5f17a4aa74e7fb82ecced99da0bf3d462faae15d922d3620",
+		"linux-arm64":  "138f6a8856dc25311203527ab83f1575654b1c49fa1acb1fdda61b8b213ac8b6",
+		"darwin-x64":   "3843248aff6dac0331bdce4d139c77a5fb5dda553c811a99701f51446b77030e",
+		"darwin-arm64": "6894a4264f66ffb4828e5f713489f5535f9b9aa92c05f92a423da295dd31bf17",
+		"win32-x64":    "9278887a3ecff29e613ca46fde9f0f38fc0c5ce584f7586771f306383431ade2",
 	},
 }
 
@@ -101,6 +104,7 @@ type bridgeReady struct {
 	URL           string `json:"url"`
 	Host          string `json:"host"`
 	Port          int    `json:"port"`
+	AuthTokenFile string `json:"authTokenFile"`
 }
 
 // parseBridgeReadyLine parses "cursor-sdk-bridge ready {json}" and fail-closes
@@ -126,6 +130,9 @@ func parseBridgeReadyLine(line string) (bridgeReady, error) {
 	}
 	if ready.URL == "" {
 		return ready, fmt.Errorf("bridge ready line has no url")
+	}
+	if ready.AuthTokenFile == "" {
+		return ready, fmt.Errorf("bridge ready line has no authTokenFile")
 	}
 	return ready, nil
 }
