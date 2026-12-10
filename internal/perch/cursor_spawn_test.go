@@ -248,7 +248,9 @@ func TestCursorRunnerStopsBridgeAfterFailedCall(t *testing.T) {
 func cursorTestSkills(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	writeSkill(t, root, "mattpocock-skills", "grilling", "# grilling\n")
+	writeListedSkills(t, root, map[string]string{
+		"skills/productivity/grilling": "# grilling\n",
+	})
 	return root
 }
 
