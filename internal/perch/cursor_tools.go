@@ -73,6 +73,9 @@ func listenCursorToolHost(directory string, allowed []string, sel cursorToolSele
 	if err != nil {
 		return nil, err
 	}
+	if token == "" {
+		return nil, fmt.Errorf("tool callback auth token is empty")
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("listen tool callback: %w", err)
@@ -91,7 +94,10 @@ func listenCursorToolHost(directory string, allowed []string, sel cursorToolSele
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(cursorToolCallbackPath, host.handleCallCustomTool)
-	host.server = &http.Server{Handler: mux}
+	host.server = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 	go func() { _ = host.server.Serve(ln) }()
 	return host, nil
 }
@@ -281,9 +287,7 @@ func (h *cursorToolHost) runProjectCommand(ctx context.Context, args map[string]
 func (h *cursorToolHost) runGitStatus(ctx context.Context) (map[string]any, error) {
 	runCtx, cancel := context.WithTimeout(ctx, cursorProjectCommandTimeout)
 	defer cancel()
-	cmd := processCommand(runCtx, "git", "status")
-	cmd.Dir = h.dir
-	cmd.Env = projectEnvironment()
+	cmd := gitProcess(runCtx, h.dir, "status")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

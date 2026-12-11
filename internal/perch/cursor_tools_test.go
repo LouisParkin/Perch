@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCallCustomToolEchoRoundTrip(t *testing.T) {
@@ -370,4 +372,231 @@ func TestListenCursorToolHostEmptySelection(t *testing.T) {
 		host.Close()
 		t.Fatal("empty selection must skip the host")
 	}
+}
+
+func TestCallCustomToolRejectsUnselectedTools(t *testing.T) {
+	host, err := listenCursorToolHost(t.TempDir(), []string{"go test ./..."}, cursorToolSelection{echo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+
+	for _, name := range []string{"run_project_command", "git_status"} {
+		resp := postCallCustomTool(t, host, map[string]any{
+			"toolName": name,
+			"args":     map[string]any{"command": "go test ./..."},
+			"agentId":  "a",
+		}, host.auth)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			t.Fatalf("%s must fail when not selected: %s", name, body)
+		}
+	}
+}
+
+func TestRunProjectCommandDroppedWhenAllowlistEmpty(t *testing.T) {
+	host, err := listenCursorToolHost(t.TempDir(), nil, cursorToolSelection{runCommand: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != nil {
+		host.Close()
+		t.Fatal("run_project_command alone with empty allowlist must skip the host")
+	}
+	defs := cursorCustomToolDefs(cursorToolSelection{runCommand: true, echo: true}, nil)
+	if _, ok := defs["run_project_command"]; ok {
+		t.Fatalf("run_project_command must not appear with empty allowlist: %#v", defs)
+	}
+	if _, ok := defs["perch_echo"]; !ok {
+		t.Fatalf("want perch_echo kept: %#v", defs)
+	}
+
+	host, err = listenCursorToolHost(t.TempDir(), nil, cursorToolSelection{runCommand: true, echo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "run_project_command",
+		"args":     map[string]any{"command": "true"},
+		"agentId":  "a",
+	}, host.auth)
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("run_project_command must fail when allowlist was empty at listen")
+	}
+}
+
+func TestStartBridgeSessionRejectsEmptyToolCallbackAuth(t *testing.T) {
+	_, err := startBridgeSession(context.Background(), "/bin/true", t.TempDir(),
+		t.TempDir(), "", t.TempDir(), "api-key", "http://127.0.0.1:9", "")
+	if err == nil || !strings.Contains(err.Error(), "auth token is empty") {
+		t.Fatalf("want empty tool callback auth rejection, got %v", err)
+	}
+}
+
+func TestCallCustomToolRejectsMissingBearer(t *testing.T) {
+	host, err := listenCursorToolHost(t.TempDir(), nil, cursorToolSelection{echo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+
+	payload, err := json.Marshal(map[string]any{
+		"toolName": "perch_echo",
+		"args":     map[string]any{"ping": "x"},
+		"agentId":  "a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, host.baseURL+cursorToolCallbackPath, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("want 401 without Authorization, got %d", resp.StatusCode)
+	}
+}
+
+func TestGitStatusSkipsProjectFsmonitor(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	run("git", "init")
+	run("git", "config", "user.email", "t@example.com")
+	run("git", "config", "user.name", "t")
+	marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
+	script := filepath.Join(dir, "fsmonitor.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ran >> '"+marker+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run("git", "config", "core.fsmonitor", script)
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	host, err := listenCursorToolHost(dir, nil, cursorToolSelection{gitStatus: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "git_status",
+		"args":     map[string]any{},
+		"agentId":  "a",
+	}, host.auth)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		ran, _ := os.ReadFile(marker)
+		t.Fatalf("git_status must use gitProcess (core.fsmonitor=false); fsmonitor ran:\n%s", ran)
+	}
+}
+
+func toolCallbackURLFromArgs(t *testing.T, argsFile string) string {
+	t.Helper()
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(raw))
+	for i, f := range fields {
+		if f == "--tool-callback-url" && i+1 < len(fields) {
+			return fields[i+1]
+		}
+	}
+	t.Fatalf("no --tool-callback-url in %q", raw)
+	return ""
+}
+
+func assertToolHostClosed(t *testing.T, baseURL string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	var last error
+	for time.Now().Before(deadline) {
+		req, err := http.NewRequest(http.MethodPost, baseURL+cursorToolCallbackPath, bytes.NewReader([]byte(`{}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{Timeout: 100 * time.Millisecond}
+		resp, err := client.Do(req)
+		if err != nil {
+			return
+		}
+		resp.Body.Close()
+		last = fmt.Errorf("host still answering with %d", resp.StatusCode)
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("tool host still listening at %s: %v", baseURL, last)
+}
+
+func TestToolHostClosedAfterSuccessfulStop(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.requireBridgeAuth = "spawn-bearer"
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	home := t.TempDir()
+	argsFile := filepath.Join(home, "bridge.args")
+	binary := writeFakeBridgeScriptRecordingArgs(t, srv.URL, "spawn-bearer", argsFile)
+	runner := &cursorRunner{
+		token:        "api-key",
+		bridgeBinary: binary,
+		customTools:  cursorToolSelection{echo: true},
+	}
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "rate",
+		Directory:       t.TempDir(),
+		ConfigDirectory: home,
+		SkillsDirectory: cursorTestSkills(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:          "Rate.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBridgeProcessStopped(t, home)
+	assertToolHostClosed(t, toolCallbackURLFromArgs(t, argsFile))
+}
+
+func TestToolHostClosedWhenSpawnFails(t *testing.T) {
+	home := t.TempDir()
+	argsFile := filepath.Join(home, "bridge.args")
+	binary := writeFakeBridgeScriptRecordingArgs(t, "http://127.0.0.1:9", "", argsFile)
+	runner := &cursorRunner{
+		token:        "api-key",
+		bridgeBinary: binary,
+		customTools:  cursorToolSelection{echo: true},
+	}
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "rate",
+		Directory:       t.TempDir(),
+		ConfigDirectory: home,
+		SkillsDirectory: cursorTestSkills(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:          "Rate.",
+	})
+	if err == nil || !strings.Contains(err.Error(), "auth token file is empty") {
+		t.Fatalf("want empty bridge auth failure, got %v", err)
+	}
+	assertToolHostClosed(t, toolCallbackURLFromArgs(t, argsFile))
 }
