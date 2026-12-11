@@ -95,6 +95,9 @@ func cursorHookGuard(home string, event map[string]any) (string, error) {
 		return "allow", nil
 	}
 	for _, path := range paths {
+		if homePathLiteral(path) {
+			return "deny", nil
+		}
 		resolved, err := resolveHookPath(worktree, cwd, path)
 		if err != nil {
 			return "deny", err
@@ -112,8 +115,16 @@ func cursorHookGuard(home string, event map[string]any) (string, error) {
 	return "allow", nil
 }
 
+// contentToolInputKeys are Edit/Write-style fields that hold file contents, not paths.
+// "pattern" is special: Glob puts path globs there, so absolute / ~ / .. values still count.
+var contentToolInputKeys = map[string]bool{
+	"old_string": true, "new_string": true, "oldString": true, "newString": true,
+	"contents": true, "content": true, "text": true, "command": true, "pattern": true,
+}
+
 // hookEventPaths collects every path-like string from top-level path fields and
-// from tool_input. Unknown field names still count when the value looks like a path.
+// from tool_input. Content fields are skipped so Edit text starting with "/" is not a path,
+// except pattern values that are absolute, home literals, or contain "..".
 func hookEventPaths(event map[string]any) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -130,23 +141,41 @@ func hookEventPaths(event map[string]any) []string {
 		}
 	}
 	if input, ok := event["tool_input"].(map[string]any); ok {
-		for _, v := range input {
-			if s, ok := v.(string); ok {
-				add(s)
+		for key, v := range input {
+			s, ok := v.(string)
+			if !ok {
+				continue
 			}
+			if contentToolInputKeys[key] {
+				if key == "pattern" && pathLikeOutsideHint(s) {
+					add(s)
+				}
+				continue
+			}
+			add(s)
 		}
 	}
 	return out
+}
+
+// pathLikeOutsideHint is true for values that should be path-checked even in
+// content-ish fields (Glob's pattern): absolute paths, ~ home, or parent traversal.
+func pathLikeOutsideHint(s string) bool {
+	return homePathLiteral(s) || filepath.IsAbs(s) || strings.Contains(s, "..")
 }
 
 func isPathLike(s string) bool {
 	if s == "" {
 		return false
 	}
-	if filepath.IsAbs(s) {
+	if homePathLiteral(s) || filepath.IsAbs(s) {
 		return true
 	}
 	return strings.ContainsAny(s, `/\`)
+}
+
+func homePathLiteral(s string) bool {
+	return s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`)
 }
 
 func resolveHookPath(worktree, cwd, path string) (string, error) {

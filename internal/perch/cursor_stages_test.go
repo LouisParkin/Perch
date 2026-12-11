@@ -3,6 +3,7 @@ package perch
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,27 +14,77 @@ import (
 )
 
 func TestSupportedCursorStage(t *testing.T) {
-	if err := supportedCursorStage("rate"); err != nil {
-		t.Fatal(err)
-	}
-	if err := supportedCursorStage("spec"); err != nil {
-		t.Fatal(err)
-	}
-	if err := supportedCursorStage("grill"); err == nil {
-		t.Fatal("grill must stay locked")
+	for _, stage := range []string{"rate", "spec", "grill", "plan"} {
+		if err := supportedCursorStage(stage); err != nil {
+			t.Fatalf("%s: %v", stage, err)
+		}
 	}
 	if err := supportedCursorStage("implement"); err == nil {
 		t.Fatal("implement must stay locked")
 	}
+	if err := supportedCursorStage("fix"); err == nil {
+		t.Fatal("fix must stay locked")
+	}
 }
 
 func TestCursorSteeringUsesBareSkillNames(t *testing.T) {
-	got := cursorSteering("spec")
-	if strings.Contains(got, "mattpocock-skills:") {
-		t.Fatalf("Cursor steering must use bare Skill names, got %q", got)
+	for _, stage := range []string{"spec", "grill", "plan"} {
+		got := cursorSteering(stage)
+		if strings.Contains(got, "mattpocock-skills:") {
+			t.Fatalf("%s: Cursor steering must use bare Skill names, got %q", stage, got)
+		}
 	}
-	if !strings.Contains(got, "to-spec") {
-		t.Fatalf("want to-spec in steering, got %q", got)
+	if !strings.Contains(cursorSteering("spec"), "to-spec") {
+		t.Fatal("want to-spec in spec steering")
+	}
+	if !strings.Contains(cursorSteering("grill"), "grilling") {
+		t.Fatal("want grilling in grill steering")
+	}
+	if !strings.Contains(cursorSteering("plan"), "to-tickets") {
+		t.Fatal("want to-tickets in plan steering")
+	}
+}
+
+func TestGrillAndPlanCreateAgentTools(t *testing.T) {
+	for _, stage := range []string{"grill", "plan"} {
+		t.Run(stage, func(t *testing.T) {
+			var received json.RawMessage
+			bridge := newFakeBridge(t)
+			bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+			srv := httptest.NewServer(&captureHandler{bridge: bridge, captured: &received})
+			defer srv.Close()
+			runner := fakeCursor(srv.URL, "k", "k")
+			_, err := runner.Start(context.Background(), StageRequest{
+				Stage:           stage,
+				Directory:       t.TempDir(),
+				ConfigDirectory: t.TempDir(),
+				SkillsDirectory: writeMinimalSkillsPin(t),
+				Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+				Prompt:          stage + " prompt",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body struct {
+				Options struct {
+					Tools struct {
+						Names []string `json:"names"`
+					} `json:"tools"`
+				} `json:"options"`
+			}
+			if err := json.Unmarshal(received, &body); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"read", "grep", "glob", "ls", "edit"}
+			if len(body.Options.Tools.Names) != len(want) {
+				t.Fatalf("tools: got %v", body.Options.Tools.Names)
+			}
+			for i, name := range want {
+				if body.Options.Tools.Names[i] != name {
+					t.Fatalf("tools[%d]=%q", i, body.Options.Tools.Names[i])
+				}
+			}
+		})
 	}
 }
 
@@ -258,6 +309,10 @@ func TestCursorHookGuardDeniesUnknownPathFieldsAndNestedSecrets(t *testing.T) {
 		{"target_file outside", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"target_file": "/etc/passwd"}}, "deny"},
 		{"target_directory outside", map[string]any{"tool_name": "Grep", "tool_input": map[string]any{"target_directory": "/home"}}, "deny"},
 		{"glob_pattern outside", map[string]any{"tool_name": "Glob", "tool_input": map[string]any{"glob_pattern": "/home/**/id_*"}}, "deny"},
+		{"pattern abs glob", map[string]any{"tool_name": "Glob", "tool_input": map[string]any{"pattern": "/home/**/id_*"}}, "deny"},
+		{"pattern parent glob", map[string]any{"tool_name": "Glob", "tool_input": map[string]any{"pattern": "../../../**/*.pem"}}, "deny"},
+		{"pattern tilde glob", map[string]any{"tool_name": "Glob", "tool_input": map[string]any{"pattern": "~/.ssh/*"}}, "deny"},
+		{"grep relative pattern ok", map[string]any{"tool_name": "Grep", "tool_input": map[string]any{"pattern": "package main", "path": inside}}, "allow"},
 		{"symlink to outside", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"path": link}}, "deny"},
 		{"nested .git", map[string]any{"tool_name": "Edit", "tool_input": map[string]any{"path": nestedGit}}, "deny"},
 		{"nested .ssh", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"path": nestedSSH}}, "deny"},
@@ -327,6 +382,11 @@ func TestCursorHookGuardAllowsPerchWorktreeLayout(t *testing.T) {
 		{"nested git still denied", map[string]any{"tool_input": map[string]any{"path": filepath.Join(worktree, ".git", "config")}}, "deny"},
 		{"outside still denied", map[string]any{"tool_input": map[string]any{"target_file": "/etc/passwd"}}, "deny"},
 		{"env file denied", map[string]any{"tool_input": map[string]any{"path": filepath.Join(worktree, ".env.local")}}, "deny"},
+		{"edit old_string slash not a path", map[string]any{"tool_input": map[string]any{
+			"path": filepath.Join(worktree, "README.md"), "old_string": "// copyright", "new_string": "// (c)",
+		}}, "allow"},
+		{"tilde home denied", map[string]any{"tool_input": map[string]any{"path": "~/.cursor/auth"}}, "deny"},
+		{"tilde tmp token denied", map[string]any{"tool_input": map[string]any{"path": "~/tmp/token"}}, "deny"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if strings.Contains(tt.name, "git") {
@@ -350,6 +410,34 @@ func TestCursorHookGuardAllowsPerchWorktreeLayout(t *testing.T) {
 				t.Fatalf("got %q, want %q", perm, tt.want)
 			}
 		})
+	}
+}
+
+func TestCursorHookGuardTildeDenyIsNecessary(t *testing.T) {
+	// Without homePathLiteral, ~/tmp/token joins under the worktree as a
+	// literal "~" segment and would be allowed. This case must stay denied.
+	home := t.TempDir()
+	worktree := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".cursor", "perch-worktree"), []byte(worktree), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !homePathLiteral("~/tmp/token") {
+		t.Fatal("~/tmp/token must be a homePathLiteral")
+	}
+	perm, err := cursorHookGuard(home, map[string]any{"tool_input": map[string]any{"path": "~/tmp/token"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm != "deny" {
+		t.Fatalf("got %q, want deny", perm)
+	}
+	// Joining without the tilde rule would land inside the worktree.
+	joined := filepath.Join(worktree, "~/tmp/token")
+	if !pathInside(worktree, filepath.Clean(joined)) {
+		t.Fatal("sanity: literal ~ join stays inside worktree")
 	}
 }
 
@@ -417,15 +505,24 @@ func writeMinimalSkillsPin(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(root, ".claude-plugin"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"skills":["skills/to-spec"]}`
-	if err := os.WriteFile(filepath.Join(root, ".claude-plugin", "plugin.json"), []byte(manifest), 0600); err != nil {
+	names := []string{"to-spec", "to-tickets", "grill-with-docs", "grilling", "domain-modeling"}
+	var listed []string
+	for _, name := range names {
+		listed = append(listed, "skills/"+name)
+		skill := filepath.Join(root, "skills", name)
+		if err := os.MkdirAll(skill, 0700); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf("---\nname: %s\n---\n# %s\n", name, name)
+		if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest, err := json.Marshal(map[string]any{"skills": listed})
+	if err != nil {
 		t.Fatal(err)
 	}
-	skill := filepath.Join(root, "skills", "to-spec")
-	if err := os.MkdirAll(skill, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: to-spec\n---\n# to-spec\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".claude-plugin", "plugin.json"), manifest, 0600); err != nil {
 		t.Fatal(err)
 	}
 	return root

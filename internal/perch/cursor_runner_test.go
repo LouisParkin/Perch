@@ -400,8 +400,12 @@ func TestCursorRunnerRefusesLockedStages(t *testing.T) {
 		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
 		Prompt:    "Implement.",
 	})
-	if err == nil || !strings.Contains(err.Error(), "rate and spec") {
-		t.Fatalf("want rate+spec gate refusal, got %v", err)
+	if err == nil {
+		t.Fatal("want locked-stage refusal")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "later slices") || !strings.Contains(msg, "grill") || !strings.Contains(msg, "plan") {
+		t.Fatalf("want gate naming unlocked Stages, got %v", err)
 	}
 }
 
