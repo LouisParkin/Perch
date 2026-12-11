@@ -10,9 +10,13 @@ type cursorStageProfile struct {
 	tools []string
 }
 
+var designCursorTools = []string{"read", "grep", "glob", "ls", "edit"}
+
 var cursorStages = map[string]cursorStageProfile{
-	"rate": {tools: nil},
-	"spec": {tools: []string{"read", "grep", "glob", "ls", "edit"}},
+	"rate":  {tools: nil},
+	"spec":  {tools: designCursorTools},
+	"grill": {tools: designCursorTools},
+	"plan":  {tools: designCursorTools},
 }
 
 // supportedCursorStage refuses Stages not yet unlocked on the Cursor backend.
@@ -20,7 +24,7 @@ func supportedCursorStage(stage string) error {
 	if _, ok := cursorStages[stage]; ok {
 		return nil
 	}
-	return fmt.Errorf("cursor backend supports only the rate and spec Stages until later slices land; got %q", stage)
+	return fmt.Errorf("cursor backend supports only the rate, spec, grill and plan Stages until later slices land; got %q", stage)
 }
 
 // cursorSteering is Stage steering with bare Skill folder names (no plugin namespace).
