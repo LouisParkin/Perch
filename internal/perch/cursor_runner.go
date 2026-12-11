@@ -42,16 +42,17 @@ type cursorRunner struct {
 
 // bridgeProcessCommand builds the production child process for the pinned
 // bridge binary. Its Env is exactly bridgeEnv(...).
-func bridgeProcessCommand(ctx context.Context, binary, workspace, stateRoot, home, tmpdir, apiKey string, baseEnviron []string) *exec.Cmd {
-	cmd := processCommand(ctx, binary, bridgeCommandArgs(workspace, stateRoot)...)
+func bridgeProcessCommand(ctx context.Context, binary, workspace, stateRoot, jsonlRoot, home, tmpdir, apiKey string, baseEnviron []string) *exec.Cmd {
+	cmd := processCommand(ctx, binary, bridgeCommandArgs(workspace, stateRoot, jsonlRoot)...)
 	cmd.Env = bridgeEnv(baseEnviron, home, tmpdir, apiKey)
 	return cmd
 }
 
-// cursorStart runs a single-turn rate Stage: CreateAgent, Send with preamble,
-// parse the stream, and return the Turn.
 func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, error) {
-	if err := r.requireRate(request); err != nil {
+	if err := supportedCursorStage(request.Stage); err != nil {
+		return Turn{}, err
+	}
+	if err := prepareCursorHOME(request); err != nil {
 		return Turn{}, err
 	}
 	bridge, err := r.connect(ctx, request)
@@ -61,7 +62,6 @@ func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, e
 	if bridge != nil {
 		defer bridge.Stop(context.Background())
 	}
-	stage := stageRunners[request.Stage]
 
 	if !r.skipStartupProbe {
 		if err := wrapCursorPoolError(probeBridgeStartup(ctx, r, r.token, []CloudSlotConfig{request.Cloud})); err != nil {
@@ -75,8 +75,8 @@ func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, e
 	}
 
 	prompt := request.Prompt
-	if stage.steering != "" {
-		prompt = "<perch-steering>\n" + stage.steering + "\n</perch-steering>\n\n" + prompt
+	if steering := cursorSteering(request.Stage); steering != "" {
+		prompt = "<perch-steering>\n" + steering + "\n</perch-steering>\n\n" + prompt
 	}
 
 	turn, err := r.send(ctx, agentID, prompt, request)
@@ -89,7 +89,13 @@ func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, e
 }
 
 func (r *cursorRunner) Continue(ctx context.Context, request StageRequest, session, answer string) (Turn, error) {
-	if err := r.requireRate(request); err != nil {
+	if err := supportedCursorStage(request.Stage); err != nil {
+		return Turn{}, err
+	}
+	if session == "" {
+		return Turn{}, fmt.Errorf("cannot continue without a session ID")
+	}
+	if err := prepareCursorHOME(request); err != nil {
 		return Turn{}, err
 	}
 	bridge, err := r.connect(ctx, request)
@@ -99,8 +105,8 @@ func (r *cursorRunner) Continue(ctx context.Context, request StageRequest, sessi
 	if bridge != nil {
 		defer bridge.Stop(context.Background())
 	}
-	if session == "" {
-		return Turn{}, fmt.Errorf("cannot continue without a session ID")
+	if err := r.resumeAgent(ctx, session, request); err != nil {
+		return Turn{}, wrapCursorPoolError(fmt.Errorf("cursor ResumeAgent: %w", err))
 	}
 	turn, err := r.send(ctx, session, answer, request)
 	if err != nil {
@@ -123,12 +129,6 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 		return nil, fmt.Errorf("cursor bridge needs ConfigDirectory for HOME and state")
 	}
 	home := request.ConfigDirectory
-	if err := materializeCursorSkills(request.SkillsDirectory, home); err != nil {
-		return nil, err
-	}
-	if err := requireCursorSkills(home, stageRunners[request.Stage].requiredSkills); err != nil {
-		return nil, err
-	}
 	binary := r.bridgeBinary
 	if binary == "" {
 		var err error
@@ -138,7 +138,8 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 		}
 	}
 	stateRoot := filepath.Join(home, "state")
-	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, home, r.token)
+	jsonlRoot := filepath.Join(stateRoot, "jsonl")
+	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, jsonlRoot, home, r.token)
 	if err != nil {
 		return nil, err
 	}
@@ -147,42 +148,16 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 	return session, nil
 }
 
-// requireRate refuses Stages other than rate until custom tools land (#98).
-func (r *cursorRunner) requireRate(request StageRequest) error {
-	if request.Stage == "rate" {
-		return nil
-	}
-	return fmt.Errorf("cursor backend supports only the rate Stage until custom tools land; got %q", request.Stage)
-}
-
 func (r *cursorRunner) createAgent(ctx context.Context, request StageRequest) (string, error) {
-	// Wire shape matches the spike (CreateAgent options): local.cwd[], tools.names,
-	// disallowedTools, apiKey and model all under options.
-	body := map[string]any{
-		"options": map[string]any{
-			"apiKey": r.token,
-			"model":  r.modelSpec(request),
-			"local": map[string]any{
-				"cwd":            []string{request.Directory},
-				"settingSources": []string{"SETTING_SOURCE_USER"},
-			},
-			"tools": map[string]any{
-				"names": []string{},
-			},
-			"disallowedTools": cursorDisallowedTools(),
-		},
-	}
-
+	body := map[string]any{"options": r.agentOptions(request)}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return "", err
 	}
-
 	resp, err := r.connectUnary(ctx, "/sdk.v1.SdkAgentService/CreateAgent", data)
 	if err != nil {
 		return "", err
 	}
-
 	var result struct {
 		AgentID string `json:"agentId"`
 	}
@@ -193,6 +168,19 @@ func (r *cursorRunner) createAgent(ctx context.Context, request StageRequest) (s
 		return "", fmt.Errorf("CreateAgent returned no agent ID")
 	}
 	return result.AgentID, nil
+}
+
+func (r *cursorRunner) resumeAgent(ctx context.Context, agentID string, request StageRequest) error {
+	body := map[string]any{
+		"agentId": agentID,
+		"options": r.agentOptions(request),
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	_, err = r.connectUnary(ctx, "/sdk.v1.SdkAgentService/ResumeAgent", data)
+	return err
 }
 
 func (r *cursorRunner) send(ctx context.Context, agentID, message string, request StageRequest) (Turn, error) {

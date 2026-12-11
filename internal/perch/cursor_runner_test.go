@@ -69,9 +69,33 @@ func (b *fakeBridge) handler() http.Handler {
 	mux.HandleFunc("/sdk.v1.SdkCursorService/Me", b.handleMe)
 	mux.HandleFunc("/sdk.v1.SdkCursorService/ListModels", b.handleListModels)
 	mux.HandleFunc("/sdk.v1.SdkAgentService/CreateAgent", b.handleCreateAgent)
+	mux.HandleFunc("/sdk.v1.SdkAgentService/ResumeAgent", b.handleResumeAgentHTTP)
 	mux.HandleFunc("/sdk.v1.SdkAgentService/Send", b.handleSend)
 	mux.HandleFunc("/sdk.v1.SdkAgentService/CancelRun", b.handleCancelRun)
 	return mux
+}
+
+func (b *fakeBridge) handleResumeAgentHTTP(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	b.handleResumeAgent(w, r, raw)
+}
+
+func (b *fakeBridge) handleResumeAgent(w http.ResponseWriter, r *http.Request, body []byte) {
+	if !b.checkBridgeAuth(w, r) {
+		return
+	}
+	if !b.checkAPIKey(w, body) {
+		return
+	}
+	var req struct {
+		AgentID string `json:"agentId"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.AgentID == "" {
+		http.Error(w, "bad ResumeAgent body", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"agentId": req.AgentID})
 }
 
 func (b *fakeBridge) handleGetVersion(w http.ResponseWriter, r *http.Request) {
@@ -368,7 +392,7 @@ func TestCursorRunnerErrorStatusReturnsError(t *testing.T) {
 	}
 }
 
-func TestCursorRunnerRefusesNonRateStages(t *testing.T) {
+func TestCursorRunnerRefusesLockedStages(t *testing.T) {
 	runner := &cursorRunner{baseURL: "http://127.0.0.1:1", bridgeAuth: "k", token: "k"}
 	_, err := runner.Start(context.Background(), StageRequest{
 		Stage:     "implement",
@@ -376,8 +400,8 @@ func TestCursorRunnerRefusesNonRateStages(t *testing.T) {
 		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
 		Prompt:    "Implement.",
 	})
-	if err == nil || !strings.Contains(err.Error(), "only the rate Stage") {
-		t.Fatalf("want rate-only refusal, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "rate and spec") {
+		t.Fatalf("want rate+spec gate refusal, got %v", err)
 	}
 }
 

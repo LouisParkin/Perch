@@ -60,7 +60,7 @@ func TestStartBridgeSessionReadsBearerFromAuthTokenFile(t *testing.T) {
 	home := t.TempDir()
 	binary := writeFakeBridgeScript(t, "http://127.0.0.1:9", "spawn-bearer")
 	session, err := startBridgeSession(context.Background(), binary, t.TempDir(),
-		filepath.Join(home, "state"), home, "api-key")
+		filepath.Join(home, "state"), filepath.Join(home, "state", "jsonl"), home, "api-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestStartBridgeSessionRejectsEmptyAuthTokenFile(t *testing.T) {
 	home := t.TempDir()
 	binary := writeFakeBridgeScript(t, "http://127.0.0.1:9", "")
 	_, err := startBridgeSession(context.Background(), binary, t.TempDir(),
-		filepath.Join(home, "state"), home, "api-key")
+		filepath.Join(home, "state"), filepath.Join(home, "state", "jsonl"), home, "api-key")
 	if err == nil || !strings.Contains(err.Error(), "auth token file is empty") {
 		t.Fatalf("want empty token failure, got %v", err)
 	}

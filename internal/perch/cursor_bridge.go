@@ -169,9 +169,14 @@ func bridgeEnv(baseEnviron []string, home, tmpdir, apiKey string) []string {
 }
 
 // bridgeCommandArgs are the production CLI args for a bridge child. Env must
-// come from bridgeEnv.
-func bridgeCommandArgs(workspace, stateRoot string) []string {
-	return []string{"--workspace", workspace, "--state-root", stateRoot}
+// come from bridgeEnv. jsonlRoot enables ResumeAgent across bridge restarts.
+func bridgeCommandArgs(workspace, stateRoot, jsonlRoot string) []string {
+	args := []string{"--workspace", workspace, "--state-root", stateRoot}
+	if jsonlRoot != "" {
+		store, _ := json.Marshal(map[string]any{"type": "jsonl", "rootDir": jsonlRoot})
+		args = append(args, "--local-store", string(store))
+	}
+	return args
 }
 
 // bridgeRPC is the narrow probe surface Start uses before CreateAgent.

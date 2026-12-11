@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,18 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	}
 	if len(args) == 1 && args[0] == bedrockCheckCommand {
 		return checkBedrockHere(ctx)
+	}
+	if len(args) == 2 && args[0] == cursorHookSubcommand && args[1] == cursorHookGuardName {
+		stdin, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+		out, err := runCursorHookGuard(os.Getenv("HOME"), stdin)
+		if err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(append(out, '\n'))
+		return err
 	}
 	feature := len(args) == 2 && args[0] == "feature" && strings.TrimSpace(args[1]) != ""
 	resume := len(args) >= 1 && len(args) <= 2 && args[0] == "resume"
