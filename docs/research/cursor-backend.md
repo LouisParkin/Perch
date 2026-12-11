@@ -308,7 +308,7 @@ Three designs under CONTRIBUTING step 2: smallest `StageRunner`-only blob; calle
 
 ### Spike results (2026-12-08)
 
-Fixtures and conclusions: [`testdata/fixtures/cursor-spike/FINDINGS.md`](../../testdata/fixtures/cursor-spike/FINDINGS.md). Custom-tool callbacks remain open; sandbox needs a `cursorsandbox` helper on this host.
+Fixtures and conclusions: [`testdata/fixtures/cursor-spike/FINDINGS.md`](../../testdata/fixtures/cursor-spike/FINDINGS.md). Custom-tool host is implemented (loopback CallCustomTool + Bearer); live round-trip still needs spend go-ahead. Sandbox needs a `cursorsandbox` helper on this host.
 
 ### Thin first slice
 

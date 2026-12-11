@@ -39,16 +39,18 @@ func (r *cursorRunner) agentOptions(request StageRequest) map[string]any {
 	if names == nil {
 		names = []string{}
 	}
+	local := map[string]any{
+		"cwd":            []string{request.Directory},
+		"settingSources": []string{"SETTING_SOURCE_USER"},
+	}
+	if defs := cursorCustomToolDefs(r.toolSelection(request), request.AllowedCommands); len(defs) > 0 {
+		local["customTools"] = defs
+	}
 	return map[string]any{
-		"apiKey": r.token,
-		"model":  r.modelSpec(request),
-		"local": map[string]any{
-			"cwd":            []string{request.Directory},
-			"settingSources": []string{"SETTING_SOURCE_USER"},
-		},
-		"tools": map[string]any{
-			"names": names,
-		},
+		"apiKey":          r.token,
+		"model":           r.modelSpec(request),
+		"local":           local,
+		"tools":           map[string]any{"names": names},
 		"disallowedTools": cursorDisallowedTools(),
 	}
 }
