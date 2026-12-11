@@ -292,6 +292,67 @@ func TestCursorHookGuardDeniesUnknownPathFieldsAndNestedSecrets(t *testing.T) {
 	}
 }
 
+func TestCursorHookGuardAllowsPerchWorktreeLayout(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	worktree := filepath.Join(project, ".perch", "worktrees", "feat-slug")
+	if err := os.MkdirAll(worktree, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".cursor", "perch-worktree"), []byte(worktree), 0600); err != nil {
+		t.Fatal(err)
+	}
+	readme := filepath.Join(worktree, "README.md")
+	if err := os.WriteFile(readme, []byte("# hi\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec := filepath.Join(worktree, ".scratch", "x", "spec.md")
+	if err := os.MkdirAll(filepath.Dir(spec), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spec, []byte("# Spec\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name  string
+		event map[string]any
+		want  string
+	}{
+		{"readme abs", map[string]any{"tool_input": map[string]any{"path": readme}}, "allow"},
+		{"readme relative", map[string]any{"cwd": worktree, "tool_input": map[string]any{"path": "./README.md"}}, "allow"},
+		{"spec.md", map[string]any{"tool_input": map[string]any{"path": spec}}, "allow"},
+		{"nested git still denied", map[string]any{"tool_input": map[string]any{"path": filepath.Join(worktree, ".git", "config")}}, "deny"},
+		{"outside still denied", map[string]any{"tool_input": map[string]any{"target_file": "/etc/passwd"}}, "deny"},
+		{"env file denied", map[string]any{"tool_input": map[string]any{"path": filepath.Join(worktree, ".env.local")}}, "deny"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if strings.Contains(tt.name, "git") {
+				if err := os.MkdirAll(filepath.Join(worktree, ".git"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(worktree, ".git", "config"), []byte("x"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.Contains(tt.name, "env") {
+				if err := os.WriteFile(filepath.Join(worktree, ".env.local"), []byte("S=1"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			perm, err := cursorHookGuard(home, tt.event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if perm != tt.want {
+				t.Fatalf("got %q, want %q", perm, tt.want)
+			}
+		})
+	}
+}
+
 func TestCursorHookGuardFailsClosed(t *testing.T) {
 	home := t.TempDir()
 	worktree := t.TempDir()

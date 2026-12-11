@@ -102,9 +102,8 @@ func cursorHookGuard(home string, event map[string]any) (string, error) {
 		if !pathInside(worktree, resolved) {
 			return "deny", nil
 		}
-		if deniedPathSegments(resolved) {
-			return "deny", nil
-		}
+		// Deny secret names only on the path relative to the worktree. Checking
+		// the absolute path would deny every file under <project>/.perch/worktrees/.
 		rel, err := filepath.Rel(worktree, resolved)
 		if err != nil || deniedPathSegments(rel) {
 			return "deny", nil
