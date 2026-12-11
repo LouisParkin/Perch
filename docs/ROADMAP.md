@@ -10,7 +10,7 @@ Where Perch stands and what comes next, in order. Update this file in the same p
   - pull-request CI (#86);
   - four safety fixes: git hooks (#84), PR mentions (#85), `.perch.toml` trust (#78), and the external endpoint's model check (#79).
 - **Live check:** the paid live check passed on the released commit.
-- **Open work:** #101 and #102 are merged. #98 Cursor: rate (#104), live auth (#105), bridge spawn (#106), Skills HOME (#107), init credentials (#108), and purpose pools landed; remaining Stages need custom-tool callbacks. Copilot CLI stays the reviewer.
+- **Open work:** #101 and #102 are merged. #98 Cursor: rate through purpose pools and `spec` (ResumeAgent + hooks) landed; grill/plan next, then custom-tool callbacks before implement. Copilot CLI stays the reviewer.
 - **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). The Local path is unchanged.
 
 ## Next, in order
@@ -30,7 +30,8 @@ Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner
 - **Bridge spawn (2026-12-09):** pinned SHA256 digests, colibri-shaped install under `XDG_DATA_HOME`, per-Stage child process, ready-line URL + `authTokenFile` Bearer. Downloads use upstream `cursor/sdk-bridge` until the LouisParkin mirror serves the same bytes (#106).
 - **Skills HOME (2026-12-10):** on Cursor attach, flatten-copy Skills listed in `.claude-plugin/plugin.json` into `<ConfigDirectory>/.cursor/skills/<name>/` and presence-check `requiredSkills`.
 - **Init credentials (2026-12-10):** `perch init` for `cursor-api-key` installs the pinned bridge if needed, then `Me` + `ListModels` (slot models fail-closed), same probe as Stage start.
-- **Purpose pools (2026-12-11):** for `cursor-api-key`, each Cloud slot may list ordered `models`; sticky-until-fail advances only on hard provider/limit signals and persists the index in `runState`. Exhausted pools fail closed. Suggested pools are docs/init hints only. **Next:** remaining Stages (`spec` blocked on custom-tool callbacks).
+- **Purpose pools (2026-12-11):** for `cursor-api-key`, each Cloud slot may list ordered `models`; sticky-until-fail advances only on hard provider/limit signals and persists the index in `runState`. Exhausted pools fail closed. Suggested pools are docs/init hints only.
+- **Spec Stage (2026-12-11):** Cursor unlocks `spec` with built-in tools, fail-closed USER hooks (`perch hook cursor-guard`), JSONL store, and `ResumeAgent` on `Continue`. Bare Skill names in Cursor steering. **Next:** `grill`, then `plan`; custom-tool callbacks before implement/fix/review.
 - **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
 
 ### 2. More Workflows: a grilling round, then the build
@@ -78,6 +79,7 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 
 - `perch init` with `cloud.auth = "cursor-api-key"` installs the pinned `cursor-sdk-bridge` if needed and verifies the API key with `Me` / `ListModels` (configured slot models fail closed).
 - Cursor Cloud slots accept an ordered `models` list (sticky-until-fail purpose pools); bare `model` stays a one-element pool. Hard provider/limit failures advance within the slot; exhausted pools fail closed. The Ledger prices the sticky head that ran.
+- Cursor Cloud runs the `spec` Stage (built-in tools + fail-closed USER hooks + `ResumeAgent` on continue). Keep `spec` out of a tagged release until a live deny-probe check passes. `grill` / `plan` / implement remain locked until later slices.
 
 Add a line here, under the release-note section it belongs in, whenever a merged pull request changes behaviour a user would notice.
 

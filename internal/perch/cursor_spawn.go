@@ -171,17 +171,20 @@ func bridgeVerified(dir string, pin BridgeRelease, platform, wantSHA string) boo
 
 // startBridgeSession spawns binary, waits for a valid ready line, and reads
 // the Connect bearer from authTokenFile.
-func startBridgeSession(ctx context.Context, binary, workspace, stateRoot, home, apiKey string) (*bridgeSession, error) {
+func startBridgeSession(ctx context.Context, binary, workspace, stateRoot, jsonlRoot, home, apiKey string) (*bridgeSession, error) {
 	if binary == "" {
 		return nil, fmt.Errorf("cursor-sdk-bridge binary path is empty")
 	}
 	tmpdir := filepath.Join(home, "tmp")
-	for _, dir := range []string{home, tmpdir, stateRoot} {
+	for _, dir := range []string{home, tmpdir, stateRoot, jsonlRoot} {
+		if dir == "" {
+			continue
+		}
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
 	}
-	cmd := bridgeProcessCommand(ctx, binary, workspace, stateRoot, home, tmpdir, apiKey, os.Environ())
+	cmd := bridgeProcessCommand(ctx, binary, workspace, stateRoot, jsonlRoot, home, tmpdir, apiKey, os.Environ())
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return nil, err

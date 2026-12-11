@@ -1,0 +1,50 @@
+package perch
+
+import (
+	"fmt"
+	"strings"
+)
+
+// cursorStageProfile is the Cursor-native tool policy for one Stage.
+type cursorStageProfile struct {
+	tools []string
+}
+
+var cursorStages = map[string]cursorStageProfile{
+	"rate": {tools: nil},
+	"spec": {tools: []string{"read", "grep", "glob", "ls", "edit"}},
+}
+
+// supportedCursorStage refuses Stages not yet unlocked on the Cursor backend.
+func supportedCursorStage(stage string) error {
+	if _, ok := cursorStages[stage]; ok {
+		return nil
+	}
+	return fmt.Errorf("cursor backend supports only the rate and spec Stages until later slices land; got %q", stage)
+}
+
+// cursorSteering is Stage steering with bare Skill folder names (no plugin namespace).
+func cursorSteering(stage string) string {
+	s := stageRunners[stage].steering
+	return strings.ReplaceAll(s, "mattpocock-skills:", "")
+}
+
+func (r *cursorRunner) agentOptions(request StageRequest) map[string]any {
+	profile := cursorStages[request.Stage]
+	names := profile.tools
+	if names == nil {
+		names = []string{}
+	}
+	return map[string]any{
+		"apiKey": r.token,
+		"model":  r.modelSpec(request),
+		"local": map[string]any{
+			"cwd":            []string{request.Directory},
+			"settingSources": []string{"SETTING_SOURCE_USER"},
+		},
+		"tools": map[string]any{
+			"names": names,
+		},
+		"disallowedTools": cursorDisallowedTools(),
+	}
+}
