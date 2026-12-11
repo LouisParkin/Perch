@@ -28,6 +28,9 @@ type runState struct {
 	Cap         float64       `json:"cap,omitempty"`
 	BudgetPause *budgetPause  `json:"budget_pause,omitempty"`
 	Ledger      []ledgerEntry `json:"ledger,omitempty"`
+	// CursorPools is the sticky 0-based index into each Cursor Cloud slot's
+	// model pool (slot name → index). Absent keys mean index 0.
+	CursorPools map[string]int `json:"cursor_pools,omitempty"`
 	// Exhausted is the Ticket that failed at the top of the Escalation ladder,
 	// saved so resume asks the developer before paying for another Attempt.
 	Exhausted *attemptPosition `json:"exhausted,omitempty"`

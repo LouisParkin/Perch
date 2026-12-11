@@ -103,12 +103,7 @@ func verifyCursor(ctx context.Context, config machineConfig, options Options) (s
 		bridgeAuth: session.bridgeAuth,
 		token:      apiKey,
 	}
-	slots := []CloudSlotConfig{config.frontier()}
-	for _, name := range []string{"workhorse", "fast"} {
-		if config.Slots[name].Model != "" {
-			slots = append(slots, config.slot(name))
-		}
-	}
+	slots := cursorConfiguredSlots(config)
 	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := probeBridgeStartup(probeCtx, client, apiKey, slots); err != nil {

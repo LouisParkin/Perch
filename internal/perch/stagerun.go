@@ -303,10 +303,8 @@ func (s *stages) try(ctx context.Context, r Route, k Skill) (ran, error) {
 func (s *stages) start(ctx context.Context, r Route, k Skill, lease *LocalLease) (turn Turn, expired bool, err error) {
 	config, transcript := k.names(r)
 	request := s.base
-	request.Stage, request.Slot, request.Cloud, request.Local = k.Stage, r.Slot, s.config.slot(r.Slot), lease
-	if r.Slot == routeLocal {
-		request.Cloud = CloudSlotConfig{}
-	}
+	request.Stage, request.Slot, request.Local = k.Stage, r.Slot, lease
+	request.Cloud = s.cloudFor(r.Slot)
 	request.ConfigDirectory = filepath.Join(s.base.ConfigDirectory, config)
 	request.Prompt, request.AllowedCommands = k.Prompt, k.Allowed
 	if k.Diff.file != "" {
@@ -325,14 +323,56 @@ func (s *stages) start(ctx context.Context, r Route, k Skill, lease *LocalLease)
 		var turn Turn
 		var err error
 		turn, expired, err = s.timed(ctx, skillDeadline, func(ctx context.Context) (Turn, error) {
-			if k.Reply != nil {
-				return s.runner.Continue(ctx, request, k.Reply.Session, k.Reply.Answer)
-			}
-			return s.runner.Start(ctx, request)
+			return s.runCloudCall(ctx, &request, func(ctx context.Context, req StageRequest) (Turn, error) {
+				if k.Reply != nil {
+					return s.runner.Continue(ctx, req, k.Reply.Session, k.Reply.Answer)
+				}
+				return s.runner.Start(ctx, req)
+			})
 		})
 		return turn, err
 	})
 	return turn, expired, err
+}
+
+// cloudFor resolves the Cloud slot config, using Cursor sticky pool state.
+func (s *stages) cloudFor(slot string) CloudSlotConfig {
+	if slot == "" || slot == routeLocal {
+		return CloudSlotConfig{}
+	}
+	if s.config.Cloud.Auth == "cursor-api-key" {
+		return resolveCursorSlot(s.config, s.ledger.state, slot)
+	}
+	return s.config.slot(slot)
+}
+
+// runCloudCall runs call, advancing a Cursor slot pool on hard provider/limit
+// signals until a candidate succeeds or the pool is exhausted.
+func (s *stages) runCloudCall(ctx context.Context, request *StageRequest, call func(context.Context, StageRequest) (Turn, error)) (Turn, error) {
+	if s.config.Cloud.Auth != "cursor-api-key" || request.Slot == "" || request.Slot == routeLocal {
+		return call(ctx, *request)
+	}
+	pool := s.config.slotPool(request.Slot)
+	limit := len(pool)
+	if limit == 0 {
+		limit = 1
+	}
+	var turn Turn
+	var err error
+	for attempt := 0; attempt < limit; attempt++ {
+		request.Cloud = resolveCursorSlot(s.config, s.ledger.state, request.Slot)
+		turn, err = call(ctx, *request)
+		if !errors.Is(err, errCursorPoolAdvance) {
+			return turn, err
+		}
+		if advErr := advanceCursorPool(s.config, s.ledger.state, request.Slot); advErr != nil {
+			return turn, fmt.Errorf("%w (%v)", advErr, err)
+		}
+		if saveErr := s.ledger.save(); saveErr != nil {
+			return turn, saveErr
+		}
+	}
+	return turn, fmt.Errorf("%w: slots.%s", errCursorPoolExhausted, request.Slot)
 }
 
 // timed runs call within d. The call expired when the context's deadline
@@ -475,7 +515,8 @@ func (s *stages) Short(ctx context.Context, c shortCall) (string, error) {
 		name += "-" + r.Slot
 	}
 	request := s.base
-	request.Stage, request.Slot, request.Cloud = c.stage, r.Slot, s.config.slot(r.Slot)
+	request.Stage, request.Slot = c.stage, r.Slot
+	request.Cloud = s.cloudFor(r.Slot)
 	request.ConfigDirectory = filepath.Join(s.base.ConfigDirectory, name)
 	request.Prompt = c.prompt
 	var expired bool
@@ -483,7 +524,9 @@ func (s *stages) Short(ctx context.Context, c shortCall) (string, error) {
 		request.MaxBudgetUSD = budget
 		var turn Turn
 		var err error
-		turn, expired, err = s.timed(ctx, shortDeadline, func(ctx context.Context) (Turn, error) { return s.runner.Start(ctx, request) })
+		turn, expired, err = s.timed(ctx, shortDeadline, func(ctx context.Context) (Turn, error) {
+			return s.runCloudCall(ctx, &request, s.runner.Start)
+		})
 		return turn, err
 	})
 	switch {

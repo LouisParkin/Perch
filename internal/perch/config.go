@@ -27,7 +27,10 @@ type commands struct {
 
 type slotSettings struct {
 	Model string `toml:"model"`
-	Fast  bool   `toml:"fast,omitempty"`
+	// Models is an ordered sticky pool for cursor-api-key slots. When set it
+	// is the pool; otherwise Model alone is a one-element pool.
+	Models []string `toml:"models,omitempty"`
+	Fast   bool     `toml:"fast,omitempty"`
 	// Prices are USD per million tokens.
 	InputPrice      *float64 `toml:"input_price"`
 	OutputPrice     *float64 `toml:"output_price"`
@@ -56,6 +59,7 @@ var listPrices = map[string]slotPrice{
 var cursorListPrices = map[string]slotPrice{
 	"composer-2.5":      {input: 0.50, output: 2.50, cacheRead: 0.20, absoluteCache: true},
 	"composer-2.5-fast": {input: 3.00, output: 15.00, cacheRead: 0.50, absoluteCache: true},
+	"grok-4.7":          {input: 2.00, output: 6.00, cacheRead: 0.50, absoluteCache: true},
 	"claude-opus-5-5":   {input: 4.00, output: 20.00, cacheWrite: 5.00, cacheRead: 0.20, absoluteCache: true},
 }
 
@@ -127,23 +131,12 @@ func loadConfig(path string) (machineConfig, error) {
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&config); err != nil {
 		return config, fmt.Errorf("parse machine config: %w", err)
 	}
-	if config.Slots["frontier"].Model == "" {
-		return config, fmt.Errorf("machine config requires slots.frontier.model (exact model ID or inference-profile ARN)")
+	if err := validateSlotModels(&config); err != nil {
+		return config, err
 	}
 	for slot, settings := range config.Slots {
 		if slot != "frontier" && slot != "workhorse" && slot != "fast" {
 			return config, fmt.Errorf("unknown Cloud slot %q", slot)
-		}
-		model := strings.TrimSpace(settings.Model)
-		valid := anthropicModel.MatchString(model)
-		if config.Cloud.Auth == "bedrock" {
-			valid = bedrockModel.MatchString(model) || bedrockProfile.MatchString(model)
-		}
-		if config.Cloud.Auth == "cursor-api-key" {
-			valid = cursorModel.MatchString(model)
-		}
-		if !valid || model != settings.Model {
-			return config, fmt.Errorf("slots.%s.model must be an exact model ID or inference-profile ARN, not an alias", slot)
 		}
 		if (settings.InputPrice != nil && *settings.InputPrice < 0) || (settings.OutputPrice != nil && *settings.OutputPrice < 0) {
 			return config, fmt.Errorf("slots.%s prices must not be negative", slot)
@@ -203,14 +196,102 @@ func loadConfig(path string) (machineConfig, error) {
 // on the region's inference profiles, so Bedrock must configure every slot.
 var apiKeySlotDefaults = map[string]string{"workhorse": "claude-sonnet-5-5", "fast": "claude-haiku-5-5"}
 
+func validateSlotModels(config *machineConfig) error {
+	frontier := config.Slots["frontier"]
+	if config.Cloud.Auth != "cursor-api-key" {
+		if len(frontier.Models) > 0 {
+			return fmt.Errorf("slots.frontier.models is only valid with cloud.auth = \"cursor-api-key\"")
+		}
+		if frontier.Model == "" {
+			return fmt.Errorf("machine config requires slots.frontier.model (exact model ID or inference-profile ARN)")
+		}
+	} else if len(config.slotPool("frontier")) == 0 {
+		return fmt.Errorf("machine config requires slots.frontier.model or slots.frontier.models")
+	}
+	for slot, settings := range config.Slots {
+		if slot != "frontier" && slot != "workhorse" && slot != "fast" {
+			continue
+		}
+		if config.Cloud.Auth != "cursor-api-key" {
+			if len(settings.Models) > 0 {
+				return fmt.Errorf("slots.%s.models is only valid with cloud.auth = \"cursor-api-key\"", slot)
+			}
+			if err := validateOneModel(config.Cloud.Auth, slot, settings.Model); err != nil {
+				return err
+			}
+			continue
+		}
+		pool := config.slotPool(slot)
+		if len(settings.Models) == 0 && settings.Model == "" && slot == "frontier" {
+			return fmt.Errorf("machine config requires slots.frontier.model or slots.frontier.models")
+		}
+		if len(settings.Models) > 0 && len(pool) == 0 {
+			return fmt.Errorf("slots.%s.models must list at least one model id", slot)
+		}
+		for _, model := range pool {
+			if model == "auto" || model == "auto-smart" {
+				return fmt.Errorf("slots.%s rejects %q; Cloud slots need a concrete model id", slot, model)
+			}
+			if err := validateOneModel("cursor-api-key", slot, model); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateOneModel(auth, slot, model string) error {
+	trimmed := strings.TrimSpace(model)
+	valid := anthropicModel.MatchString(trimmed)
+	if auth == "bedrock" {
+		valid = bedrockModel.MatchString(trimmed) || bedrockProfile.MatchString(trimmed)
+	}
+	if auth == "cursor-api-key" {
+		valid = cursorModel.MatchString(trimmed)
+	}
+	if !valid || trimmed != model {
+		return fmt.Errorf("slots.%s.model must be an exact model ID or inference-profile ARN, not an alias", slot)
+	}
+	return nil
+}
+
+// slotPool is the ordered Cursor candidate list for a slot, or a one-element
+// list from Model. Non-Cursor auth returns nil (use slot() defaults instead).
+func (c machineConfig) slotPool(name string) []string {
+	if c.Cloud.Auth != "cursor-api-key" {
+		return nil
+	}
+	s := c.Slots[name]
+	if len(s.Models) > 0 {
+		return append([]string(nil), s.Models...)
+	}
+	if s.Model != "" {
+		return []string{s.Model}
+	}
+	return nil
+}
+
 // slot is the Cloud slot's configuration: its own model, else the API-key
-// default for workhorse and fast, else the frontier model.
+// default for workhorse and fast, else the frontier model. For Cursor, the
+// sticky head is index 0 until runState advances it.
 func (c machineConfig) slot(name string) CloudSlotConfig {
-	slot := c.frontier()
-	if model := c.Slots[name].Model; model != "" {
+	return c.slotAt(name, 0)
+}
+
+// slotAt is slot with an explicit pool index for Cursor sticky resolution.
+func (c machineConfig) slotAt(name string, index int) CloudSlotConfig {
+	slot := c.frontierBase()
+	if pool := c.slotPool(name); len(pool) > 0 {
+		if index < 0 || index >= len(pool) {
+			index = 0
+		}
+		slot.Model = pool[index]
+	} else if model := c.Slots[name].Model; model != "" {
 		slot.Model = model
-	} else if model := apiKeySlotDefaults[name]; model != "" {
-		slot.Model = model
+	} else if c.Cloud.Auth != "cursor-api-key" {
+		if model := apiKeySlotDefaults[name]; model != "" {
+			slot.Model = model
+		}
 	}
 	slot.Fast = c.Slots[name].Fast
 	return slot
@@ -233,10 +314,27 @@ func (c machineConfig) requireSlots() error {
 }
 
 // requirePrices refuses a Run with an unpriced Cloud slot, since its spend
-// would escape the spending cap.
+// would escape the spending cap. For Cursor pools, every candidate must be
+// priced (slot override prices cover the whole pool).
 func (c machineConfig) requirePrices() error {
 	var missing []string
 	for _, name := range []string{"frontier", "workhorse", "fast"} {
+		if c.Cloud.Auth == "cursor-api-key" {
+			pool := c.slotPool(name)
+			if len(pool) == 0 {
+				continue
+			}
+			if s := c.Slots[name]; s.InputPrice != nil && s.OutputPrice != nil {
+				continue
+			}
+			for _, model := range pool {
+				if _, ok := c.priceModel(name, model); ok {
+					continue
+				}
+				missing = append(missing, fmt.Sprintf("slots.%s prices for %s", name, model))
+			}
+			continue
+		}
 		if _, ok := c.price(name); ok {
 			continue
 		}
@@ -260,6 +358,10 @@ func (c machineConfig) requirePrices() error {
 // price is the slot's configured price, else the list price of its default
 // model under an API key or cursor-api-key.
 func (c machineConfig) price(name string) (slotPrice, bool) {
+	return c.priceModel(name, c.slot(name).Model)
+}
+
+func (c machineConfig) priceModel(name, model string) (slotPrice, bool) {
 	if s := c.Slots[name]; s.InputPrice != nil && s.OutputPrice != nil {
 		p := slotPrice{input: *s.InputPrice, output: *s.OutputPrice}
 		if s.CacheReadPrice != nil {
@@ -272,7 +374,6 @@ func (c machineConfig) price(name string) (slotPrice, bool) {
 		}
 		return p, true
 	}
-	model := c.slot(name).Model
 	switch c.Cloud.Auth {
 	case "cursor-api-key":
 		key := model
@@ -293,11 +394,22 @@ func (c machineConfig) price(name string) (slotPrice, bool) {
 	return slotPrice{}, false
 }
 
-func (c machineConfig) frontier() CloudSlotConfig {
+func (c machineConfig) frontierBase() CloudSlotConfig {
 	return CloudSlotConfig{
-		Auth: c.Cloud.Auth, Model: c.Slots["frontier"].Model,
+		Auth: c.Cloud.Auth, Model: c.slotPoolHead("frontier"),
 		APIKeyEnv: c.Cloud.APIKeyEnv, Profile: c.Cloud.Profile, Region: c.Cloud.Region,
 	}
+}
+
+func (c machineConfig) frontier() CloudSlotConfig {
+	return c.slot("frontier")
+}
+
+func (c machineConfig) slotPoolHead(name string) string {
+	if pool := c.slotPool(name); len(pool) > 0 {
+		return pool[0]
+	}
+	return c.Slots[name].Model
 }
 
 func (l *localConfig) validate() error {
