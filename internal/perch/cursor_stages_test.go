@@ -309,6 +309,10 @@ func TestCursorHookGuardDeniesUnknownPathFieldsAndNestedSecrets(t *testing.T) {
 		{"target_file outside", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"target_file": "/etc/passwd"}}, "deny"},
 		{"target_directory outside", map[string]any{"tool_name": "Grep", "tool_input": map[string]any{"target_directory": "/home"}}, "deny"},
 		{"glob_pattern outside", map[string]any{"tool_name": "Glob", "tool_input": map[string]any{"glob_pattern": "/home/**/id_*"}}, "deny"},
+		{"pattern abs glob", map[string]any{"tool_name": "Glob", "tool_input": map[string]any{"pattern": "/home/**/id_*"}}, "deny"},
+		{"pattern parent glob", map[string]any{"tool_name": "Glob", "tool_input": map[string]any{"pattern": "../../../**/*.pem"}}, "deny"},
+		{"pattern tilde glob", map[string]any{"tool_name": "Glob", "tool_input": map[string]any{"pattern": "~/.ssh/*"}}, "deny"},
+		{"grep relative pattern ok", map[string]any{"tool_name": "Grep", "tool_input": map[string]any{"pattern": "package main", "path": inside}}, "allow"},
 		{"symlink to outside", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"path": link}}, "deny"},
 		{"nested .git", map[string]any{"tool_name": "Edit", "tool_input": map[string]any{"path": nestedGit}}, "deny"},
 		{"nested .ssh", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"path": nestedSSH}}, "deny"},
@@ -382,6 +386,7 @@ func TestCursorHookGuardAllowsPerchWorktreeLayout(t *testing.T) {
 			"path": filepath.Join(worktree, "README.md"), "old_string": "// copyright", "new_string": "// (c)",
 		}}, "allow"},
 		{"tilde home denied", map[string]any{"tool_input": map[string]any{"path": "~/.cursor/auth"}}, "deny"},
+		{"tilde tmp token denied", map[string]any{"tool_input": map[string]any{"path": "~/tmp/token"}}, "deny"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if strings.Contains(tt.name, "git") {
@@ -405,6 +410,34 @@ func TestCursorHookGuardAllowsPerchWorktreeLayout(t *testing.T) {
 				t.Fatalf("got %q, want %q", perm, tt.want)
 			}
 		})
+	}
+}
+
+func TestCursorHookGuardTildeDenyIsNecessary(t *testing.T) {
+	// Without homePathLiteral, ~/tmp/token joins under the worktree as a
+	// literal "~" segment and would be allowed. This case must stay denied.
+	home := t.TempDir()
+	worktree := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".cursor", "perch-worktree"), []byte(worktree), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !homePathLiteral("~/tmp/token") {
+		t.Fatal("~/tmp/token must be a homePathLiteral")
+	}
+	perm, err := cursorHookGuard(home, map[string]any{"tool_input": map[string]any{"path": "~/tmp/token"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm != "deny" {
+		t.Fatalf("got %q, want deny", perm)
+	}
+	// Joining without the tilde rule would land inside the worktree.
+	joined := filepath.Join(worktree, "~/tmp/token")
+	if !pathInside(worktree, filepath.Clean(joined)) {
+		t.Fatal("sanity: literal ~ join stays inside worktree")
 	}
 }
 
