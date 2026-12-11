@@ -100,6 +100,24 @@ models = ["composer-2.5", "grok-4.7"]
 	if f.state.CursorPools["fast"] != 1 {
 		t.Fatalf("sticky: %v", f.state.CursorPools)
 	}
+	// Each attempt is its own Charge: failed advance attempts still record usage.
+	if f.state.Calls != 2 {
+		t.Fatalf("want 2 ledger calls, got %d", f.state.Calls)
+	}
+	if f.state.Usage.Input != 20 || f.state.Usage.Output != 10 {
+		t.Fatalf("want both attempts' usage (20/10), got %+v", f.state.Usage)
+	}
+	data, err := os.ReadFile(filepath.Join(f.runDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disk runState
+	if err := json.Unmarshal(data, &disk); err != nil {
+		t.Fatal(err)
+	}
+	if disk.CursorPools["fast"] != 1 {
+		t.Fatalf("state.json sticky after advance: %#v", disk.CursorPools)
+	}
 }
 
 func TestStagesFailsClosedWhenCursorPoolExhausted(t *testing.T) {
