@@ -112,6 +112,32 @@ With a named profile, `region` may be omitted to use its configured region.
 With only `region`, Perch explicitly selects the AWS `default` profile, never the
 parent shell's profile. API keys and AWS credential values remain outside Perch config.
 
+For Cursor (`cloud.auth = "cursor-api-key"`), set `api_key_env` to the env var that
+holds `CURSOR_API_KEY`, and name each Cloud slot's model (or an ordered `models`
+pool). Bare `model` is a one-element pool. On hard provider/limit failures Perch
+advances within that slot and remembers the sticky index for the Run; an exhausted
+pool fails closed. Slot-level `fast` applies to every candidate in that slot.
+Suggested starting pools (hints only — set them in machine config):
+
+```toml
+[cloud]
+auth = "cursor-api-key"
+api_key_env = "CURSOR_API_KEY"
+
+[slots.workhorse]
+models = ["composer-2.5"]
+
+[slots.fast]
+models = ["composer-2.5"]
+fast = true
+
+[slots.frontier]
+models = ["grok-4.7", "claude-opus-5-5"]
+```
+
+`auto` / `auto-smart` are rejected. Models without a built-in list price need
+`[prices.<id>]` in machine config. Anthropic and Bedrock slots stay single-model.
+
 Then set up the machine:
 
 ```sh

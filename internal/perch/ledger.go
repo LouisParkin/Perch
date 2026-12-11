@@ -221,7 +221,13 @@ func (l *Ledger) check(ctx context.Context, stage string) error {
 }
 
 func (l *Ledger) price(stage, slot string, usage Usage, elapsed time.Duration) {
-	price, _ := l.config.price(slot)
+	var price slotPrice
+	if l.config.Cloud.Auth == "cursor-api-key" {
+		cloud := resolveCursorSlot(l.config, l.state, slot)
+		price, _ = l.config.priceModel(slot, cloud.Model)
+	} else {
+		price, _ = l.config.price(slot)
+	}
 	var cost float64
 	if price.absoluteCache {
 		cost = (float64(usage.Input)*price.input +

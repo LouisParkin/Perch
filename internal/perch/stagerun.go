@@ -303,10 +303,8 @@ func (s *stages) try(ctx context.Context, r Route, k Skill) (ran, error) {
 func (s *stages) start(ctx context.Context, r Route, k Skill, lease *LocalLease) (turn Turn, expired bool, err error) {
 	config, transcript := k.names(r)
 	request := s.base
-	request.Stage, request.Slot, request.Cloud, request.Local = k.Stage, r.Slot, s.config.slot(r.Slot), lease
-	if r.Slot == routeLocal {
-		request.Cloud = CloudSlotConfig{}
-	}
+	request.Stage, request.Slot, request.Local = k.Stage, r.Slot, lease
+	request.Cloud = s.cloudFor(r.Slot)
 	request.ConfigDirectory = filepath.Join(s.base.ConfigDirectory, config)
 	request.Prompt, request.AllowedCommands = k.Prompt, k.Allowed
 	if k.Diff.file != "" {
@@ -320,19 +318,75 @@ func (s *stages) start(ctx context.Context, r Route, k Skill, lease *LocalLease)
 			}
 		}()
 	}
-	turn, err = s.ledger.Charge(ctx, Charge{Stage: k.Stage, Route: r, Transcript: transcript}, func(budget float64) (Turn, error) {
-		request.MaxBudgetUSD = budget
-		var turn Turn
-		var err error
-		turn, expired, err = s.timed(ctx, skillDeadline, func(ctx context.Context) (Turn, error) {
+	turn, expired, err = s.chargeCloud(ctx, Charge{Stage: k.Stage, Route: r, Transcript: transcript}, &request, skillDeadline,
+		func(ctx context.Context, req StageRequest) (Turn, error) {
 			if k.Reply != nil {
-				return s.runner.Continue(ctx, request, k.Reply.Session, k.Reply.Answer)
+				return s.runner.Continue(ctx, req, k.Reply.Session, k.Reply.Answer)
 			}
-			return s.runner.Start(ctx, request)
+			return s.runner.Start(ctx, req)
 		})
-		return turn, err
-	})
 	return turn, expired, err
+}
+
+// cloudFor resolves the Cloud slot config, using Cursor sticky pool state.
+func (s *stages) cloudFor(slot string) CloudSlotConfig {
+	if slot == "" || slot == routeLocal {
+		return CloudSlotConfig{}
+	}
+	if s.config.Cloud.Auth == "cursor-api-key" {
+		return resolveCursorSlot(s.config, s.ledger.state, slot)
+	}
+	return s.config.slot(slot)
+}
+
+// chargeCloud runs a Cloud call through the Ledger. For cursor-api-key pools,
+// each sticky candidate is its own Charge so failed advance attempts still
+// record usage and reduce the remaining budget before the next model runs.
+func (s *stages) chargeCloud(ctx context.Context, c Charge, request *StageRequest, deadline time.Duration,
+	run func(context.Context, StageRequest) (Turn, error)) (Turn, bool, error) {
+	var expired bool
+	once := func(transcript string) (Turn, error) {
+		charge := c
+		charge.Transcript = transcript
+		return s.ledger.Charge(ctx, charge, func(budget float64) (Turn, error) {
+			request.MaxBudgetUSD = budget
+			request.Cloud = s.cloudFor(request.Slot)
+			var turn Turn
+			var err error
+			turn, expired, err = s.timed(ctx, deadline, func(ctx context.Context) (Turn, error) {
+				return run(ctx, *request)
+			})
+			return turn, err
+		})
+	}
+	if s.config.Cloud.Auth != "cursor-api-key" || request.Slot == "" || request.Slot == routeLocal {
+		turn, err := once(c.Transcript)
+		return turn, expired, err
+	}
+	pool := s.config.slotPool(request.Slot)
+	limit := len(pool)
+	if limit == 0 {
+		limit = 1
+	}
+	var turn Turn
+	var err error
+	for attempt := 0; attempt < limit; attempt++ {
+		transcript := c.Transcript
+		if attempt > 0 {
+			transcript = fmt.Sprintf("%s-pool%d", c.Transcript, attempt)
+		}
+		turn, err = once(transcript)
+		if !errors.Is(err, errCursorPoolAdvance) {
+			return turn, expired, err
+		}
+		if advErr := advanceCursorPool(s.config, s.ledger.state, request.Slot); advErr != nil {
+			return turn, expired, fmt.Errorf("%w (%v)", advErr, err)
+		}
+		if saveErr := s.ledger.save(); saveErr != nil {
+			return turn, expired, saveErr
+		}
+	}
+	return turn, expired, fmt.Errorf("%w: slots.%s", errCursorPoolExhausted, request.Slot)
 }
 
 // timed runs call within d. The call expired when the context's deadline
@@ -475,17 +529,11 @@ func (s *stages) Short(ctx context.Context, c shortCall) (string, error) {
 		name += "-" + r.Slot
 	}
 	request := s.base
-	request.Stage, request.Slot, request.Cloud = c.stage, r.Slot, s.config.slot(r.Slot)
+	request.Stage, request.Slot = c.stage, r.Slot
+	request.Cloud = s.cloudFor(r.Slot)
 	request.ConfigDirectory = filepath.Join(s.base.ConfigDirectory, name)
 	request.Prompt = c.prompt
-	var expired bool
-	turn, err := s.ledger.Charge(ctx, Charge{Stage: c.stage, Route: r, Short: true, Transcript: name}, func(budget float64) (Turn, error) {
-		request.MaxBudgetUSD = budget
-		var turn Turn
-		var err error
-		turn, expired, err = s.timed(ctx, shortDeadline, func(ctx context.Context) (Turn, error) { return s.runner.Start(ctx, request) })
-		return turn, err
-	})
+	turn, expired, err := s.chargeCloud(ctx, Charge{Stage: c.stage, Route: r, Short: true, Transcript: name}, &request, shortDeadline, s.runner.Start)
 	switch {
 	case ledgerFailed(err):
 		return "", err

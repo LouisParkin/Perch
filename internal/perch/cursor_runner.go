@@ -64,14 +64,14 @@ func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, e
 	stage := stageRunners[request.Stage]
 
 	if !r.skipStartupProbe {
-		if err := probeBridgeStartup(ctx, r, r.token, []CloudSlotConfig{request.Cloud}); err != nil {
+		if err := wrapCursorPoolError(probeBridgeStartup(ctx, r, r.token, []CloudSlotConfig{request.Cloud})); err != nil {
 			return Turn{}, err
 		}
 	}
 
 	agentID, err := r.createAgent(ctx, request)
 	if err != nil {
-		return Turn{}, fmt.Errorf("cursor CreateAgent: %w", err)
+		return Turn{}, wrapCursorPoolError(fmt.Errorf("cursor CreateAgent: %w", err))
 	}
 
 	prompt := request.Prompt
@@ -81,7 +81,7 @@ func (r *cursorRunner) Start(ctx context.Context, request StageRequest) (Turn, e
 
 	turn, err := r.send(ctx, agentID, prompt, request)
 	if err != nil {
-		return turn, err
+		return turn, wrapCursorPoolError(err)
 	}
 
 	turn.SessionID = agentID
@@ -104,7 +104,7 @@ func (r *cursorRunner) Continue(ctx context.Context, request StageRequest, sessi
 	}
 	turn, err := r.send(ctx, session, answer, request)
 	if err != nil {
-		return turn, err
+		return turn, wrapCursorPoolError(err)
 	}
 	turn.SessionID = session
 	return turn, nil
