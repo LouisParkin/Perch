@@ -57,11 +57,11 @@ func materializeCursorHooks(home, worktree string) error {
 		return fmt.Errorf("resolve perch for hooks: %w", err)
 	}
 	command := fmt.Sprintf("%s %s %s", shellQuote(exe), cursorHookSubcommand, cursorHookGuardName)
+	// No matcher: every tool runs the guard. Path-less events still allow.
 	hooks := map[string]any{
 		"version": 1,
 		"hooks": map[string]any{
 			"preToolUse": []map[string]any{{
-				"matcher":    "Read|Write|Edit|Delete|Grep|Glob|LS|read|write|edit|delete|grep|glob|ls",
 				"failClosed": true,
 				"command":    command,
 			}},
@@ -86,38 +86,107 @@ func cursorHookGuard(home string, event map[string]any) (string, error) {
 		return "deny", fmt.Errorf("read worktree marker: %w", err)
 	}
 	worktree := filepath.Clean(strings.TrimSpace(string(marker)))
-	path := hookEventPath(event)
-	if path == "" {
+	if resolved, err := filepath.EvalSymlinks(worktree); err == nil {
+		worktree = resolved
+	}
+	cwd, _ := event["cwd"].(string)
+	paths := hookEventPaths(event)
+	if len(paths) == 0 {
 		return "allow", nil
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "deny", err
-	}
-	abs = filepath.Clean(abs)
-	if !pathInside(worktree, abs) {
-		return "deny", nil
-	}
-	if deniedWorktreePath(worktree, abs) {
-		return "deny", nil
+	for _, path := range paths {
+		resolved, err := resolveHookPath(worktree, cwd, path)
+		if err != nil {
+			return "deny", err
+		}
+		if !pathInside(worktree, resolved) {
+			return "deny", nil
+		}
+		if deniedPathSegments(resolved) {
+			return "deny", nil
+		}
+		rel, err := filepath.Rel(worktree, resolved)
+		if err != nil || deniedPathSegments(rel) {
+			return "deny", nil
+		}
 	}
 	return "allow", nil
 }
 
-func hookEventPath(event map[string]any) string {
+// hookEventPaths collects every path-like string from top-level path fields and
+// from tool_input. Unknown field names still count when the value looks like a path.
+func hookEventPaths(event map[string]any) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if !isPathLike(s) || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
 	for _, key := range []string{"file_path", "filePath", "path"} {
-		if s, ok := event[key].(string); ok && s != "" {
-			return s
+		if s, ok := event[key].(string); ok {
+			add(s)
 		}
 	}
 	if input, ok := event["tool_input"].(map[string]any); ok {
-		for _, key := range []string{"path", "file_path", "filePath", "target_notebook"} {
-			if s, ok := input[key].(string); ok && s != "" {
-				return s
+		for _, v := range input {
+			if s, ok := v.(string); ok {
+				add(s)
 			}
 		}
 	}
-	return ""
+	return out
+}
+
+func isPathLike(s string) bool {
+	if s == "" {
+		return false
+	}
+	if filepath.IsAbs(s) {
+		return true
+	}
+	return strings.ContainsAny(s, `/\`)
+}
+
+func resolveHookPath(worktree, cwd, path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		base := worktree
+		if cwd != "" {
+			if abs, err := filepath.Abs(cwd); err == nil {
+				base = abs
+			}
+		}
+		path = filepath.Join(base, path)
+	}
+	path = filepath.Clean(path)
+	return evalExistingSymlinks(path)
+}
+
+// evalExistingSymlinks resolves symlinks on the deepest existing ancestor,
+// then rejoins any missing trailing segments.
+func evalExistingSymlinks(path string) (string, error) {
+	cur := path
+	var missing []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			resolved, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return "", err
+			}
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		dir, base := filepath.Dir(cur), filepath.Base(cur)
+		if dir == cur {
+			return filepath.Clean(path), nil
+		}
+		missing = append(missing, base)
+		cur = dir
+	}
 }
 
 func pathInside(root, path string) bool {
@@ -128,18 +197,16 @@ func pathInside(root, path string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func deniedWorktreePath(worktree, path string) bool {
-	rel, err := filepath.Rel(worktree, path)
-	if err != nil {
-		return true
-	}
-	rel = filepath.ToSlash(rel)
-	base := filepath.Base(path)
-	if strings.HasPrefix(base, ".env") {
-		return true
-	}
-	for _, prefix := range []string{".git/", ".perch/", ".claude/", ".cursor/", ".ssh/", ".aws/"} {
-		if rel == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(rel, prefix) {
+func deniedPathSegments(path string) bool {
+	for _, seg := range strings.Split(filepath.ToSlash(path), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		switch seg {
+		case ".git", ".perch", ".claude", ".cursor", ".ssh", ".aws":
+			return true
+		}
+		if strings.HasPrefix(seg, ".env") {
 			return true
 		}
 	}

@@ -162,7 +162,7 @@ func TestContinueCallsResumeAgent(t *testing.T) {
 	}
 }
 
-func TestPrepareCursorHOMEWritesHooks(t *testing.T) {
+func TestPrepareCursorHOMEWritesFailClosedHooks(t *testing.T) {
 	home := t.TempDir()
 	worktree := t.TempDir()
 	skills := writeMinimalSkillsPin(t)
@@ -174,19 +174,34 @@ func TestPrepareCursorHOMEWritesHooks(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	hooksPath := filepath.Join(home, ".cursor", "hooks.json")
-	data, err := os.ReadFile(hooksPath)
+	data, err := os.ReadFile(filepath.Join(home, ".cursor", "hooks.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "failClosed") || !strings.Contains(string(data), "preToolUse") {
-		t.Fatalf("hooks.json missing failClosed preToolUse: %s", data)
+	var hooks struct {
+		Hooks map[string][]struct {
+			Matcher    string `json:"matcher"`
+			FailClosed bool   `json:"failClosed"`
+			Command    string `json:"command"`
+		} `json:"hooks"`
 	}
-	if !strings.Contains(string(data), "beforeReadFile") {
-		t.Fatalf("hooks.json missing beforeReadFile: %s", data)
+	if err := json.Unmarshal(data, &hooks); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "hook cursor-guard") {
-		t.Fatalf("hooks.json must invoke perch hook cursor-guard: %s", data)
+	for _, event := range []string{"preToolUse", "beforeReadFile"} {
+		entries := hooks.Hooks[event]
+		if len(entries) != 1 {
+			t.Fatalf("%s: want 1 hook, got %d", event, len(entries))
+		}
+		if !entries[0].FailClosed {
+			t.Fatalf("%s must set failClosed", event)
+		}
+		if !strings.Contains(entries[0].Command, "hook cursor-guard") {
+			t.Fatalf("%s command: %q", event, entries[0].Command)
+		}
+		if event == "preToolUse" && entries[0].Matcher != "" {
+			t.Fatalf("preToolUse matcher must be empty so every tool is guarded, got %q", entries[0].Matcher)
+		}
 	}
 	marker, err := os.ReadFile(filepath.Join(home, ".cursor", "perch-worktree"))
 	if err != nil {
@@ -200,7 +215,7 @@ func TestPrepareCursorHOMEWritesHooks(t *testing.T) {
 	}
 }
 
-func TestCursorHookGuardDeniesOutsideWorktree(t *testing.T) {
+func TestCursorHookGuardDeniesUnknownPathFieldsAndNestedSecrets(t *testing.T) {
 	home := t.TempDir()
 	worktree := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0700); err != nil {
@@ -209,20 +224,23 @@ func TestCursorHookGuardDeniesOutsideWorktree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".cursor", "perch-worktree"), []byte(worktree), 0600); err != nil {
 		t.Fatal(err)
 	}
-	outside := filepath.Join(t.TempDir(), "secret.env")
-	if err := os.WriteFile(outside, []byte("x"), 0600); err != nil {
+	link := filepath.Join(worktree, "link")
+	if err := os.Symlink("/etc/passwd", link); err != nil {
 		t.Fatal(err)
 	}
-	perm, err := cursorHookGuard(home, map[string]any{
-		"tool_name":  "Read",
-		"file_path":  outside,
-		"tool_input": map[string]any{"path": outside},
-	})
-	if err != nil {
+	nestedGit := filepath.Join(worktree, "sub", ".git", "config")
+	if err := os.MkdirAll(filepath.Dir(nestedGit), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if perm != "deny" {
-		t.Fatalf("want deny outside worktree, got %q", perm)
+	if err := os.WriteFile(nestedGit, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	nestedSSH := filepath.Join(worktree, "sub", ".ssh", "id_rsa")
+	if err := os.MkdirAll(filepath.Dir(nestedSSH), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedSSH, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	inside := filepath.Join(worktree, "docs", "spec.md")
 	if err := os.MkdirAll(filepath.Dir(inside), 0700); err != nil {
@@ -231,29 +249,94 @@ func TestCursorHookGuardDeniesOutsideWorktree(t *testing.T) {
 	if err := os.WriteFile(inside, []byte("# Spec\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	perm, err = cursorHookGuard(home, map[string]any{
-		"tool_name":  "Edit",
-		"tool_input": map[string]any{"path": inside},
-	})
+
+	cases := []struct {
+		name  string
+		event map[string]any
+		want  string
+	}{
+		{"target_file outside", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"target_file": "/etc/passwd"}}, "deny"},
+		{"target_directory outside", map[string]any{"tool_name": "Grep", "tool_input": map[string]any{"target_directory": "/home"}}, "deny"},
+		{"glob_pattern outside", map[string]any{"tool_name": "Glob", "tool_input": map[string]any{"glob_pattern": "/home/**/id_*"}}, "deny"},
+		{"symlink to outside", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"path": link}}, "deny"},
+		{"nested .git", map[string]any{"tool_name": "Edit", "tool_input": map[string]any{"path": nestedGit}}, "deny"},
+		{"nested .ssh", map[string]any{"tool_name": "Read", "tool_input": map[string]any{"path": nestedSSH}}, "deny"},
+		{"file_path outside only", map[string]any{"tool_name": "Read", "file_path": filepath.Join(t.TempDir(), "x")}, "deny"},
+		{"allow inside", map[string]any{"tool_name": "Edit", "tool_input": map[string]any{"path": inside}}, "allow"},
+		{"pathless allow", map[string]any{"tool_name": "LS", "tool_input": map[string]any{}}, "allow"},
+		{"relative resolved to worktree", map[string]any{"tool_name": "Read", "cwd": worktree, "tool_input": map[string]any{"path": "docs/spec.md"}}, "allow"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			perm, err := cursorHookGuard(home, tt.event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if perm != tt.want {
+				t.Fatalf("got %q, want %q", perm, tt.want)
+			}
+			out, err := runCursorHookGuard(home, mustJSON(t, tt.event))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Permission string `json:"permission"`
+			}
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Permission != tt.want {
+				t.Fatalf("runCursorHookGuard got %q, want %q", got.Permission, tt.want)
+			}
+		})
+	}
+}
+
+func TestCursorHookGuardFailsClosed(t *testing.T) {
+	home := t.TempDir()
+	worktree := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".cursor", "perch-worktree"), []byte(worktree), 0600); err != nil {
+		t.Fatal(err)
+	}
+	perm, err := cursorHookGuard(t.TempDir(), map[string]any{"tool_input": map[string]any{"path": "x"}})
+	if err == nil || perm != "deny" {
+		t.Fatalf("missing marker: want deny+error, got %q %v", perm, err)
+	}
+	out, err := runCursorHookGuard(t.TempDir(), []byte(`{"tool_input":{"path":"x"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm != "allow" {
-		t.Fatalf("want allow inside worktree, got %q", perm)
+	if !strings.Contains(string(out), `"deny"`) {
+		t.Fatalf("runCursorHookGuard on missing marker: %s", out)
 	}
-	envPath := filepath.Join(worktree, ".env")
-	if err := os.WriteFile(envPath, []byte("SECRET=1"), 0600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{".git", ".perch", ".cursor"} {
+		path := filepath.Join(worktree, name, "x")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		perm, err := cursorHookGuard(home, map[string]any{"tool_input": map[string]any{"path": path}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm != "deny" {
+			t.Fatalf("%s: want deny, got %q", name, perm)
+		}
 	}
-	perm, err = cursorHookGuard(home, map[string]any{
-		"file_path": envPath,
-	})
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm != "deny" {
-		t.Fatalf("want deny .env, got %q", perm)
-	}
+	return data
 }
 
 func TestBridgeCommandArgsIncludeJSONLStore(t *testing.T) {

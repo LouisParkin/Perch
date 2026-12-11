@@ -79,7 +79,7 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 
 - `perch init` with `cloud.auth = "cursor-api-key"` installs the pinned `cursor-sdk-bridge` if needed and verifies the API key with `Me` / `ListModels` (configured slot models fail closed).
 - Cursor Cloud slots accept an ordered `models` list (sticky-until-fail purpose pools); bare `model` stays a one-element pool. Hard provider/limit failures advance within the slot; exhausted pools fail closed. The Ledger prices the sticky head that ran.
-- Cursor Cloud runs the `spec` Stage (built-in tools + fail-closed USER hooks + `ResumeAgent` on continue). `grill` / `plan` / implement remain locked until later slices.
+- Cursor Cloud runs the `spec` Stage (built-in tools + fail-closed USER hooks + `ResumeAgent` on continue). Keep `spec` out of a tagged release until a live deny-probe check passes. `grill` / `plan` / implement remain locked until later slices.
 
 Add a line here, under the release-note section it belongs in, whenever a merged pull request changes behaviour a user would notice.
 
