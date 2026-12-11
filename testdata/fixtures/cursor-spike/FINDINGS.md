@@ -51,5 +51,5 @@ Suggested slots (also in `NOTES.json`):
 2. Disallow list must use the real vocabulary (`edit`, not `write`; add `webFetch` / `askQuestion` / …).
 3. Hooks work → confinement path is viable; still keep custom-tool edit/write fallback if hooks regress.
 4. Do not enable sandbox until `cursorsandbox` is packaged or discovered.
-5. Custom-tool round trip is the main remaining spike gap before implement.
+5. Custom-tool host is implemented in-tree (loopback + Bearer + path); live model→callback round trip still needs spend go-ahead before implement unlock.
 6. Slot ids above match the settled grilling defaults.

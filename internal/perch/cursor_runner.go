@@ -38,12 +38,15 @@ type cursorRunner struct {
 	bridgeBinary string
 	// httpClient, when set, is used for Connect calls. Nil uses http.DefaultClient.
 	httpClient *http.Client
+	// customTools overrides the Stage catalog for tests and the live probe.
+	// Production leaves this empty so shipped Stages register no custom tools.
+	customTools cursorToolSelection
 }
 
 // bridgeProcessCommand builds the production child process for the pinned
 // bridge binary. Its Env is exactly bridgeEnv(...).
-func bridgeProcessCommand(ctx context.Context, binary, workspace, stateRoot, jsonlRoot, home, tmpdir, apiKey string, baseEnviron []string) *exec.Cmd {
-	cmd := processCommand(ctx, binary, bridgeCommandArgs(workspace, stateRoot, jsonlRoot)...)
+func bridgeProcessCommand(ctx context.Context, binary, workspace, stateRoot, jsonlRoot, home, tmpdir, apiKey, toolCallbackURL, toolCallbackAuth string, baseEnviron []string) *exec.Cmd {
+	cmd := processCommand(ctx, binary, bridgeCommandArgs(workspace, stateRoot, jsonlRoot, toolCallbackURL, toolCallbackAuth)...)
 	cmd.Env = bridgeEnv(baseEnviron, home, tmpdir, apiKey)
 	return cmd
 }
@@ -137,15 +140,36 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 			return nil, err
 		}
 	}
-	stateRoot := filepath.Join(home, "state")
-	jsonlRoot := filepath.Join(stateRoot, "jsonl")
-	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, jsonlRoot, home, r.token)
+	sel := r.toolSelection(request)
+	host, err := listenCursorToolHost(request.Directory, request.AllowedCommands, sel)
 	if err != nil {
 		return nil, err
 	}
+	var toolURL, toolAuth string
+	if host != nil {
+		toolURL = host.baseURL
+		toolAuth = host.auth
+	}
+	stateRoot := filepath.Join(home, "state")
+	jsonlRoot := filepath.Join(stateRoot, "jsonl")
+	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, jsonlRoot, home, r.token, toolURL, toolAuth)
+	if err != nil {
+		if host != nil {
+			host.Close()
+		}
+		return nil, err
+	}
+	session.toolHost = host
 	r.baseURL = session.baseURL
 	r.bridgeAuth = session.bridgeAuth
 	return session, nil
+}
+
+func (r *cursorRunner) toolSelection(request StageRequest) cursorToolSelection {
+	if !r.customTools.empty() {
+		return resolveToolSelection(r.customTools, request.AllowedCommands)
+	}
+	return resolveToolSelection(cursorStageTools(request.Stage), request.AllowedCommands)
 }
 
 func (r *cursorRunner) createAgent(ctx context.Context, request StageRequest) (string, error) {
