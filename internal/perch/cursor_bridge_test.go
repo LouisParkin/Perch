@@ -151,7 +151,7 @@ func TestBridgeEnvIsExactAllowlist(t *testing.T) {
 }
 
 func TestBridgeCommandArgsWireWorkspaceAndState(t *testing.T) {
-	args := bridgeCommandArgs("/work", "/state", "")
+	args := bridgeCommandArgs("/work", "/state", "", "", "")
 	if len(args) != 4 || args[0] != "--workspace" || args[1] != "/work" ||
 		args[2] != "--state-root" || args[3] != "/state" {
 		t.Fatalf("unexpected args: %v", args)
@@ -292,7 +292,7 @@ func TestProbeBridgeStartupHTTPUnauthorizedMe(t *testing.T) {
 
 func TestBridgeEnvUsedBySpawnHelper(t *testing.T) {
 	cmd := bridgeProcessCommand(context.Background(), "/bin/true", "/work", "/state", "/state/jsonl",
-		"/run/home", "/run/tmp", "k",
+		"/run/home", "/run/tmp", "k", "", "",
 		[]string{"PATH=/bin", "CURSOR_API_KEY=leak", "ANTHROPIC_API_KEY=leak"})
 	joined := strings.Join(cmd.Env, "\n")
 	if !strings.Contains(joined, "CURSOR_API_KEY=k") {
@@ -301,7 +301,7 @@ func TestBridgeEnvUsedBySpawnHelper(t *testing.T) {
 	if strings.Contains(joined, "ANTHROPIC_API_KEY") || strings.Contains(joined, "CURSOR_API_KEY=leak") {
 		t.Fatalf("inherited secrets in env: %v", cmd.Env)
 	}
-	if fmt.Sprint(cmd.Args[1:]) != fmt.Sprint(bridgeCommandArgs("/work", "/state", "/state/jsonl")) {
+	if fmt.Sprint(cmd.Args[1:]) != fmt.Sprint(bridgeCommandArgs("/work", "/state", "/state/jsonl", "", "")) {
 		t.Fatalf("want bridge args, got %v", cmd.Args)
 	}
 }

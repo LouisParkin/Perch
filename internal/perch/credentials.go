@@ -93,7 +93,7 @@ func verifyCursor(ctx context.Context, config machineConfig, options Options) (s
 	workspace := filepath.Join(root, "workspace")
 	stateRoot := filepath.Join(root, "state")
 	jsonlRoot := filepath.Join(stateRoot, "jsonl")
-	session, err := startBridgeSession(ctx, binary, workspace, stateRoot, jsonlRoot, home, apiKey)
+	session, err := startBridgeSession(ctx, binary, workspace, stateRoot, jsonlRoot, home, apiKey, "", "")
 	if err != nil {
 		return "", fmt.Errorf("check the Cursor API key from %s: %w", env, err)
 	}

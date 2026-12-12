@@ -42,6 +42,7 @@ type bridgeSession struct {
 	bridgeAuth string
 	cmd        *exec.Cmd
 	stderr     io.ReadCloser
+	toolHost   *cursorToolHost
 	stopOnce   sync.Once
 }
 
@@ -170,10 +171,19 @@ func bridgeVerified(dir string, pin BridgeRelease, platform, wantSHA string) boo
 }
 
 // startBridgeSession spawns binary, waits for a valid ready line, and reads
-// the Connect bearer from authTokenFile.
-func startBridgeSession(ctx context.Context, binary, workspace, stateRoot, jsonlRoot, home, apiKey string) (*bridgeSession, error) {
+// the Connect bearer from authTokenFile. toolCallbackURL is the loopback
+// Connect base URL for CallCustomTool (empty skips the flags).
+func startBridgeSession(ctx context.Context, binary, workspace, stateRoot, jsonlRoot, home, apiKey, toolCallbackURL, toolCallbackAuth string) (*bridgeSession, error) {
 	if binary == "" {
 		return nil, fmt.Errorf("cursor-sdk-bridge binary path is empty")
+	}
+	if toolCallbackURL != "" {
+		if err := validateToolCallbackBaseURL(toolCallbackURL); err != nil {
+			return nil, err
+		}
+		if toolCallbackAuth == "" {
+			return nil, fmt.Errorf("tool callback auth token is empty")
+		}
 	}
 	tmpdir := filepath.Join(home, "tmp")
 	for _, dir := range []string{home, tmpdir, stateRoot, jsonlRoot} {
@@ -184,7 +194,7 @@ func startBridgeSession(ctx context.Context, binary, workspace, stateRoot, jsonl
 			return nil, err
 		}
 	}
-	cmd := bridgeProcessCommand(ctx, binary, workspace, stateRoot, jsonlRoot, home, tmpdir, apiKey, os.Environ())
+	cmd := bridgeProcessCommand(ctx, binary, workspace, stateRoot, jsonlRoot, home, tmpdir, apiKey, toolCallbackURL, toolCallbackAuth, os.Environ())
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return nil, err
@@ -302,6 +312,9 @@ func (s *bridgeSession) Stop(ctx context.Context) {
 				case <-time.After(time.Second):
 				}
 			}
+		}
+		if s.toolHost != nil {
+			s.toolHost.Close()
 		}
 	})
 }
