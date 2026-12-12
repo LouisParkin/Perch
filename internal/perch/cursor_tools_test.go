@@ -240,6 +240,10 @@ func TestProductionStagesHaveNoCustomTools(t *testing.T) {
 			t.Fatalf("%s must ship with an empty custom-tool catalog", stage)
 		}
 	}
+	sel := cursorStageTools("implement")
+	if !sel.runCommand || !sel.gitStatus || sel.echo {
+		t.Fatalf("implement catalog: %#v", sel)
+	}
 }
 
 func TestCreateAgentIncludesEchoWhenSelected(t *testing.T) {

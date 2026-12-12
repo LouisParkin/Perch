@@ -395,17 +395,17 @@ func TestCursorRunnerErrorStatusReturnsError(t *testing.T) {
 func TestCursorRunnerRefusesLockedStages(t *testing.T) {
 	runner := &cursorRunner{baseURL: "http://127.0.0.1:1", bridgeAuth: "k", token: "k"}
 	_, err := runner.Start(context.Background(), StageRequest{
-		Stage:     "implement",
+		Stage:     "fix",
 		Directory: t.TempDir(),
 		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
-		Prompt:    "Implement.",
+		Prompt:    "Fix.",
 	})
 	if err == nil {
 		t.Fatal("want locked-stage refusal")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "later slices") || !strings.Contains(msg, "grill") || !strings.Contains(msg, "plan") {
-		t.Fatalf("want gate naming unlocked Stages, got %v", err)
+	if !strings.Contains(msg, "later slices") || !strings.Contains(msg, "implement") {
+		t.Fatalf("want gate naming unlocked Stages including implement, got %v", err)
 	}
 }
 

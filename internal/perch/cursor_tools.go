@@ -35,11 +35,14 @@ func (s cursorToolSelection) empty() bool {
 	return !s.echo && !s.runCommand && !s.gitStatus
 }
 
-// cursorStageTools is the production catalog for a Stage. Empty until
-// implement unlocks run_project_command / git_status.
+// cursorStageTools is the production catalog for a Stage.
 func cursorStageTools(stage string) cursorToolSelection {
-	_ = stage
-	return cursorToolSelection{}
+	switch stage {
+	case "implement":
+		return cursorToolSelection{runCommand: true, gitStatus: true}
+	default:
+		return cursorToolSelection{}
+	}
 }
 
 func resolveToolSelection(sel cursorToolSelection, allowed []string) cursorToolSelection {
