@@ -14,13 +14,13 @@ import (
 )
 
 func TestSupportedCursorStage(t *testing.T) {
-	for _, stage := range []string{"rate", "spec", "grill", "plan", "implement"} {
+	for _, stage := range []string{"rate", "spec", "grill", "plan", "implement", "fix"} {
 		if err := supportedCursorStage(stage); err != nil {
 			t.Fatalf("%s: %v", stage, err)
 		}
 	}
-	if err := supportedCursorStage("fix"); err == nil {
-		t.Fatal("fix must stay locked")
+	if err := supportedCursorStage("review-spec"); err == nil {
+		t.Fatal("review must stay locked")
 	}
 }
 
@@ -544,7 +544,7 @@ func TestImplementCreateAgentToolsAndCustomTools(t *testing.T) {
 	if err := json.Unmarshal(received, &body); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"read", "grep", "glob", "ls", "edit"}
+	want := []string{"read", "grep", "glob", "ls", "edit", "mcp"}
 	if len(body.Options.Tools.Names) != len(want) {
 		t.Fatalf("tools: got %v", body.Options.Tools.Names)
 	}
@@ -567,6 +567,51 @@ func TestImplementCreateAgentToolsAndCustomTools(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".cursor", "skills", "tdd", "SKILL.md")); err != nil {
 		t.Fatalf("want tdd skill for implement: %v", err)
+	}
+}
+
+func TestFixCreateAgentToolsAndCustomTools(t *testing.T) {
+	var received json.RawMessage
+	bridge := newFakeBridge(t)
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(&captureHandler{bridge: bridge, captured: &received})
+	defer srv.Close()
+
+	home := t.TempDir()
+	runner := fakeCursor(srv.URL, "k", "k")
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "fix",
+		Directory:       t.TempDir(),
+		ConfigDirectory: home,
+		SkillsDirectory: writeMinimalSkillsPin(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		AllowedCommands: []string{"go test ./..."},
+		Prompt:          "Fix findings.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Options struct {
+			Tools struct {
+				Names []string `json:"names"`
+			} `json:"tools"`
+			Local struct {
+				CustomTools map[string]any `json:"customTools"`
+			} `json:"local"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(received, &body); err != nil {
+		t.Fatal(err)
+	}
+	if !containsString(body.Options.Tools.Names, "mcp") {
+		t.Fatalf("fix needs mcp with custom tools, got %v", body.Options.Tools.Names)
+	}
+	if _, ok := body.Options.Local.CustomTools["run_project_command"]; !ok {
+		t.Fatalf("want run_project_command, got %#v", body.Options.Local.CustomTools)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cursor", "hooks.json")); err != nil {
+		t.Fatalf("want hooks for fix: %v", err)
 	}
 }
 

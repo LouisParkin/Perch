@@ -24,4 +24,6 @@ Amendment (#98, 2026-12-11, grill/plan): Cursor also unlocks `grill` and `plan` 
 
 Amendment (#98, 2026-12-11, custom tools): when a Stage selects custom tools, Perch listens on loopback for `SdkCustomToolCallbackService/CallCustomTool` (Bearer auth; fail closed if the callback base URL is not loopback) and passes `--tool-callback-url` / `--tool-callback-auth-token` to the bridge. Closed builtins: `perch_echo` (tests/live probe only), `run_project_command` (exact `AllowedCommands`, scrubbed `projectEnvironment`), and `git_status`.
 
-Amendment (#98, 2026-12-12, implement): Cursor unlocks `implement` with built-ins `[read, grep, glob, ls, edit]`, custom `run_project_command` / `git_status`, and the same fail-closed USER hooks as design Stages. No sandbox. Fix and review stay locked.
+Amendment (#98, 2026-12-12, implement): Cursor unlocks `implement` with built-ins `[read, grep, glob, ls, edit]`, custom `run_project_command` / `git_status`, and the same fail-closed USER hooks as design Stages. No sandbox.
+
+Amendment (#98, 2026-12-14, custom tools + fix): when any custom tools are selected, CreateAgent also allows the `mcp` tool group (custom tools appear as MCP `custom-user-tools`; without it the bridge never CallCustomTools). After bridge ready, Perch also calls `SetToolCallback` with the loopback host URL. Cursor unlocks `fix` on the same catalog as implement. Review stays locked. Live probes confirmed CallCustomTool round-trip, deny-probe, and `edit` creating new files without `write`.

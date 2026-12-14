@@ -41,6 +41,8 @@ type cursorRunner struct {
 	// customTools overrides the Stage catalog for tests and the live probe.
 	// Production leaves this empty so shipped Stages register no custom tools.
 	customTools cursorToolSelection
+	// lastToolHost is the host from the latest connect (live probes assert calls).
+	lastToolHost *cursorToolHost
 }
 
 // bridgeProcessCommand builds the production child process for the pinned
@@ -160,8 +162,24 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 		return nil, err
 	}
 	session.toolHost = host
+	r.lastToolHost = host
 	r.baseURL = session.baseURL
 	r.bridgeAuth = session.bridgeAuth
+	if host != nil {
+		// SetToolCallback after ready, in case launch flags alone are ignored.
+		body, err := json.Marshal(map[string]any{
+			"url":       host.baseURL,
+			"authToken": host.auth,
+		})
+		if err != nil {
+			session.Stop(context.Background())
+			return nil, err
+		}
+		if _, err := r.connectUnary(ctx, "/sdk.v1.SdkBridgeControlService/SetToolCallback", body); err != nil {
+			session.Stop(context.Background())
+			return nil, fmt.Errorf("cursor SetToolCallback: %w", err)
+		}
+	}
 	return session, nil
 }
 

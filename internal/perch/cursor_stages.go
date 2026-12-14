@@ -18,6 +18,7 @@ var cursorStages = map[string]cursorStageProfile{
 	"grill":     {tools: designCursorTools},
 	"plan":      {tools: designCursorTools},
 	"implement": {tools: designCursorTools},
+	"fix":       {tools: designCursorTools},
 }
 
 // supportedCursorStage refuses Stages not yet unlocked on the Cursor backend.
@@ -25,7 +26,7 @@ func supportedCursorStage(stage string) error {
 	if _, ok := cursorStages[stage]; ok {
 		return nil
 	}
-	return fmt.Errorf("cursor backend supports only the rate, spec, grill, plan and implement Stages until later slices land; got %q", stage)
+	return fmt.Errorf("cursor backend supports only the rate, spec, grill, plan, implement and fix Stages until later slices land; got %q", stage)
 }
 
 // cursorSteering is Stage steering with bare Skill folder names (no plugin namespace).
@@ -44,8 +45,13 @@ func (r *cursorRunner) agentOptions(request StageRequest) map[string]any {
 		"cwd":            []string{request.Directory},
 		"settingSources": []string{"SETTING_SOURCE_USER"},
 	}
-	if defs := cursorCustomToolDefs(r.toolSelection(request), request.AllowedCommands); len(defs) > 0 {
+	sel := r.toolSelection(request)
+	if defs := cursorCustomToolDefs(sel, request.AllowedCommands); len(defs) > 0 {
 		local["customTools"] = defs
+		// Custom tools ride on MCP; keep the group allowed when any are selected.
+		if !containsString(names, "mcp") {
+			names = append(append([]string(nil), names...), "mcp")
+		}
 	}
 	return map[string]any{
 		"apiKey":          r.token,

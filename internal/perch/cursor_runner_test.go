@@ -66,6 +66,7 @@ func newFakeBridge(t *testing.T) *fakeBridge {
 func (b *fakeBridge) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/sdk.v1.SdkBridgeControlService/GetVersion", b.handleGetVersion)
+	mux.HandleFunc("/sdk.v1.SdkBridgeControlService/SetToolCallback", b.handleSetToolCallback)
 	mux.HandleFunc("/sdk.v1.SdkCursorService/Me", b.handleMe)
 	mux.HandleFunc("/sdk.v1.SdkCursorService/ListModels", b.handleListModels)
 	mux.HandleFunc("/sdk.v1.SdkAgentService/CreateAgent", b.handleCreateAgent)
@@ -73,6 +74,14 @@ func (b *fakeBridge) handler() http.Handler {
 	mux.HandleFunc("/sdk.v1.SdkAgentService/Send", b.handleSend)
 	mux.HandleFunc("/sdk.v1.SdkAgentService/CancelRun", b.handleCancelRun)
 	return mux
+}
+
+func (b *fakeBridge) handleSetToolCallback(w http.ResponseWriter, r *http.Request) {
+	if !b.checkBridgeAuth(w, r) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{}`))
 }
 
 func (b *fakeBridge) handleResumeAgentHTTP(w http.ResponseWriter, r *http.Request) {
@@ -395,17 +404,17 @@ func TestCursorRunnerErrorStatusReturnsError(t *testing.T) {
 func TestCursorRunnerRefusesLockedStages(t *testing.T) {
 	runner := &cursorRunner{baseURL: "http://127.0.0.1:1", bridgeAuth: "k", token: "k"}
 	_, err := runner.Start(context.Background(), StageRequest{
-		Stage:     "fix",
+		Stage:     "review-spec",
 		Directory: t.TempDir(),
 		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
-		Prompt:    "Fix.",
+		Prompt:    "Review.",
 	})
 	if err == nil {
 		t.Fatal("want locked-stage refusal")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "later slices") || !strings.Contains(msg, "implement") {
-		t.Fatalf("want gate naming unlocked Stages including implement, got %v", err)
+	if !strings.Contains(msg, "later slices") || !strings.Contains(msg, "fix") {
+		t.Fatalf("want gate naming unlocked Stages including fix, got %v", err)
 	}
 }
 

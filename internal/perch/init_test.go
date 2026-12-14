@@ -27,9 +27,17 @@ import (
 )
 
 // TestMain lets the test binary stand in for the perch executable when
-// perch re-runs itself for the isolated Bedrock credential check.
+// perch re-runs itself for the isolated Bedrock credential check, and when
+// Cursor USER hooks invoke `perch hook cursor-guard` during live probes.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "__perch-check-bedrock" {
+		if err := perch.Execute(context.Background(), os.Args[1:], perch.Options{}); err != nil {
+			fmt.Fprintln(os.Stderr, "perch:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if len(os.Args) == 3 && os.Args[1] == "hook" && os.Args[2] == "cursor-guard" {
 		if err := perch.Execute(context.Background(), os.Args[1:], perch.Options{}); err != nil {
 			fmt.Fprintln(os.Stderr, "perch:", err)
 			os.Exit(1)
