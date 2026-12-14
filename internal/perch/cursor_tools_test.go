@@ -300,6 +300,140 @@ func TestWriteFindingsRejectsEscape(t *testing.T) {
 	}
 }
 
+func TestWriteFindingsRejectsSymlinkFile(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	if err := os.WriteFile(outside, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rel := filepath.Join(".scratch", "slug", "review-standards.md")
+	dest := filepath.Join(dir, rel)
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, dest); err != nil {
+		t.Fatal(err)
+	}
+	host, err := listenCursorToolHost(dir, nil, cursorToolSelection{writeFindings: true}, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "write_findings",
+		"args":     map[string]any{"markdown": "## Standards\n\nleak\n"},
+		"agentId":  "a",
+	}, host.auth)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("symlink leaf must fail: %s", body)
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "keep\n" {
+		t.Fatalf("outside target changed: %q", got)
+	}
+}
+
+func TestWriteFindingsRejectsSymlinkParent(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, ".scratch")); err != nil {
+		t.Fatal(err)
+	}
+	rel := filepath.Join(".scratch", "slug", "review-standards.md")
+	host, err := listenCursorToolHost(dir, nil, cursorToolSelection{writeFindings: true}, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "write_findings",
+		"args":     map[string]any{"markdown": "## Standards\n\nleak\n"},
+		"agentId":  "a",
+	}, host.auth)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("symlink parent must fail: %s", body)
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("wrote through .scratch symlink: %v", entries)
+	}
+}
+
+func TestWriteFindingsUsesStageScratchName(t *testing.T) {
+	for _, stage := range []string{"review-standards", "review-spec"} {
+		t.Run(stage, func(t *testing.T) {
+			dir := t.TempDir()
+			rel := cursorFindingsPath(dir, stage)
+			if !strings.HasSuffix(rel, stage+".md") {
+				t.Fatalf("path %q must end with %s.md", rel, stage)
+			}
+			host, err := listenCursorToolHost(dir, nil, cursorToolSelection{writeFindings: true}, rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer host.Close()
+			marker := "## " + stage + "\n\nok\n"
+			resp := postCallCustomTool(t, host, map[string]any{
+				"toolName": "write_findings",
+				"args":     map[string]any{"markdown": marker},
+				"agentId":  "a",
+			}, host.auth)
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status %d: %s", resp.StatusCode, body)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(got), stage) {
+				t.Fatalf("wrote wrong file content: %q", got)
+			}
+			other := "review-standards"
+			if stage == "review-standards" {
+				other = "review-spec"
+			}
+			otherPath := cursorFindingsPath(dir, other)
+			if _, err := os.Stat(filepath.Join(dir, otherPath)); !os.IsNotExist(err) {
+				t.Fatalf("must not write %s when stage is %s: %v", otherPath, stage, err)
+			}
+		})
+	}
+}
+
+func TestWriteFindingsRejectsEmptyMarkdown(t *testing.T) {
+	dir := t.TempDir()
+	rel := filepath.Join(".scratch", "slug", "review-standards.md")
+	host, err := listenCursorToolHost(dir, nil, cursorToolSelection{writeFindings: true}, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "write_findings",
+		"args":     map[string]any{"markdown": "  \n"},
+		"agentId":  "a",
+	}, host.auth)
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("empty markdown must fail")
+	}
+	if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
+		t.Fatalf("must not create empty findings file: %v", err)
+	}
+}
+
 func TestWriteFindingsRequiresPath(t *testing.T) {
 	_, err := listenCursorToolHost(t.TempDir(), nil, cursorToolSelection{writeFindings: true}, "")
 	if err == nil || !strings.Contains(err.Error(), "scratch path") {
@@ -459,10 +593,10 @@ func TestCallCustomToolRejectsUnselectedTools(t *testing.T) {
 	}
 	defer host.Close()
 
-	for _, name := range []string{"run_project_command", "git_status"} {
+	for _, name := range []string{"run_project_command", "git_status", "write_findings"} {
 		resp := postCallCustomTool(t, host, map[string]any{
 			"toolName": name,
-			"args":     map[string]any{"command": "go test ./..."},
+			"args":     map[string]any{"command": "go test ./...", "markdown": "## Standards\n"},
 			"agentId":  "a",
 		}, host.auth)
 		body, _ := io.ReadAll(resp.Body)

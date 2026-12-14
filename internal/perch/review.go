@@ -110,7 +110,7 @@ func standardsCall(ctx context.Context, skills, worktree, planned string, axis r
 		write: func(reply string) error {
 			body, _ := standardsFindings(reply)
 			path := worktreeCheckpoints(worktree).scratch(axis.stage + ".md")
-			if err := os.WriteFile(filepath.Join(worktree, path), []byte(redact("## "+axis.axis+"\n\n"+body+"\n")), 0o644); err != nil {
+			if err := writeWorktreeFile(worktree, path, []byte(redact("## "+axis.axis+"\n\n"+body+"\n")), 0o644); err != nil {
 				return fmt.Errorf("%s: write %s: %w", axis.stage, path, err)
 			}
 			return readFindings(worktree, axis)

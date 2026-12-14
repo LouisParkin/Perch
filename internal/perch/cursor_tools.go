@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -355,8 +354,14 @@ func (h *cursorToolHost) writeFindings(args map[string]any) (map[string]any, err
 		return nil, fmt.Errorf("write_findings path not configured")
 	}
 	markdown, _ := args["markdown"].(string)
-	if markdown != "" && !strings.HasSuffix(markdown, "\n") {
+	if strings.TrimSpace(markdown) == "" {
+		return nil, fmt.Errorf("write_findings requires non-empty markdown")
+	}
+	if !strings.HasSuffix(markdown, "\n") {
 		markdown += "\n"
+	}
+	if len(markdown) > maxFindingsBytes {
+		return nil, fmt.Errorf("write_findings markdown larger than %d KiB", maxFindingsBytes>>10)
 	}
 	absDir, err := filepath.Abs(h.dir)
 	if err != nil {
@@ -367,10 +372,7 @@ func (h *cursorToolHost) writeFindings(args map[string]any) (map[string]any, err
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, fmt.Errorf("write_findings path escapes worktree")
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(dest, []byte(markdown), 0600); err != nil {
+	if err := writeWorktreeFile(absDir, rel, []byte(markdown), 0o600); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "path": h.writePath}, nil
