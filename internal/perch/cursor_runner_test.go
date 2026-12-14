@@ -401,20 +401,16 @@ func TestCursorRunnerErrorStatusReturnsError(t *testing.T) {
 	}
 }
 
-func TestCursorRunnerRefusesLockedStages(t *testing.T) {
+func TestCursorRunnerRefusesUnknownStages(t *testing.T) {
 	runner := &cursorRunner{baseURL: "http://127.0.0.1:1", bridgeAuth: "k", token: "k"}
 	_, err := runner.Start(context.Background(), StageRequest{
-		Stage:     "deliver",
+		Stage:     "prototype",
 		Directory: t.TempDir(),
 		Cloud:     CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
-		Prompt:    "Deliver.",
+		Prompt:    "Prototype.",
 	})
-	if err == nil {
-		t.Fatal("want locked-stage refusal")
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, "later slices") || !strings.Contains(msg, "review-spec") {
-		t.Fatalf("want gate naming unlocked Stages including review, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "prototype") {
+		t.Fatalf("want unknown-stage refusal, got %v", err)
 	}
 }
 

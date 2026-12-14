@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -121,7 +120,8 @@ func prCall(ctx context.Context, skills, worktree, base string) (shortCall, bool
 	return shortCall{stage: "deliver", name: "deliver-local", prompt: prompt.String(), maxTokens: prMaxTokens,
 		check: func(reply string) bool { _, _, err := splitPR(reply); return err == nil },
 		write: func(reply string) error {
-			if err := os.WriteFile(filepath.Join(worktree, worktreeCheckpoints(worktree).scratch("pr.md")), []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
+			path := worktreeCheckpoints(worktree).scratch("pr.md")
+			if err := writeWorktreeFile(worktree, path, []byte(strings.TrimSpace(reply)+"\n"), 0o644); err != nil {
 				return fmt.Errorf("deliver: write pr.md: %w", err)
 			}
 			return nil
@@ -184,7 +184,7 @@ func deliverStage(ctx context.Context, s *stages, questions *questionLog) error 
 	}
 	// pr.md is committed and pushed, so it must hold what the developer sees.
 	if published := defuseMentions(redact(text)); published != text {
-		if err := os.WriteFile(filepath.Join(worktree, reviewed), []byte(published), 0o644); err != nil {
+		if err := writeWorktreeFile(worktree, reviewed, []byte(published), 0o644); err != nil {
 			return fmt.Errorf("deliver: rewrite pr.md: %w", err)
 		}
 		text = published

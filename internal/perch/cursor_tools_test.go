@@ -242,15 +242,19 @@ func TestProductionStagesHaveNoCustomTools(t *testing.T) {
 	}
 	for _, stage := range []string{"implement", "fix"} {
 		sel := cursorStageTools(stage)
-		if !sel.runCommand || !sel.gitStatus || sel.echo || sel.writeFindings {
+		if !sel.runCommand || !sel.gitStatus || sel.echo || sel.writeFindings || sel.writePRText {
 			t.Fatalf("%s catalog: %#v", stage, sel)
 		}
 	}
 	for _, stage := range []string{"review-standards", "review-spec"} {
 		sel := cursorStageTools(stage)
-		if !sel.writeFindings || sel.runCommand || sel.gitStatus || sel.echo {
+		if !sel.writeFindings || sel.writePRText || sel.runCommand || sel.gitStatus || sel.echo {
 			t.Fatalf("%s catalog: %#v", stage, sel)
 		}
+	}
+	sel := cursorStageTools("deliver")
+	if !sel.writePRText || sel.writeFindings || sel.runCommand || sel.gitStatus || sel.echo {
+		t.Fatalf("deliver catalog: %#v", sel)
 	}
 }
 
@@ -436,8 +440,71 @@ func TestWriteFindingsRejectsEmptyMarkdown(t *testing.T) {
 
 func TestWriteFindingsRequiresPath(t *testing.T) {
 	_, err := listenCursorToolHost(t.TempDir(), nil, cursorToolSelection{writeFindings: true}, "")
-	if err == nil || !strings.Contains(err.Error(), "scratch path") {
+	if err == nil || !strings.Contains(err.Error(), "scratch write tool needs a path") {
 		t.Fatalf("want scratch path error, got %v", err)
+	}
+}
+
+func TestWritePRTextWritesOnlyScratchPath(t *testing.T) {
+	dir := t.TempDir()
+	rel := cursorPRPath(dir)
+	host, err := listenCursorToolHost(dir, nil, cursorToolSelection{writePRText: true}, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "write_pr_text",
+		"args":     map[string]any{"markdown": "# Title\n\nBody."},
+		"agentId":  "a",
+	}, host.auth)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(got), "# Title\n") || !strings.HasSuffix(string(got), "\n") {
+		t.Fatalf("pr file: %q", got)
+	}
+}
+
+func TestCallCustomToolRejectsWritePRTextWhenUnselected(t *testing.T) {
+	host, err := listenCursorToolHost(t.TempDir(), nil, cursorToolSelection{writeFindings: true}, filepath.Join(".scratch", "s", "review-standards.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "write_pr_text",
+		"args":     map[string]any{"markdown": "# Title\n\nBody.\n"},
+		"agentId":  "a",
+	}, host.auth)
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("write_pr_text must fail when not selected")
+	}
+}
+
+func TestCursorHostWritePathByStage(t *testing.T) {
+	dir := t.TempDir()
+	for _, stage := range []string{"review-standards", "review-spec"} {
+		got := cursorHostWritePath(dir, stage, cursorStageTools(stage))
+		want := cursorFindingsPath(dir, stage)
+		if got != want || !strings.HasSuffix(got, stage+".md") {
+			t.Fatalf("%s: got %q want %q", stage, got, want)
+		}
+	}
+	got := cursorHostWritePath(dir, "deliver", cursorStageTools("deliver"))
+	want := cursorPRPath(dir)
+	if got != want || !strings.HasSuffix(got, "pr.md") {
+		t.Fatalf("deliver: got %q want %q", got, want)
+	}
+	if cursorHostWritePath(dir, "implement", cursorStageTools("implement")) != "" {
+		t.Fatal("implement must not get a scratch write path")
 	}
 }
 
@@ -593,7 +660,7 @@ func TestCallCustomToolRejectsUnselectedTools(t *testing.T) {
 	}
 	defer host.Close()
 
-	for _, name := range []string{"run_project_command", "git_status", "write_findings"} {
+	for _, name := range []string{"run_project_command", "git_status", "write_findings", "write_pr_text"} {
 		resp := postCallCustomTool(t, host, map[string]any{
 			"toolName": name,
 			"args":     map[string]any{"command": "go test ./...", "markdown": "## Standards\n"},

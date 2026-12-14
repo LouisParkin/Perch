@@ -22,20 +22,33 @@ var cursorStages = map[string]cursorStageProfile{
 	"fix":              {tools: designCursorTools},
 	"review-standards": {tools: reviewCursorTools},
 	"review-spec":      {tools: reviewCursorTools},
+	"deliver":          {tools: reviewCursorTools},
 }
 
-// supportedCursorStage refuses Stages not yet unlocked on the Cursor backend.
+// supportedCursorStage refuses Stages not unlocked on the Cursor backend.
 func supportedCursorStage(stage string) error {
 	if _, ok := cursorStages[stage]; ok {
 		return nil
 	}
-	return fmt.Errorf("cursor backend supports only the rate, spec, grill, plan, implement, fix, review-standards and review-spec Stages until later slices land; got %q", stage)
+	return fmt.Errorf("cursor backend does not support Stage %q", stage)
 }
 
-// cursorSteering is Stage steering with bare Skill folder names (no plugin namespace).
+// cursorSteering is Stage steering with bare Skill folder names (no plugin namespace)
+// and Cursor custom-tool write instructions for review/deliver.
 func cursorSteering(stage string) string {
 	s := stageRunners[stage].steering
-	return strings.ReplaceAll(s, "mattpocock-skills:", "")
+	s = strings.ReplaceAll(s, "mattpocock-skills:", "")
+	switch stage {
+	case "review-standards", "review-spec":
+		s = strings.ReplaceAll(s,
+			"Write the findings to the findings file named in the prompt, and change no\nother file.",
+			"Write the findings with the write_findings custom tool, and change no\nother file.")
+	case "deliver":
+		s = strings.ReplaceAll(s,
+			"Write the description to the pr.md file named in the\nprompt:",
+			"Write the description with the write_pr_text custom tool\n(first line \"# <title>\", blank line, then the body):")
+	}
+	return s
 }
 
 func (r *cursorRunner) agentOptions(request StageRequest) map[string]any {

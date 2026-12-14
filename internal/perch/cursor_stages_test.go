@@ -14,18 +14,18 @@ import (
 )
 
 func TestSupportedCursorStage(t *testing.T) {
-	for _, stage := range []string{"rate", "spec", "grill", "plan", "implement", "fix", "review-standards", "review-spec"} {
+	for _, stage := range []string{"rate", "spec", "grill", "plan", "implement", "fix", "review-standards", "review-spec", "deliver"} {
 		if err := supportedCursorStage(stage); err != nil {
 			t.Fatalf("%s: %v", stage, err)
 		}
 	}
-	if err := supportedCursorStage("deliver"); err == nil {
-		t.Fatal("deliver must stay locked")
+	if err := supportedCursorStage("prototype"); err == nil {
+		t.Fatal("unknown Stage must stay refused")
 	}
 }
 
 func TestCursorSteeringUsesBareSkillNames(t *testing.T) {
-	for _, stage := range []string{"spec", "grill", "plan", "implement", "review-standards", "review-spec"} {
+	for _, stage := range []string{"spec", "grill", "plan", "implement", "review-standards", "review-spec", "deliver"} {
 		got := cursorSteering(stage)
 		if strings.Contains(got, "mattpocock-skills:") {
 			t.Fatalf("%s: Cursor steering must use bare Skill names, got %q", stage, got)
@@ -45,6 +45,12 @@ func TestCursorSteeringUsesBareSkillNames(t *testing.T) {
 	}
 	if !strings.Contains(cursorSteering("review-standards"), "code-review") {
 		t.Fatal("want code-review in review-standards steering")
+	}
+	if !strings.Contains(cursorSteering("review-standards"), "write_findings") {
+		t.Fatal("want write_findings in review Cursor steering")
+	}
+	if !strings.Contains(cursorSteering("deliver"), "write_pr_text") || !strings.Contains(cursorSteering("deliver"), "pr") {
+		t.Fatalf("want write_pr_text and pr Skill in deliver Cursor steering, got %q", cursorSteering("deliver"))
 	}
 }
 
@@ -637,6 +643,112 @@ func TestReviewCreateAgentToolsAndWriteFindings(t *testing.T) {
 	}
 }
 
+func TestDeliverCreateAgentToolsAndWritePRText(t *testing.T) {
+	var received json.RawMessage
+	bridge := newFakeBridge(t)
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(&captureHandler{bridge: bridge, captured: &received})
+	defer srv.Close()
+
+	work := t.TempDir()
+	home := t.TempDir()
+	runner := fakeCursor(srv.URL, "k", "k")
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "deliver",
+		Directory:       work,
+		ConfigDirectory: home,
+		SkillsDirectory: writeMinimalSkillsPin(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt:          "Deliver.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Options struct {
+			Tools struct {
+				Names []string `json:"names"`
+			} `json:"tools"`
+			Local struct {
+				CustomTools map[string]any `json:"customTools"`
+			} `json:"local"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(received, &body); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"read", "grep", "glob", "ls", "mcp"}
+	if len(body.Options.Tools.Names) != len(want) {
+		t.Fatalf("tools: got %v", body.Options.Tools.Names)
+	}
+	for i, name := range want {
+		if body.Options.Tools.Names[i] != name {
+			t.Fatalf("tools[%d]=%q", i, body.Options.Tools.Names[i])
+		}
+	}
+	if _, ok := body.Options.Local.CustomTools["write_pr_text"]; !ok {
+		t.Fatalf("want write_pr_text, got %#v", body.Options.Local.CustomTools)
+	}
+	if _, ok := body.Options.Local.CustomTools["write_findings"]; ok {
+		t.Fatal("deliver must not get write_findings")
+	}
+	if containsString(body.Options.Tools.Names, "edit") {
+		t.Fatal("deliver must not get edit")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cursor", "hooks.json")); err != nil {
+		t.Fatalf("want hooks: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cursor", "skills", "pr", "SKILL.md")); err != nil {
+		t.Fatalf("want pr skill: %v", err)
+	}
+}
+
+func TestRunnerWiresScratchWritePath(t *testing.T) {
+	for _, tc := range []struct {
+		stage  string
+		suffix string
+	}{
+		{"review-standards", "review-standards.md"},
+		{"review-spec", "review-spec.md"},
+		{"deliver", "pr.md"},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			bridge := newFakeBridge(t)
+			bridge.requireBridgeAuth = "spawn-bearer"
+			bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+			srv := httptest.NewServer(bridge.handler())
+			defer srv.Close()
+
+			work := t.TempDir()
+			home := t.TempDir()
+			binary := writeFakeBridgeScript(t, srv.URL, "spawn-bearer")
+			runner := &cursorRunner{token: "api-key", bridgeBinary: binary}
+			_, err := runner.Start(context.Background(), StageRequest{
+				Stage:           tc.stage,
+				Directory:       work,
+				ConfigDirectory: home,
+				SkillsDirectory: writeMinimalSkillsPin(t),
+				Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+				Prompt:          "Go.",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertBridgeProcessStopped(t, home)
+			if runner.lastToolHost == nil {
+				t.Fatal("want tool host")
+			}
+			want := cursorHostWritePath(work, tc.stage, cursorStageTools(tc.stage))
+			if runner.lastToolHost.writePath != want {
+				t.Fatalf("writePath=%q want %q", runner.lastToolHost.writePath, want)
+			}
+			if !strings.HasSuffix(runner.lastToolHost.writePath, tc.suffix) {
+				t.Fatalf("writePath %q must end with %s", runner.lastToolHost.writePath, tc.suffix)
+			}
+		})
+	}
+}
+
 func TestFixCreateAgentToolsAndCustomTools(t *testing.T) {
 	var received json.RawMessage
 	bridge := newFakeBridge(t)
@@ -725,7 +837,7 @@ func writeMinimalSkillsPin(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(root, ".claude-plugin"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"to-spec", "to-tickets", "grill-with-docs", "grilling", "domain-modeling", "tdd", "code-review"}
+	names := []string{"to-spec", "to-tickets", "grill-with-docs", "grilling", "domain-modeling", "tdd", "code-review", "pr"}
 	var listed []string
 	for _, name := range names {
 		listed = append(listed, "skills/"+name)
