@@ -14,13 +14,10 @@ import (
 )
 
 func TestSupportedCursorStage(t *testing.T) {
-	for _, stage := range []string{"rate", "spec", "grill", "plan"} {
+	for _, stage := range []string{"rate", "spec", "grill", "plan", "implement"} {
 		if err := supportedCursorStage(stage); err != nil {
 			t.Fatalf("%s: %v", stage, err)
 		}
-	}
-	if err := supportedCursorStage("implement"); err == nil {
-		t.Fatal("implement must stay locked")
 	}
 	if err := supportedCursorStage("fix"); err == nil {
 		t.Fatal("fix must stay locked")
@@ -28,7 +25,7 @@ func TestSupportedCursorStage(t *testing.T) {
 }
 
 func TestCursorSteeringUsesBareSkillNames(t *testing.T) {
-	for _, stage := range []string{"spec", "grill", "plan"} {
+	for _, stage := range []string{"spec", "grill", "plan", "implement"} {
 		got := cursorSteering(stage)
 		if strings.Contains(got, "mattpocock-skills:") {
 			t.Fatalf("%s: Cursor steering must use bare Skill names, got %q", stage, got)
@@ -42,6 +39,9 @@ func TestCursorSteeringUsesBareSkillNames(t *testing.T) {
 	}
 	if !strings.Contains(cursorSteering("plan"), "to-tickets") {
 		t.Fatal("want to-tickets in plan steering")
+	}
+	if !strings.Contains(cursorSteering("implement"), "tdd") {
+		t.Fatal("want tdd in implement steering")
 	}
 }
 
@@ -510,13 +510,110 @@ func TestBridgeCommandArgsIncludeToolCallback(t *testing.T) {
 	}
 }
 
+func TestImplementCreateAgentToolsAndCustomTools(t *testing.T) {
+	var received json.RawMessage
+	bridge := newFakeBridge(t)
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(&captureHandler{bridge: bridge, captured: &received})
+	defer srv.Close()
+
+	home := t.TempDir()
+	runner := fakeCursor(srv.URL, "k", "k")
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "implement",
+		Directory:       t.TempDir(),
+		ConfigDirectory: home,
+		SkillsDirectory: writeMinimalSkillsPin(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		AllowedCommands: []string{"go test ./..."},
+		Prompt:          "Implement Ticket 01.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Options struct {
+			Tools struct {
+				Names []string `json:"names"`
+			} `json:"tools"`
+			Local struct {
+				CustomTools map[string]any `json:"customTools"`
+			} `json:"local"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(received, &body); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"read", "grep", "glob", "ls", "edit"}
+	if len(body.Options.Tools.Names) != len(want) {
+		t.Fatalf("tools: got %v", body.Options.Tools.Names)
+	}
+	for i, name := range want {
+		if body.Options.Tools.Names[i] != name {
+			t.Fatalf("tools[%d]=%q", i, body.Options.Tools.Names[i])
+		}
+	}
+	if _, ok := body.Options.Local.CustomTools["run_project_command"]; !ok {
+		t.Fatalf("want run_project_command, got %#v", body.Options.Local.CustomTools)
+	}
+	if _, ok := body.Options.Local.CustomTools["git_status"]; !ok {
+		t.Fatalf("want git_status, got %#v", body.Options.Local.CustomTools)
+	}
+	if _, ok := body.Options.Local.CustomTools["perch_echo"]; ok {
+		t.Fatal("perch_echo must not appear on implement")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cursor", "hooks.json")); err != nil {
+		t.Fatalf("want fail-closed hooks for implement: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cursor", "skills", "tdd", "SKILL.md")); err != nil {
+		t.Fatalf("want tdd skill for implement: %v", err)
+	}
+}
+
+func TestImplementSpawnPassesToolCallback(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.requireBridgeAuth = "spawn-bearer"
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	home := t.TempDir()
+	argsFile := filepath.Join(home, "bridge.args")
+	binary := writeFakeBridgeScriptRecordingArgs(t, srv.URL, "spawn-bearer", argsFile)
+	runner := &cursorRunner{
+		token:        "api-key",
+		bridgeBinary: binary,
+	}
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "implement",
+		Directory:       t.TempDir(),
+		ConfigDirectory: home,
+		SkillsDirectory: writeMinimalSkillsPin(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		AllowedCommands: []string{"true"},
+		Prompt:          "Implement.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBridgeProcessStopped(t, home)
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := string(raw)
+	if !strings.Contains(args, "--tool-callback-url") || !strings.Contains(args, "http://127.0.0.1:") {
+		t.Fatalf("implement must pass tool callback URL, got %q", args)
+	}
+}
+
 func writeMinimalSkillsPin(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".claude-plugin"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"to-spec", "to-tickets", "grill-with-docs", "grilling", "domain-modeling"}
+	names := []string{"to-spec", "to-tickets", "grill-with-docs", "grilling", "domain-modeling", "tdd"}
 	var listed []string
 	for _, name := range names {
 		listed = append(listed, "skills/"+name)
