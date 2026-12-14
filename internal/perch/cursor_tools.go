@@ -12,7 +12,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,15 +28,15 @@ const (
 )
 
 // cursorToolSelection picks which closed builtins a host exposes.
-// Production Stages keep this empty until implement/fix/review unlock.
 type cursorToolSelection struct {
-	echo       bool
-	runCommand bool
-	gitStatus  bool
+	echo          bool
+	runCommand    bool
+	gitStatus     bool
+	writeFindings bool
 }
 
 func (s cursorToolSelection) empty() bool {
-	return !s.echo && !s.runCommand && !s.gitStatus
+	return !s.echo && !s.runCommand && !s.gitStatus && !s.writeFindings
 }
 
 // cursorStageTools is the production catalog for a Stage.
@@ -41,6 +44,8 @@ func cursorStageTools(stage string) cursorToolSelection {
 	switch stage {
 	case "implement", "fix":
 		return cursorToolSelection{runCommand: true, gitStatus: true}
+	case "review-standards", "review-spec":
+		return cursorToolSelection{writeFindings: true}
 	default:
 		return cursorToolSelection{}
 	}
@@ -53,6 +58,11 @@ func resolveToolSelection(sel cursorToolSelection, allowed []string) cursorToolS
 	return sel
 }
 
+// cursorFindingsPath is the worktree-relative scratch file write_findings may touch.
+func cursorFindingsPath(directory, stage string) string {
+	return worktreeCheckpoints(directory).scratch(stage + ".md")
+}
+
 // cursorToolHost serves SdkCustomToolCallbackService.CallCustomTool on loopback.
 type cursorToolHost struct {
 	listener  net.Listener
@@ -62,18 +72,27 @@ type cursorToolHost struct {
 	sel       cursorToolSelection
 	dir       string
 	allowed   []string
+	writePath string // worktree-relative path for write_findings
 	closeOnce sync.Once
 	// calls counts CallCustomTool POSTs that reached the handler (live probes).
 	calls atomic.Int64
 }
 
-func listenCursorToolHost(directory string, allowed []string, sel cursorToolSelection) (*cursorToolHost, error) {
+func listenCursorToolHost(directory string, allowed []string, sel cursorToolSelection, writePath string) (*cursorToolHost, error) {
 	sel = resolveToolSelection(sel, allowed)
 	if sel.empty() {
 		return nil, nil
 	}
 	if directory == "" {
 		return nil, fmt.Errorf("cursor tool host needs a worktree directory")
+	}
+	if sel.writeFindings {
+		if writePath == "" {
+			return nil, fmt.Errorf("write_findings needs a scratch path")
+		}
+		if filepath.IsAbs(writePath) {
+			return nil, fmt.Errorf("write_findings path must be worktree-relative")
+		}
 	}
 	token, err := randomBearerToken()
 	if err != nil {
@@ -87,12 +106,13 @@ func listenCursorToolHost(directory string, allowed []string, sel cursorToolSele
 		return nil, fmt.Errorf("listen tool callback: %w", err)
 	}
 	host := &cursorToolHost{
-		listener: ln,
-		baseURL:  "http://" + ln.Addr().String(),
-		auth:     token,
-		sel:      sel,
-		dir:      directory,
-		allowed:  append([]string(nil), allowed...),
+		listener:  ln,
+		baseURL:   "http://" + ln.Addr().String(),
+		auth:      token,
+		sel:       sel,
+		dir:       directory,
+		allowed:   append([]string(nil), allowed...),
+		writePath: writePath,
 	}
 	if err := validateToolCallbackBaseURL(host.baseURL); err != nil {
 		ln.Close()
@@ -184,6 +204,18 @@ func cursorCustomToolDefs(sel cursorToolSelection, allowed []string) map[string]
 			},
 		}
 	}
+	if sel.writeFindings {
+		defs["write_findings"] = map[string]any{
+			"description": "Write the review findings markdown to the single scratch path Perch allows for this Stage.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"markdown": map[string]any{"type": "string"},
+				},
+				"required": []string{"markdown"},
+			},
+		}
+	}
 	return defs
 }
 
@@ -252,6 +284,11 @@ func (h *cursorToolHost) execute(ctx context.Context, name string, args map[stri
 			return nil, fmt.Errorf("unknown custom tool %q", name)
 		}
 		return h.runGitStatus(ctx)
+	case "write_findings":
+		if !h.sel.writeFindings {
+			return nil, fmt.Errorf("unknown custom tool %q", name)
+		}
+		return h.writeFindings(args)
 	default:
 		return nil, fmt.Errorf("unknown custom tool %q", name)
 	}
@@ -311,6 +348,32 @@ func (h *cursorToolHost) runGitStatus(ctx context.Context) (map[string]any, erro
 		"stderr":   stderr.String(),
 		"exitCode": exitCode,
 	}, nil
+}
+
+func (h *cursorToolHost) writeFindings(args map[string]any) (map[string]any, error) {
+	if h.writePath == "" {
+		return nil, fmt.Errorf("write_findings path not configured")
+	}
+	markdown, _ := args["markdown"].(string)
+	if markdown != "" && !strings.HasSuffix(markdown, "\n") {
+		markdown += "\n"
+	}
+	absDir, err := filepath.Abs(h.dir)
+	if err != nil {
+		return nil, err
+	}
+	dest := filepath.Join(absDir, filepath.Clean(h.writePath))
+	rel, err := filepath.Rel(absDir, dest)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("write_findings path escapes worktree")
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(dest, []byte(markdown), 0600); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "path": h.writePath}, nil
 }
 
 func exitCodeFromError(err error) (int, bool) {

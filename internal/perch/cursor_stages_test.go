@@ -14,18 +14,18 @@ import (
 )
 
 func TestSupportedCursorStage(t *testing.T) {
-	for _, stage := range []string{"rate", "spec", "grill", "plan", "implement", "fix"} {
+	for _, stage := range []string{"rate", "spec", "grill", "plan", "implement", "fix", "review-standards", "review-spec"} {
 		if err := supportedCursorStage(stage); err != nil {
 			t.Fatalf("%s: %v", stage, err)
 		}
 	}
-	if err := supportedCursorStage("review-spec"); err == nil {
-		t.Fatal("review must stay locked")
+	if err := supportedCursorStage("deliver"); err == nil {
+		t.Fatal("deliver must stay locked")
 	}
 }
 
 func TestCursorSteeringUsesBareSkillNames(t *testing.T) {
-	for _, stage := range []string{"spec", "grill", "plan", "implement"} {
+	for _, stage := range []string{"spec", "grill", "plan", "implement", "review-standards", "review-spec"} {
 		got := cursorSteering(stage)
 		if strings.Contains(got, "mattpocock-skills:") {
 			t.Fatalf("%s: Cursor steering must use bare Skill names, got %q", stage, got)
@@ -42,6 +42,9 @@ func TestCursorSteeringUsesBareSkillNames(t *testing.T) {
 	}
 	if !strings.Contains(cursorSteering("implement"), "tdd") {
 		t.Fatal("want tdd in implement steering")
+	}
+	if !strings.Contains(cursorSteering("review-standards"), "code-review") {
+		t.Fatal("want code-review in review-standards steering")
 	}
 }
 
@@ -570,6 +573,70 @@ func TestImplementCreateAgentToolsAndCustomTools(t *testing.T) {
 	}
 }
 
+func TestReviewCreateAgentToolsAndWriteFindings(t *testing.T) {
+	for _, stage := range []string{"review-standards", "review-spec"} {
+		t.Run(stage, func(t *testing.T) {
+			var received json.RawMessage
+			bridge := newFakeBridge(t)
+			bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+			srv := httptest.NewServer(&captureHandler{bridge: bridge, captured: &received})
+			defer srv.Close()
+
+			work := t.TempDir()
+			home := t.TempDir()
+			runner := fakeCursor(srv.URL, "k", "k")
+			_, err := runner.Start(context.Background(), StageRequest{
+				Stage:           stage,
+				Directory:       work,
+				ConfigDirectory: home,
+				SkillsDirectory: writeMinimalSkillsPin(t),
+				Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+				Prompt:          "Review.",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body struct {
+				Options struct {
+					Tools struct {
+						Names []string `json:"names"`
+					} `json:"tools"`
+					Local struct {
+						CustomTools map[string]any `json:"customTools"`
+					} `json:"local"`
+				} `json:"options"`
+			}
+			if err := json.Unmarshal(received, &body); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"read", "grep", "glob", "ls", "mcp"}
+			if len(body.Options.Tools.Names) != len(want) {
+				t.Fatalf("tools: got %v", body.Options.Tools.Names)
+			}
+			for i, name := range want {
+				if body.Options.Tools.Names[i] != name {
+					t.Fatalf("tools[%d]=%q", i, body.Options.Tools.Names[i])
+				}
+			}
+			if _, ok := body.Options.Local.CustomTools["write_findings"]; !ok {
+				t.Fatalf("want write_findings, got %#v", body.Options.Local.CustomTools)
+			}
+			if _, ok := body.Options.Local.CustomTools["run_project_command"]; ok {
+				t.Fatal("review must not get run_project_command")
+			}
+			if containsString(body.Options.Tools.Names, "edit") {
+				t.Fatal("review must not get edit")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".cursor", "hooks.json")); err != nil {
+				t.Fatalf("want hooks: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".cursor", "skills", "code-review", "SKILL.md")); err != nil {
+				t.Fatalf("want code-review skill: %v", err)
+			}
+		})
+	}
+}
+
 func TestFixCreateAgentToolsAndCustomTools(t *testing.T) {
 	var received json.RawMessage
 	bridge := newFakeBridge(t)
@@ -658,7 +725,7 @@ func writeMinimalSkillsPin(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(root, ".claude-plugin"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"to-spec", "to-tickets", "grill-with-docs", "grilling", "domain-modeling", "tdd"}
+	names := []string{"to-spec", "to-tickets", "grill-with-docs", "grilling", "domain-modeling", "tdd", "code-review"}
 	var listed []string
 	for _, name := range names {
 		listed = append(listed, "skills/"+name)
