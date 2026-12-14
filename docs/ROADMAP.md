@@ -10,7 +10,7 @@ Where Perch stands and what comes next, in order. Update this file in the same p
   - pull-request CI (#86);
   - four safety fixes: git hooks (#84), PR mentions (#85), `.perch.toml` trust (#78), and the external endpoint's model check (#79).
 - **Live check:** the paid live check passed on the released commit.
-- **Open work:** #101 and #102 are merged. #98 Cursor: all Cloud Stages unlocked through deliver; #112 hardenings / carries before a tagged release. Copilot CLI stays the reviewer.
+- **Open work:** #101 and #102 are merged. #98 Cursor: Stages + hardenings + live carries landed; tagged release that advertises Cursor is next (ask before tagging). Copilot CLI stays the reviewer.
 - **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). The Local path is unchanged.
 
 ## Next, in order
@@ -38,7 +38,8 @@ Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner
 - **Live probes + fix (2026-12-14):** paid live checks passed — CallCustomTool round-trip (needs `mcp` in the tools allowlist when custom tools are selected), deny-probe, and `edit` creating a new file without `write`. Cursor unlocks `fix` on the same catalog as implement.
 - **Review (2026-12-14):** Cursor unlocks `review-standards` and `review-spec` with `[read, grep, glob, ls]` + `write_findings` (fixed scratch path, no built-in edit/write).
 - **Deliver (2026-12-14):** Cursor unlocks `deliver` with the same read-only built-ins + `write_pr_text` → `pr.md`.
-- **Pre-release hardenings (2026-12-14):** constant-time tool-callback Bearer; 1 MiB command-output truncate; SetToolCallback fail-closed tests; oversized `write_pr_text` test; deliver steering dedupe. **Next:** remaining live carries before a tagged release that advertises Cursor.
+- **Pre-release hardenings (2026-12-14):** constant-time tool-callback Bearer; 1 MiB command-output truncate; SetToolCallback fail-closed tests; oversized `write_pr_text` test; deliver steering dedupe.
+- **Live carries (2026-12-14):** `write_findings`, `write_pr_text` (title check), worktree `mcp.json` isolation, and SetToolCallback-alone round-trip passed. Dropped `--tool-callback-*` from bridge argv (Bearer only via SetToolCallback). **Next:** tagged release that advertises Cursor (still ask before tagging).
 - **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
 
 ### 2. More Workflows: a grilling round, then the build
@@ -86,7 +87,7 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 
 - `perch init` with `cloud.auth = "cursor-api-key"` installs the pinned `cursor-sdk-bridge` if needed and verifies the API key with `Me` / `ListModels` (configured slot models fail closed).
 - Cursor Cloud slots accept an ordered `models` list (sticky-until-fail purpose pools); bare `model` stays a one-element pool. Hard provider/limit failures advance within the slot; exhausted pools fail closed. The Ledger prices the sticky head that ran.
-- Cursor Cloud runs every Stage through `deliver` (`write_findings` / `write_pr_text` for review and deliver scratch paths; implement/fix get `run_project_command` / `git_status`; `mcp` when custom tools are selected). #112 hardenings / #114 carries before a tagged release that advertises Cursor.
+- Cursor Cloud runs every Stage through `deliver` (`write_findings` / `write_pr_text` for review and deliver scratch paths; implement/fix get `run_project_command` / `git_status`; `mcp` when custom tools are selected). Live write_findings / write_pr_text / mcp isolation / SetToolCallback-alone passed 2026-12-14; bridge argv no longer carries the tool-callback Bearer.
 
 Add a line here, under the release-note section it belongs in, whenever a merged pull request changes behaviour a user would notice.
 

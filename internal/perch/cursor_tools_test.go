@@ -625,7 +625,7 @@ func TestCreateAgentIncludesEchoWhenSelected(t *testing.T) {
 	}
 }
 
-func TestBridgeSpawnPassesToolCallbackFlags(t *testing.T) {
+func TestBridgeSpawnOmitsToolCallbackArgv(t *testing.T) {
 	bridge := newFakeBridge(t)
 	bridge.requireBridgeAuth = "spawn-bearer"
 	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
@@ -658,14 +658,14 @@ func TestBridgeSpawnPassesToolCallbackFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := string(raw)
-	if !strings.Contains(args, "--tool-callback-url") {
-		t.Fatalf("want --tool-callback-url in %q", args)
+	if strings.Contains(args, "--tool-callback-url") || strings.Contains(args, "--tool-callback-auth-token") {
+		t.Fatalf("callback must not appear on argv (ps), got %q", args)
 	}
-	if !strings.Contains(args, "--tool-callback-auth-token") {
-		t.Fatalf("want --tool-callback-auth-token in %q", args)
-	}
-	if !strings.Contains(args, "http://127.0.0.1:") {
-		t.Fatalf("want loopback callback URL in %q", args)
+	bridge.setToolCallbackMu.Lock()
+	calls := bridge.setToolCallbackCalls
+	bridge.setToolCallbackMu.Unlock()
+	if calls != 1 {
+		t.Fatalf("want SetToolCallback once, got %d", calls)
 	}
 }
 
@@ -859,22 +859,6 @@ func TestGitStatusSkipsProjectFsmonitor(t *testing.T) {
 	}
 }
 
-func toolCallbackURLFromArgs(t *testing.T, argsFile string) string {
-	t.Helper()
-	raw, err := os.ReadFile(argsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields := strings.Fields(string(raw))
-	for i, f := range fields {
-		if f == "--tool-callback-url" && i+1 < len(fields) {
-			return fields[i+1]
-		}
-	}
-	t.Fatalf("no --tool-callback-url in %q", raw)
-	return ""
-}
-
 func assertToolHostClosed(t *testing.T, baseURL string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -904,8 +888,7 @@ func TestToolHostClosedAfterSuccessfulStop(t *testing.T) {
 	defer srv.Close()
 
 	home := t.TempDir()
-	argsFile := filepath.Join(home, "bridge.args")
-	binary := writeFakeBridgeScriptRecordingArgs(t, srv.URL, "spawn-bearer", argsFile)
+	binary := writeFakeBridgeScript(t, srv.URL, "spawn-bearer")
 	runner := &cursorRunner{
 		token:        "api-key",
 		bridgeBinary: binary,
@@ -923,13 +906,15 @@ func TestToolHostClosedAfterSuccessfulStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertBridgeProcessStopped(t, home)
-	assertToolHostClosed(t, toolCallbackURLFromArgs(t, argsFile))
+	if runner.lastToolHost == nil {
+		t.Fatal("want tool host")
+	}
+	assertToolHostClosed(t, runner.lastToolHost.baseURL)
 }
 
 func TestToolHostClosedWhenSpawnFails(t *testing.T) {
 	home := t.TempDir()
-	argsFile := filepath.Join(home, "bridge.args")
-	binary := writeFakeBridgeScriptRecordingArgs(t, "http://127.0.0.1:9", "", argsFile)
+	binary := writeFakeBridgeScript(t, "http://127.0.0.1:9", "")
 	runner := &cursorRunner{
 		token:        "api-key",
 		bridgeBinary: binary,
@@ -946,5 +931,8 @@ func TestToolHostClosedWhenSpawnFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "auth token file is empty") {
 		t.Fatalf("want empty bridge auth failure, got %v", err)
 	}
-	assertToolHostClosed(t, toolCallbackURLFromArgs(t, argsFile))
+	if runner.lastToolHost == nil {
+		t.Fatal("want tool host recorded even when spawn fails")
+	}
+	assertToolHostClosed(t, runner.lastToolHost.baseURL)
 }
