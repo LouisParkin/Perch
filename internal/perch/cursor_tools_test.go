@@ -304,6 +304,41 @@ func TestClipToolOutputsPrefersStdoutWithinCombinedCap(t *testing.T) {
 	}
 }
 
+func TestRunProjectCommandAppliesOutputCap(t *testing.T) {
+	dir := t.TempDir()
+	// Print more than the combined cap so removing clipToolOutputs fails this test.
+	bytes := cursorToolOutputLimit + 64*1024
+	cmd := fmt.Sprintf("dd if=/dev/zero bs=1024 count=%d 2>/dev/null | tr '\\0' a", bytes/1024)
+	host, err := listenCursorToolHost(dir, []string{cmd}, cursorToolSelection{runCommand: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "run_project_command",
+		"args":     map[string]any{"command": cmd},
+		"agentId":  "a",
+	}, host.auth)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	var got struct {
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _ := got.Result["stdout"].(string)
+	if !strings.Contains(stdout, cursorToolOutputTruncated) {
+		t.Fatalf("want truncation marker, len=%d", len(stdout))
+	}
+	if len(stdout) > cursorToolOutputLimit+len(cursorToolOutputTruncated) {
+		t.Fatalf("stdout still over cap: %d", len(stdout))
+	}
+}
+
 func TestWritePRTextRejectsOversizedMarkdown(t *testing.T) {
 	dir := t.TempDir()
 	rel := cursorPRPath(dir)
@@ -773,14 +808,6 @@ func TestRunProjectCommandDroppedWhenAllowlistEmpty(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
 		t.Fatal("run_project_command must fail when allowlist was empty at listen")
-	}
-}
-
-func TestStartBridgeSessionRejectsEmptyToolCallbackAuth(t *testing.T) {
-	_, err := startBridgeSession(context.Background(), "/bin/true", t.TempDir(),
-		t.TempDir(), "", t.TempDir(), "api-key", "http://127.0.0.1:9", "")
-	if err == nil || !strings.Contains(err.Error(), "auth token is empty") {
-		t.Fatalf("want empty tool callback auth rejection, got %v", err)
 	}
 }
 

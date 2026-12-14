@@ -502,7 +502,7 @@ func mustJSON(t *testing.T, v any) []byte {
 }
 
 func TestBridgeCommandArgsIncludeJSONLStore(t *testing.T) {
-	args := bridgeCommandArgs("/work", "/state", "/state/jsonl", "", "")
+	args := bridgeCommandArgs("/work", "/state", "/state/jsonl")
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--local-store") || !strings.Contains(joined, `"type":"jsonl"`) {
 		t.Fatalf("want JSONL local-store, got %v", args)
@@ -510,16 +510,8 @@ func TestBridgeCommandArgsIncludeJSONLStore(t *testing.T) {
 	if !strings.Contains(joined, "/state/jsonl") {
 		t.Fatalf("want jsonl rootDir, got %v", args)
 	}
-}
-
-func TestBridgeCommandArgsIncludeToolCallback(t *testing.T) {
-	args := bridgeCommandArgs("/work", "/state", "", "http://127.0.0.1:9", "tok")
-	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "--tool-callback-url http://127.0.0.1:9") {
-		t.Fatalf("want tool callback URL, got %v", args)
-	}
-	if !strings.Contains(joined, "--tool-callback-auth-token tok") {
-		t.Fatalf("want tool callback auth, got %v", args)
+	if strings.Contains(joined, "tool-callback") {
+		t.Fatalf("callback must not appear on argv, got %v", args)
 	}
 }
 

@@ -170,19 +170,13 @@ func bridgeEnv(baseEnviron []string, home, tmpdir, apiKey string) []string {
 
 // bridgeCommandArgs are the production CLI args for a bridge child. Env must
 // come from bridgeEnv. jsonlRoot enables ResumeAgent across bridge restarts.
-// toolCallbackURL is the Connect base URL of Perch's CallCustomTool host
-// (loopback only); the bridge appends the RPC path.
-func bridgeCommandArgs(workspace, stateRoot, jsonlRoot, toolCallbackURL, toolCallbackAuth string) []string {
+// Tool callbacks are registered only via SetToolCallback after ready — never
+// on argv (Bearer must not appear in ps).
+func bridgeCommandArgs(workspace, stateRoot, jsonlRoot string) []string {
 	args := []string{"--workspace", workspace, "--state-root", stateRoot}
 	if jsonlRoot != "" {
 		store, _ := json.Marshal(map[string]any{"type": "jsonl", "rootDir": jsonlRoot})
 		args = append(args, "--local-store", string(store))
-	}
-	if toolCallbackURL != "" {
-		args = append(args,
-			"--tool-callback-url", toolCallbackURL,
-			"--tool-callback-auth-token", toolCallbackAuth,
-		)
 	}
 	return args
 }
