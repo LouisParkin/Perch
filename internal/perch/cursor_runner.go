@@ -148,14 +148,12 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 	if err != nil {
 		return nil, err
 	}
-	var toolURL, toolAuth string
-	if host != nil {
-		toolURL = host.baseURL
-		toolAuth = host.auth
-	}
+	// Register the callback via SetToolCallback only. Launch --tool-callback-*
+	// flags would put the Bearer on the bridge argv (visible to ps).
 	stateRoot := filepath.Join(home, "state")
 	jsonlRoot := filepath.Join(stateRoot, "jsonl")
-	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, jsonlRoot, home, r.token, toolURL, toolAuth)
+	r.lastToolHost = host
+	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, jsonlRoot, home, r.token, "", "")
 	if err != nil {
 		if host != nil {
 			host.Close()
@@ -163,11 +161,9 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 		return nil, err
 	}
 	session.toolHost = host
-	r.lastToolHost = host
 	r.baseURL = session.baseURL
 	r.bridgeAuth = session.bridgeAuth
 	if host != nil {
-		// SetToolCallback after ready, in case launch flags alone are ignored.
 		if host.auth == "" {
 			session.Stop(context.Background())
 			return nil, fmt.Errorf("cursor SetToolCallback: empty tool callback auth token")

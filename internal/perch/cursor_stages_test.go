@@ -830,8 +830,8 @@ func TestImplementSpawnPassesToolCallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := string(raw)
-	if !strings.Contains(args, "--tool-callback-url") || !strings.Contains(args, "http://127.0.0.1:") {
-		t.Fatalf("implement must pass tool callback URL, got %q", args)
+	if strings.Contains(args, "--tool-callback-url") || strings.Contains(args, "--tool-callback-auth-token") {
+		t.Fatalf("implement must not put tool callback on argv, got %q", args)
 	}
 	bridge.setToolCallbackMu.Lock()
 	calls := bridge.setToolCallbackCalls

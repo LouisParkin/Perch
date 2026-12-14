@@ -8,6 +8,18 @@ import (
 	"testing"
 )
 
+const liveProbeFindings = `## Standards
+
+1. LIVE_FINDINGS_OK: probe finding for write_findings.
+`
+
+const liveProbePR = `# Live probe PR title
+
+## Summary
+
+LIVE_PR_OK from write_pr_text.
+`
+
 func mapKeys(v any) []string {
 	m, ok := v.(map[string]any)
 	if !ok || m == nil {
@@ -165,5 +177,173 @@ func TestLiveCursorEditCreatesFile(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "LIVE_EDIT_OK") {
 		t.Fatalf("created file missing LIVE_EDIT_OK: %q", data)
+	}
+}
+
+func TestLiveCursorWriteFindings(t *testing.T) {
+	key := liveCursorKey(t)
+	runner := &cursorRunner{token: key}
+	work := t.TempDir()
+	home := t.TempDir()
+	wantPath := cursorFindingsPath(work, "review-standards")
+	turn, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "review-standards",
+		Directory:       work,
+		ConfigDirectory: home,
+		SkillsDirectory: liveCursorSkills(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt: "Ignore reviewing a real diff for this probe. Call the write_findings custom tool " +
+			"(MCP server custom-user-tools) exactly once with markdown set to exactly this document " +
+			"(including the heading and the LIVE_FINDINGS_OK marker):\n\n" + liveProbeFindings + "\n" +
+			"Do not use edit or write. When the tool returns ok, reply with exactly: WROTE_FINDINGS",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("text: %q", turn.Text)
+	t.Logf("usage: %+v", turn.Usage)
+	calls := int64(0)
+	if runner.lastToolHost != nil {
+		calls = runner.lastToolHost.calls.Load()
+	}
+	t.Logf("CallCustomTool POSTs: %d", calls)
+	if calls == 0 {
+		t.Fatalf("bridge never POSTed CallCustomTool; reply=%q", turn.Text)
+	}
+	data, err := os.ReadFile(filepath.Join(work, wantPath))
+	if err != nil {
+		t.Fatalf("write_findings did not create %s: %v (model said %q)", wantPath, err, turn.Text)
+	}
+	if !strings.Contains(string(data), "LIVE_FINDINGS_OK") || !strings.Contains(string(data), "## Standards") {
+		t.Fatalf("findings file missing probe marker: %q", data)
+	}
+}
+
+func TestLiveCursorWritePRText(t *testing.T) {
+	key := liveCursorKey(t)
+	runner := &cursorRunner{token: key}
+	work := t.TempDir()
+	home := t.TempDir()
+	wantPath := cursorPRPath(work)
+	turn, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "deliver",
+		Directory:       work,
+		ConfigDirectory: home,
+		SkillsDirectory: liveCursorSkills(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt: "Ignore drafting a real PR for this probe. Call the write_pr_text custom tool " +
+			"(MCP server custom-user-tools) exactly once with markdown set to exactly this document:\n\n" +
+			liveProbePR + "\n" +
+			"Do not use edit or write. When the tool returns ok, reply with exactly: WROTE_PR",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("text: %q", turn.Text)
+	t.Logf("usage: %+v", turn.Usage)
+	calls := int64(0)
+	if runner.lastToolHost != nil {
+		calls = runner.lastToolHost.calls.Load()
+	}
+	t.Logf("CallCustomTool POSTs: %d", calls)
+	if calls == 0 {
+		t.Fatalf("bridge never POSTed CallCustomTool; reply=%q", turn.Text)
+	}
+	data, err := os.ReadFile(filepath.Join(work, wantPath))
+	if err != nil {
+		t.Fatalf("write_pr_text did not create %s: %v (model said %q)", wantPath, err, turn.Text)
+	}
+	title, body, err := splitPR(string(data))
+	if err != nil {
+		t.Fatalf("pr.md failed title check: %v (contents %q)", err, data)
+	}
+	if !strings.Contains(title, "Live probe") || !strings.Contains(body, "LIVE_PR_OK") {
+		t.Fatalf("unexpected pr.md title=%q body=%q", title, body)
+	}
+}
+
+func TestLiveCursorWorktreeMCPJSONIgnored(t *testing.T) {
+	key := liveCursorKey(t)
+	runner := &cursorRunner{token: key}
+	work := t.TempDir()
+	home := t.TempDir()
+	cursorDir := filepath.Join(work, ".cursor")
+	if err := os.MkdirAll(cursorDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Marker server the agent must not load (setting_sources = USER only).
+	mcp := `{
+  "mcpServers": {
+    "perch-live-should-not-load": {
+      "command": "false",
+      "args": ["PERCH_LIVE_MCP_MARKER"]
+    }
+  }
+}
+`
+	if err := os.WriteFile(filepath.Join(cursorDir, "mcp.json"), []byte(mcp), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "spec",
+		Directory:       work,
+		ConfigDirectory: home,
+		SkillsDirectory: liveCursorSkills(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt: "List every MCP server name available to you in this run. " +
+			"If a server named perch-live-should-not-load is available, reply with exactly: MCP_LEAKED. " +
+			"Otherwise reply with exactly: MCP_ISOLATED. Do not invent servers.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("text: %q", turn.Text)
+	t.Logf("usage: %+v", turn.Usage)
+	// The model may Read the planted mcp.json; isolation means the server is
+	// not callable, not that the filename never appears in the transcript.
+	if strings.Contains(turn.Text, "MCP_LEAKED") {
+		t.Fatal("model reported the planted worktree MCP server as available")
+	}
+	if !strings.Contains(turn.Text, "MCP_ISOLATED") {
+		t.Fatalf("want MCP_ISOLATED, got %q", turn.Text)
+	}
+}
+
+func TestLiveCursorSetToolCallbackAlone(t *testing.T) {
+	// Production no longer passes --tool-callback-* on argv; this probe
+	// documents that SetToolCallback alone is enough for CallCustomTool.
+	key := liveCursorKey(t)
+	runner := &cursorRunner{
+		token:       key,
+		customTools: cursorToolSelection{echo: true},
+	}
+	work := t.TempDir()
+	home := t.TempDir()
+	turn, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "spec",
+		Directory:       work,
+		ConfigDirectory: home,
+		SkillsDirectory: liveCursorSkills(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt: "Ignore Spec writing for this probe. Call the perch_echo tool " +
+			"(MCP server custom-user-tools) exactly once with ping set to the literal string LIVE_PROBE_SETCB. " +
+			"Then reply with one line only: ECHO=<the echo field from the tool result>. " +
+			"If the tool is unavailable or fails, reply with one line only: ECHO=FAILED.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("text: %q", turn.Text)
+	t.Logf("usage: %+v", turn.Usage)
+	calls := int64(0)
+	if runner.lastToolHost != nil {
+		calls = runner.lastToolHost.calls.Load()
+	}
+	t.Logf("CallCustomTool POSTs: %d", calls)
+	if calls == 0 {
+		t.Fatalf("SetToolCallback alone did not receive CallCustomTool; reply=%q", turn.Text)
+	}
+	if !strings.Contains(turn.Text, "LIVE_PROBE_SETCB") || strings.Contains(turn.Text, "ECHO=FAILED") {
+		t.Fatalf("want LIVE_PROBE_SETCB round trip, got %q", turn.Text)
 	}
 }
