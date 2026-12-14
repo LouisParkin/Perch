@@ -87,7 +87,7 @@ Building Perch is dogfooding. When you carry out by hand a multi-step developmen
 - Run it only with the maintainer's go-ahead for that run. It costs about $2–3 and takes about 15 minutes with `PERCH_LIVE_LOCAL=1` on a light-Tier laptop.
 - `PERCH_LIVE_SKILLS` must be a **git clone** of LouisParkin/skills checked out at the pinned commit `255351f0a1d3a3a1b6fcf87200c1110f5e8c5777`. The copy `perch init` installs under `~/.local/share/perch/skills/` isn't a git checkout, and the test rejects it.
 - The slots need exact model ids. On Bedrock that means application inference-profile ARNs, set through `PERCH_LIVE_MODEL`, `PERCH_LIVE_WORKHORSE_MODEL` and `PERCH_LIVE_FAST_MODEL`, with `AWS_PROFILE` naming a profile whose configured region serves them. The test writes its own config with `auth = "bedrock"` and no region, and the child process doesn't inherit `AWS_REGION`. Running it against another Provider means changing the test first.
-- The last pass was on v0.1.2 (main `503bf59`, 2026-12-08), with `PERCH_LIVE_LOCAL=1` on a light-Tier laptop: 812 s, $2.29 at list prices, and one expected Escalation (a Ticket rating on the Local model hit its deadline and went to the fast slot).
+- The last pass was on v0.2.0 (main `cb51ec8`, 2026-12-14), with `PERCH_LIVE_LOCAL=1` on a light-Tier laptop: 1047 s, $2.20 at list prices, and one expected Escalation (a Ticket rating on the Local model hit its deadline and went to the fast slot).
 - A Skills or colibri pin bump needs a passing live check first (ADR-0004).
 
 ## Releases
