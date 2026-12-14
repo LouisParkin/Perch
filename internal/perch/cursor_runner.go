@@ -168,6 +168,10 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 	r.bridgeAuth = session.bridgeAuth
 	if host != nil {
 		// SetToolCallback after ready, in case launch flags alone are ignored.
+		if host.auth == "" {
+			session.Stop(context.Background())
+			return nil, fmt.Errorf("cursor SetToolCallback: empty tool callback auth token")
+		}
 		body, err := json.Marshal(map[string]any{
 			"url":       host.baseURL,
 			"authToken": host.auth,

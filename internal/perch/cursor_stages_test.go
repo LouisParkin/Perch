@@ -49,8 +49,12 @@ func TestCursorSteeringUsesBareSkillNames(t *testing.T) {
 	if !strings.Contains(cursorSteering("review-standards"), "write_findings") {
 		t.Fatal("want write_findings in review Cursor steering")
 	}
-	if !strings.Contains(cursorSteering("deliver"), "write_pr_text") || !strings.Contains(cursorSteering("deliver"), "pr") {
-		t.Fatalf("want write_pr_text and pr Skill in deliver Cursor steering, got %q", cursorSteering("deliver"))
+	deliver := cursorSteering("deliver")
+	if !strings.Contains(deliver, "write_pr_text") || !strings.Contains(deliver, "pr") {
+		t.Fatalf("want write_pr_text and pr Skill in deliver Cursor steering, got %q", deliver)
+	}
+	if strings.Count(deliver, `# <title>`) != 1 {
+		t.Fatalf("deliver steering must state the title format once, got %q", deliver)
 	}
 }
 
@@ -829,6 +833,52 @@ func TestImplementSpawnPassesToolCallback(t *testing.T) {
 	if !strings.Contains(args, "--tool-callback-url") || !strings.Contains(args, "http://127.0.0.1:") {
 		t.Fatalf("implement must pass tool callback URL, got %q", args)
 	}
+	bridge.setToolCallbackMu.Lock()
+	calls := bridge.setToolCallbackCalls
+	callbackBody := append(json.RawMessage(nil), bridge.lastSetToolCallback...)
+	bridge.setToolCallbackMu.Unlock()
+	if calls != 1 {
+		t.Fatalf("want one SetToolCallback, got %d", calls)
+	}
+	var cb struct {
+		URL       string `json:"url"`
+		AuthToken string `json:"authToken"`
+	}
+	if err := json.Unmarshal(callbackBody, &cb); err != nil {
+		t.Fatal(err)
+	}
+	if cb.AuthToken == "" || !strings.HasPrefix(cb.URL, "http://127.0.0.1:") {
+		t.Fatalf("SetToolCallback body: %#v", cb)
+	}
+	if runner.lastToolHost == nil || cb.AuthToken != runner.lastToolHost.auth {
+		t.Fatalf("SetToolCallback authToken must match host bearer")
+	}
+}
+
+func TestConnectFailsClosedOnSetToolCallbackError(t *testing.T) {
+	bridge := newFakeBridge(t)
+	bridge.requireBridgeAuth = "spawn-bearer"
+	bridge.failSetToolCallback = "callback rejected"
+	bridge.loadSendFrames("../../testdata/fixtures/cursor-spike/send-1.json")
+	srv := httptest.NewServer(bridge.handler())
+	defer srv.Close()
+
+	home := t.TempDir()
+	binary := writeFakeBridgeScript(t, srv.URL, "spawn-bearer")
+	runner := &cursorRunner{token: "api-key", bridgeBinary: binary}
+	_, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "implement",
+		Directory:       t.TempDir(),
+		ConfigDirectory: home,
+		SkillsDirectory: writeMinimalSkillsPin(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		AllowedCommands: []string{"true"},
+		Prompt:          "Implement.",
+	})
+	if err == nil || !strings.Contains(err.Error(), "SetToolCallback") {
+		t.Fatalf("want SetToolCallback failure, got %v", err)
+	}
+	assertBridgeProcessStopped(t, home)
 }
 
 func writeMinimalSkillsPin(t *testing.T) string {

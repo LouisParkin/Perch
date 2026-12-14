@@ -31,3 +31,5 @@ Amendment (#98, 2026-12-14, custom tools + fix): when any custom tools are selec
 Amendment (#98, 2026-12-14, review): Cursor unlocks `review-standards` and `review-spec` with built-ins `[read, grep, glob, ls]` (no `edit`/`write`) and custom `write_findings`, which writes only the Stage's scratch findings path under `.scratch/<slug>/`.
 
 Amendment (#98, 2026-12-14, deliver): Cursor unlocks `deliver` with the same read-only built-ins and custom `write_pr_text`, which writes only `.scratch/<slug>/pr.md` via `writeWorktreeFile`. Push and draft PR stay Perch-side after developer approval.
+
+Amendment (#98, 2026-12-14, hardenings): the CallCustomTool host compares the callback Bearer in constant time and truncates combined `run_project_command` / `git_status` stdout+stderr at 1 MiB. `SetToolCallback` after ready fails closed (non-empty token required; RPC errors abort connect).

@@ -234,7 +234,7 @@ func TestGitStatusTool(t *testing.T) {
 	}
 }
 
-func TestProductionStagesHaveNoCustomTools(t *testing.T) {
+func TestCursorStageCustomToolCatalog(t *testing.T) {
 	for _, stage := range []string{"rate", "spec", "grill", "plan"} {
 		if !cursorStageTools(stage).empty() {
 			t.Fatalf("%s must ship with an empty custom-tool catalog", stage)
@@ -255,6 +255,75 @@ func TestProductionStagesHaveNoCustomTools(t *testing.T) {
 	sel := cursorStageTools("deliver")
 	if !sel.writePRText || sel.writeFindings || sel.runCommand || sel.gitStatus || sel.echo {
 		t.Fatalf("deliver catalog: %#v", sel)
+	}
+}
+
+func TestCallCustomToolRejectsPerchEchoWhenUnselected(t *testing.T) {
+	host, err := listenCursorToolHost(t.TempDir(), []string{"true"}, cursorToolSelection{runCommand: true, gitStatus: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "perch_echo",
+		"args":     map[string]any{"ping": "x"},
+		"agentId":  "a",
+	}, host.auth)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("perch_echo must fail when unselected: %s", body)
+	}
+}
+
+func TestCursorToolHostSetsReadHeaderTimeout(t *testing.T) {
+	host, err := listenCursorToolHost(t.TempDir(), nil, cursorToolSelection{echo: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	if host.server.ReadHeaderTimeout != 5*time.Second {
+		t.Fatalf("ReadHeaderTimeout=%v want 5s", host.server.ReadHeaderTimeout)
+	}
+}
+
+func TestClipToolOutputsPrefersStdoutWithinCombinedCap(t *testing.T) {
+	stdout, stderr := clipToolOutputs(strings.Repeat("a", cursorToolOutputLimit+50), strings.Repeat("b", 100))
+	if !strings.HasSuffix(stdout, cursorToolOutputTruncated) {
+		t.Fatalf("stdout must be truncated, len=%d", len(stdout))
+	}
+	if len(stdout) != cursorToolOutputLimit+len(cursorToolOutputTruncated) {
+		t.Fatalf("stdout len=%d", len(stdout))
+	}
+	if stderr != cursorToolOutputTruncated {
+		t.Fatalf("stderr must be fully clipped after stdout fills the budget, got %q", stderr)
+	}
+	smallOut, smallErr := clipToolOutputs("ok\n", "warn\n")
+	if smallOut != "ok\n" || smallErr != "warn\n" {
+		t.Fatalf("small outputs unchanged: %q %q", smallOut, smallErr)
+	}
+}
+
+func TestWritePRTextRejectsOversizedMarkdown(t *testing.T) {
+	dir := t.TempDir()
+	rel := cursorPRPath(dir)
+	host, err := listenCursorToolHost(dir, nil, cursorToolSelection{writePRText: true}, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	markdown := "# Title\n\n" + strings.Repeat("x", maxPRBytes)
+	resp := postCallCustomTool(t, host, map[string]any{
+		"toolName": "write_pr_text",
+		"args":     map[string]any{"markdown": markdown},
+		"agentId":  "a",
+	}, host.auth)
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatal("oversized PR text must fail")
+	}
+	if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
+		t.Fatalf("must not write oversized pr.md: %v", err)
 	}
 }
 
