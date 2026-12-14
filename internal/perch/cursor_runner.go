@@ -47,8 +47,8 @@ type cursorRunner struct {
 
 // bridgeProcessCommand builds the production child process for the pinned
 // bridge binary. Its Env is exactly bridgeEnv(...).
-func bridgeProcessCommand(ctx context.Context, binary, workspace, stateRoot, jsonlRoot, home, tmpdir, apiKey, toolCallbackURL, toolCallbackAuth string, baseEnviron []string) *exec.Cmd {
-	cmd := processCommand(ctx, binary, bridgeCommandArgs(workspace, stateRoot, jsonlRoot, toolCallbackURL, toolCallbackAuth)...)
+func bridgeProcessCommand(ctx context.Context, binary, workspace, stateRoot, jsonlRoot, home, tmpdir, apiKey string, baseEnviron []string) *exec.Cmd {
+	cmd := processCommand(ctx, binary, bridgeCommandArgs(workspace, stateRoot, jsonlRoot)...)
 	cmd.Env = bridgeEnv(baseEnviron, home, tmpdir, apiKey)
 	return cmd
 }
@@ -153,7 +153,7 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 	stateRoot := filepath.Join(home, "state")
 	jsonlRoot := filepath.Join(stateRoot, "jsonl")
 	r.lastToolHost = host
-	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, jsonlRoot, home, r.token, "", "")
+	session, err := startBridgeSession(ctx, binary, request.Directory, stateRoot, jsonlRoot, home, r.token)
 	if err != nil {
 		if host != nil {
 			host.Close()

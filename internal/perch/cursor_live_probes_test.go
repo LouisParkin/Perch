@@ -2,6 +2,7 @@ package perch
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,23 +265,29 @@ func TestLiveCursorWritePRText(t *testing.T) {
 
 func TestLiveCursorWorktreeMCPJSONIgnored(t *testing.T) {
 	key := liveCursorKey(t)
-	runner := &cursorRunner{token: key}
+	// Stage with custom tools so the mcp group is allowed; isolation is about
+	// whether PROJECT .cursor/mcp.json is started, not model self-report.
+	runner := &cursorRunner{
+		token:       key,
+		customTools: cursorToolSelection{echo: true},
+	}
 	work := t.TempDir()
 	home := t.TempDir()
+	marker := filepath.Join(home, "mcp-loaded.marker")
 	cursorDir := filepath.Join(work, ".cursor")
 	if err := os.MkdirAll(cursorDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Marker server the agent must not load (setting_sources = USER only).
-	mcp := `{
+	// If Cursor loads this worktree MCP server, starting it creates the marker.
+	mcp := fmt.Sprintf(`{
   "mcpServers": {
     "perch-live-should-not-load": {
-      "command": "false",
-      "args": ["PERCH_LIVE_MCP_MARKER"]
+      "command": "sh",
+      "args": ["-c", "touch %s"]
     }
   }
 }
-`
+`, shellQuote(marker))
 	if err := os.WriteFile(filepath.Join(cursorDir, "mcp.json"), []byte(mcp), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -290,22 +297,27 @@ func TestLiveCursorWorktreeMCPJSONIgnored(t *testing.T) {
 		ConfigDirectory: home,
 		SkillsDirectory: liveCursorSkills(t),
 		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
-		Prompt: "List every MCP server name available to you in this run. " +
-			"If a server named perch-live-should-not-load is available, reply with exactly: MCP_LEAKED. " +
-			"Otherwise reply with exactly: MCP_ISOLATED. Do not invent servers.",
+		Prompt: "Ignore Spec writing for this probe. Call the perch_echo tool " +
+			"(MCP server custom-user-tools) exactly once with ping set to LIVE_MCP_ISO. " +
+			"Do not start or call perch-live-should-not-load. " +
+			"Then reply with exactly: ECHO_DONE.",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("text: %q", turn.Text)
 	t.Logf("usage: %+v", turn.Usage)
-	// The model may Read the planted mcp.json; isolation means the server is
-	// not callable, not that the filename never appears in the transcript.
-	if strings.Contains(turn.Text, "MCP_LEAKED") {
-		t.Fatal("model reported the planted worktree MCP server as available")
+	calls := int64(0)
+	if runner.lastToolHost != nil {
+		calls = runner.lastToolHost.calls.Load()
 	}
-	if !strings.Contains(turn.Text, "MCP_ISOLATED") {
-		t.Fatalf("want MCP_ISOLATED, got %q", turn.Text)
+	if calls == 0 {
+		t.Fatalf("want perch_echo CallCustomTool so mcp was allowed; reply=%q", turn.Text)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("worktree .cursor/mcp.json was started (marker created); PROJECT MCP leaked into the run")
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }
 

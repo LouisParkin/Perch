@@ -39,7 +39,7 @@ Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner
 - **Review (2026-12-14):** Cursor unlocks `review-standards` and `review-spec` with `[read, grep, glob, ls]` + `write_findings` (fixed scratch path, no built-in edit/write).
 - **Deliver (2026-12-14):** Cursor unlocks `deliver` with the same read-only built-ins + `write_pr_text` → `pr.md`.
 - **Pre-release hardenings (2026-12-14):** constant-time tool-callback Bearer; 1 MiB command-output truncate; SetToolCallback fail-closed tests; oversized `write_pr_text` test; deliver steering dedupe.
-- **Live carries (2026-12-14):** `write_findings`, `write_pr_text` (title check), worktree `mcp.json` isolation, and SetToolCallback-alone round-trip passed. Dropped `--tool-callback-*` from bridge argv (Bearer only via SetToolCallback). **Next:** tagged release that advertises Cursor (still ask before tagging).
+- **Live carries (2026-12-14):** `write_findings`, `write_pr_text` (title check), and SetToolCallback-alone round-trip passed. Dropped `--tool-callback-*` from bridge argv (Bearer only via SetToolCallback). MCP isolation probe strengthened to a marker-file check on a custom-tool Stage (re-run before tagging). **Next:** tagged release that advertises Cursor (still ask before tagging).
 - **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
 
 ### 2. More Workflows: a grilling round, then the build
