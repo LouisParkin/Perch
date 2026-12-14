@@ -10,7 +10,7 @@ Where Perch stands and what comes next, in order. Update this file in the same p
   - pull-request CI (#86);
   - four safety fixes: git hooks (#84), PR mentions (#85), `.perch.toml` trust (#78), and the external endpoint's model check (#79).
 - **Live check:** the paid live check passed on the released commit.
-- **Open work:** #101 and #102 are merged. #98 Cursor: Stages + hardenings + live carries landed; tagged release that advertises Cursor is next (ask before tagging). Copilot CLI stays the reviewer.
+- **Open work:** #101 and #102 are merged. #98 Cursor: Stages, hardenings, and live carries (including MCP isolation + positive control) landed; tagged release that advertises Cursor is next (ask before tagging). Copilot CLI stays the reviewer.
 - **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). The Local path is unchanged.
 
 ## Next, in order

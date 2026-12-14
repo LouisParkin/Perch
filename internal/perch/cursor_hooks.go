@@ -15,7 +15,9 @@ const (
 )
 
 // prepareCursorHOME materializes Skills, fail-closed USER hooks, the worktree
-// marker, and the JSONL agent store under the per-Skill ConfigDirectory.
+// marker, and the JSONL agent store under the per-Run ConfigDirectory (HOME).
+// It must not write .cursor/mcp.json: USER mcp.json under this HOME is started
+// by the bridge (ADR-0006). ConfigDirectory must stay outside the worktree.
 func prepareCursorHOME(request StageRequest) error {
 	if request.ConfigDirectory == "" {
 		return nil
