@@ -240,9 +240,11 @@ func TestProductionStagesHaveNoCustomTools(t *testing.T) {
 			t.Fatalf("%s must ship with an empty custom-tool catalog", stage)
 		}
 	}
-	sel := cursorStageTools("implement")
-	if !sel.runCommand || !sel.gitStatus || sel.echo {
-		t.Fatalf("implement catalog: %#v", sel)
+	for _, stage := range []string{"implement", "fix"} {
+		sel := cursorStageTools(stage)
+		if !sel.runCommand || !sel.gitStatus || sel.echo {
+			t.Fatalf("%s catalog: %#v", stage, sel)
+		}
 	}
 }
 
@@ -278,6 +280,19 @@ func TestCreateAgentIncludesEchoWhenSelected(t *testing.T) {
 	}
 	if _, ok := body.Options.Local.CustomTools["perch_echo"]; !ok {
 		t.Fatalf("want perch_echo in customTools, got %#v", body.Options.Local.CustomTools)
+	}
+	var tools struct {
+		Options struct {
+			Tools struct {
+				Names []string `json:"names"`
+			} `json:"tools"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(received, &tools); err != nil {
+		t.Fatal(err)
+	}
+	if !containsString(tools.Options.Tools.Names, "mcp") {
+		t.Fatalf("custom tools require mcp in the tools allowlist, got %v", tools.Options.Tools.Names)
 	}
 }
 

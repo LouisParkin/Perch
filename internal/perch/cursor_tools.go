@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,7 +39,7 @@ func (s cursorToolSelection) empty() bool {
 // cursorStageTools is the production catalog for a Stage.
 func cursorStageTools(stage string) cursorToolSelection {
 	switch stage {
-	case "implement":
+	case "implement", "fix":
 		return cursorToolSelection{runCommand: true, gitStatus: true}
 	default:
 		return cursorToolSelection{}
@@ -62,6 +63,8 @@ type cursorToolHost struct {
 	dir       string
 	allowed   []string
 	closeOnce sync.Once
+	// calls counts CallCustomTool POSTs that reached the handler (live probes).
+	calls atomic.Int64
 }
 
 func listenCursorToolHost(directory string, allowed []string, sel cursorToolSelection) (*cursorToolHost, error) {
@@ -185,6 +188,7 @@ func cursorCustomToolDefs(sel cursorToolSelection, allowed []string) map[string]
 }
 
 func (h *cursorToolHost) handleCallCustomTool(w http.ResponseWriter, r *http.Request) {
+	h.calls.Add(1)
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
