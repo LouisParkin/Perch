@@ -45,8 +45,8 @@ func cursorSteering(stage string) string {
 			"Write the findings with the write_findings custom tool, and change no\nother file.")
 	case "deliver":
 		s = strings.ReplaceAll(s,
-			"Write the description to the pr.md file named in the\nprompt:",
-			"Write the description with the write_pr_text custom tool\n(first line \"# <title>\", blank line, then the body):")
+			"Write the description to the pr.md file named in the\nprompt: the first line is \"# <title>\", a short title, then a blank line, then\nthe body in the Skill's template.",
+			"Write the description with the write_pr_text custom tool: the first line is \"# <title>\", a short title, then a blank line, then\nthe body in the Skill's template.")
 	}
 	return s
 }

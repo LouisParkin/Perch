@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,8 @@ const (
 	cursorToolCallbackPath        = "/sdk.v1.SdkCustomToolCallbackService/CallCustomTool"
 	cursorProjectCommandTimeout   = 5 * time.Minute
 	cursorToolHostShutdownTimeout = 2 * time.Second
+	cursorToolOutputLimit         = 1 << 20
+	cursorToolOutputTruncated     = "\n...[truncated by Perch]\n"
 )
 
 // cursorToolSelection picks which closed builtins a host exposes.
@@ -258,7 +261,7 @@ func (h *cursorToolHost) handleCallCustomTool(w http.ResponseWriter, r *http.Req
 	}
 	auth := r.Header.Get("Authorization")
 	want := "Bearer " + h.auth
-	if auth != want {
+	if subtle.ConstantTimeCompare([]byte(auth), []byte(want)) != 1 {
 		writeConnectError(w, http.StatusUnauthorized, "unauthenticated", "invalid tool callback bearer")
 		return
 	}
@@ -357,9 +360,10 @@ func (h *cursorToolHost) runProjectCommand(ctx context.Context, args map[string]
 			exitCode = code
 		}
 	}
+	out, errOut := clipToolOutputs(stdout.String(), stderr.String())
 	return map[string]any{
-		"stdout":   stdout.String(),
-		"stderr":   stderr.String(),
+		"stdout":   out,
+		"stderr":   errOut,
 		"exitCode": exitCode,
 	}, nil
 }
@@ -379,11 +383,35 @@ func (h *cursorToolHost) runGitStatus(ctx context.Context) (map[string]any, erro
 			exitCode = code
 		}
 	}
+	out, errOut := clipToolOutputs(stdout.String(), stderr.String())
 	return map[string]any{
-		"stdout":   stdout.String(),
-		"stderr":   stderr.String(),
+		"stdout":   out,
+		"stderr":   errOut,
 		"exitCode": exitCode,
 	}, nil
+}
+
+// clipToolOutputs bounds combined stdout+stderr to cursorToolOutputLimit,
+// preferring stdout, and marks any truncated stream.
+func clipToolOutputs(stdout, stderr string) (string, string) {
+	budget := cursorToolOutputLimit
+	return clipToolOutput(stdout, &budget), clipToolOutput(stderr, &budget)
+}
+
+func clipToolOutput(s string, budget *int) string {
+	if *budget <= 0 {
+		if s == "" {
+			return ""
+		}
+		return cursorToolOutputTruncated
+	}
+	if len(s) <= *budget {
+		*budget -= len(s)
+		return s
+	}
+	out := s[:*budget] + cursorToolOutputTruncated
+	*budget = 0
+	return out
 }
 
 func (h *cursorToolHost) writeScratchMarkdown(tool string, args map[string]any, limit int) (map[string]any, error) {

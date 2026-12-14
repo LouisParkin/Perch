@@ -42,6 +42,13 @@ type fakeBridge struct {
 	// budgetGate, when set, pauses Send after the first usage frame until
 	// CancelRun is observed (or the timeout elapses).
 	budgetGate bool
+	// setToolCallbackCalls counts SetToolCallback RPCs.
+	setToolCallbackCalls int
+	setToolCallbackMu    sync.Mutex
+	// lastSetToolCallback is the JSON body of the latest SetToolCallback.
+	lastSetToolCallback json.RawMessage
+	// failSetToolCallback, when set, makes SetToolCallback return that error.
+	failSetToolCallback string
 }
 
 // requireAuth sets the same value for bridge Bearer and options.apiKey.
@@ -78,6 +85,20 @@ func (b *fakeBridge) handler() http.Handler {
 
 func (b *fakeBridge) handleSetToolCallback(w http.ResponseWriter, r *http.Request) {
 	if !b.checkBridgeAuth(w, r) {
+		return
+	}
+	raw, _ := io.ReadAll(r.Body)
+	b.setToolCallbackMu.Lock()
+	b.setToolCallbackCalls++
+	b.lastSetToolCallback = append(json.RawMessage(nil), raw...)
+	b.setToolCallbackMu.Unlock()
+	if b.failSetToolCallback != "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":    "invalid_argument",
+			"message": b.failSetToolCallback,
+		})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
