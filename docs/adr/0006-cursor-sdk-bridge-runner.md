@@ -28,4 +28,6 @@ Amendment (#98, 2026-12-12, implement): Cursor unlocks `implement` with built-in
 
 Amendment (#98, 2026-12-14, custom tools + fix): when any custom tools are selected, CreateAgent also allows the `mcp` tool group (custom tools appear as MCP `custom-user-tools`; without it the bridge never CallCustomTools). After bridge ready, Perch also calls `SetToolCallback` with the loopback host URL. Cursor unlocks `fix` on the same catalog as implement. Live probes confirmed CallCustomTool round-trip, deny-probe, and `edit` creating new files without `write`.
 
-Amendment (#98, 2026-12-14, review): Cursor unlocks `review-standards` and `review-spec` with built-ins `[read, grep, glob, ls]` (no `edit`/`write`) and custom `write_findings`, which writes only the Stage's scratch findings path under `.scratch/<slug>/`. Deliver stays locked.
+Amendment (#98, 2026-12-14, review): Cursor unlocks `review-standards` and `review-spec` with built-ins `[read, grep, glob, ls]` (no `edit`/`write`) and custom `write_findings`, which writes only the Stage's scratch findings path under `.scratch/<slug>/`.
+
+Amendment (#98, 2026-12-14, deliver): Cursor unlocks `deliver` with the same read-only built-ins and custom `write_pr_text`, which writes only `.scratch/<slug>/pr.md` via `writeWorktreeFile`. Push and draft PR stay Perch-side after developer approval.
