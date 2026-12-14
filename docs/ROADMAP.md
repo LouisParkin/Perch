@@ -10,7 +10,7 @@ Where Perch stands and what comes next, in order. Update this file in the same p
   - pull-request CI (#86);
   - four safety fixes: git hooks (#84), PR mentions (#85), `.perch.toml` trust (#78), and the external endpoint's model check (#79).
 - **Live check:** the paid live check passed on the released commit.
-- **Open work:** #101 and #102 are merged. #98 Cursor: design Stages, custom tools, `implement`, and `fix` landed; review unlock next. Copilot CLI stays the reviewer.
+- **Open work:** #101 and #102 are merged. #98 Cursor: design through fix and review landed; deliver unlock next. Copilot CLI stays the reviewer.
 - **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). The Local path is unchanged.
 
 ## Next, in order
@@ -35,7 +35,8 @@ Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner
 - **Grill + plan (2026-12-11):** same design-Stage seam as `spec`; Cursor unlocks `grill` and `plan`. Guard skips Edit content fields and denies `~` paths.
 - **Custom-tool host (2026-12-11):** loopback CallCustomTool host + Bearer; closed builtins `perch_echo` (tests/probe), `run_project_command`, `git_status`. Bridge gets `--tool-callback-url` / auth when a catalog is selected.
 - **Implement (2026-12-12):** Cursor unlocks `implement` with design built-ins + `run_project_command` / `git_status`, same USER hooks, no sandbox.
-- **Live probes + fix (2026-12-14):** paid live checks passed — CallCustomTool round-trip (needs `mcp` in the tools allowlist when custom tools are selected), deny-probe, and `edit` creating a new file without `write`. Cursor unlocks `fix` on the same catalog as implement. **Next:** unlock review Stages; #112 hardenings before a tagged release that advertises Cursor.
+- **Live probes + fix (2026-12-14):** paid live checks passed — CallCustomTool round-trip (needs `mcp` in the tools allowlist when custom tools are selected), deny-probe, and `edit` creating a new file without `write`. Cursor unlocks `fix` on the same catalog as implement.
+- **Review (2026-12-14):** Cursor unlocks `review-standards` and `review-spec` with `[read, grep, glob, ls]` + `write_findings` (fixed scratch path, no built-in edit/write). **Next:** unlock `deliver` + `write_pr_text`; #112 hardenings / #114 carries before a tagged release.
 - **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
 
 ### 2. More Workflows: a grilling round, then the build
@@ -83,7 +84,7 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 
 - `perch init` with `cloud.auth = "cursor-api-key"` installs the pinned `cursor-sdk-bridge` if needed and verifies the API key with `Me` / `ListModels` (configured slot models fail closed).
 - Cursor Cloud slots accept an ordered `models` list (sticky-until-fail purpose pools); bare `model` stays a one-element pool. Hard provider/limit failures advance within the slot; exhausted pools fail closed. The Ledger prices the sticky head that ran.
-- Cursor Cloud runs the `spec`, `grill`, `plan`, `implement`, and `fix` Stages (built-ins + fail-closed USER hooks; implement/fix also get `run_project_command` / `git_status`, with `mcp` allowed so custom tools register). Live deny-probe, custom-tool round-trip, and edit-creates-without-write passed on 2026-12-14. Review stays locked; #112 hardenings before a tagged release.
+- Cursor Cloud runs through `fix` and both review axes (`write_findings` for review scratch paths; implement/fix get `run_project_command` / `git_status`; `mcp` when custom tools are selected). Deliver stays locked; #112 hardenings / #114 carries before a tagged release.
 
 Add a line here, under the release-note section it belongs in, whenever a merged pull request changes behaviour a user would notice.
 

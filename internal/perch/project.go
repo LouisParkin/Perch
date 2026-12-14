@@ -3,12 +3,14 @@ package perch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -399,6 +401,30 @@ func checkWritable(top, path string) error {
 		return fmt.Errorf("%s is a symlink; Perch does not write through links", path)
 	}
 	return nil
+}
+
+// writeWorktreeFile writes data at a worktree-relative path without following
+// symlinks: checkWritable on parents and the leaf, then O_NOFOLLOW.
+func writeWorktreeFile(worktree, rel string, data []byte, mode os.FileMode) error {
+	if rel == "" || filepath.IsAbs(rel) {
+		return fmt.Errorf("%s must be worktree-relative", rel)
+	}
+	if err := checkWritable(worktree, rel); err != nil {
+		return err
+	}
+	full := filepath.Join(worktree, rel)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	if err := checkWritable(worktree, rel); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, mode)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	return errors.Join(err, file.Close())
 }
 
 // commitSetup asks once to commit exactly files, so changes the developer

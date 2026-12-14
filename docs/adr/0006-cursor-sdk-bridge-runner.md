@@ -26,4 +26,6 @@ Amendment (#98, 2026-12-11, custom tools): when a Stage selects custom tools, Pe
 
 Amendment (#98, 2026-12-12, implement): Cursor unlocks `implement` with built-ins `[read, grep, glob, ls, edit]`, custom `run_project_command` / `git_status`, and the same fail-closed USER hooks as design Stages. No sandbox.
 
-Amendment (#98, 2026-12-14, custom tools + fix): when any custom tools are selected, CreateAgent also allows the `mcp` tool group (custom tools appear as MCP `custom-user-tools`; without it the bridge never CallCustomTools). After bridge ready, Perch also calls `SetToolCallback` with the loopback host URL. Cursor unlocks `fix` on the same catalog as implement. Review stays locked. Live probes confirmed CallCustomTool round-trip, deny-probe, and `edit` creating new files without `write`.
+Amendment (#98, 2026-12-14, custom tools + fix): when any custom tools are selected, CreateAgent also allows the `mcp` tool group (custom tools appear as MCP `custom-user-tools`; without it the bridge never CallCustomTools). After bridge ready, Perch also calls `SetToolCallback` with the loopback host URL. Cursor unlocks `fix` on the same catalog as implement. Live probes confirmed CallCustomTool round-trip, deny-probe, and `edit` creating new files without `write`.
+
+Amendment (#98, 2026-12-14, review): Cursor unlocks `review-standards` and `review-spec` with built-ins `[read, grep, glob, ls]` (no `edit`/`write`) and custom `write_findings`, which writes only the Stage's scratch findings path under `.scratch/<slug>/`. Deliver stays locked.

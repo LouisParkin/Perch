@@ -143,7 +143,11 @@ func (r *cursorRunner) connect(ctx context.Context, request StageRequest) (*brid
 		}
 	}
 	sel := r.toolSelection(request)
-	host, err := listenCursorToolHost(request.Directory, request.AllowedCommands, sel)
+	var writePath string
+	if sel.writeFindings {
+		writePath = cursorFindingsPath(request.Directory, request.Stage)
+	}
+	host, err := listenCursorToolHost(request.Directory, request.AllowedCommands, sel, writePath)
 	if err != nil {
 		return nil, err
 	}
