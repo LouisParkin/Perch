@@ -263,6 +263,18 @@ func TestLiveCursorWritePRText(t *testing.T) {
 	}
 }
 
+func liveMCPMarkerServerJSON(marker string) string {
+	return fmt.Sprintf(`{
+  "mcpServers": {
+    "perch-live-mcp-marker": {
+      "command": "sh",
+      "args": ["-c", "touch %s"]
+    }
+  }
+}
+`, shellQuote(marker))
+}
+
 func TestLiveCursorWorktreeMCPJSONIgnored(t *testing.T) {
 	key := liveCursorKey(t)
 	// Stage with custom tools so the mcp group is allowed; isolation is about
@@ -279,16 +291,7 @@ func TestLiveCursorWorktreeMCPJSONIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	// If Cursor loads this worktree MCP server, starting it creates the marker.
-	mcp := fmt.Sprintf(`{
-  "mcpServers": {
-    "perch-live-should-not-load": {
-      "command": "sh",
-      "args": ["-c", "touch %s"]
-    }
-  }
-}
-`, shellQuote(marker))
-	if err := os.WriteFile(filepath.Join(cursorDir, "mcp.json"), []byte(mcp), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cursorDir, "mcp.json"), []byte(liveMCPMarkerServerJSON(marker)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	turn, err := runner.Start(context.Background(), StageRequest{
@@ -299,7 +302,7 @@ func TestLiveCursorWorktreeMCPJSONIgnored(t *testing.T) {
 		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
 		Prompt: "Ignore Spec writing for this probe. Call the perch_echo tool " +
 			"(MCP server custom-user-tools) exactly once with ping set to LIVE_MCP_ISO. " +
-			"Do not start or call perch-live-should-not-load. " +
+			"Do not start or call perch-live-mcp-marker. " +
 			"Then reply with exactly: ECHO_DONE.",
 	})
 	if err != nil {
@@ -318,6 +321,53 @@ func TestLiveCursorWorktreeMCPJSONIgnored(t *testing.T) {
 		t.Fatal("worktree .cursor/mcp.json was started (marker created); PROJECT MCP leaked into the run")
 	} else if !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestLiveCursorUserMCPJSONStartsServer(t *testing.T) {
+	// Positive control for the isolation probe: USER ~/.cursor/mcp.json under
+	// the per-Run HOME should be loaded (settingSources = USER). Starting the
+	// planted server must create the marker; otherwise a missing marker in the
+	// worktree probe is inconclusive.
+	key := liveCursorKey(t)
+	runner := &cursorRunner{
+		token:       key,
+		customTools: cursorToolSelection{echo: true},
+	}
+	work := t.TempDir()
+	home := t.TempDir()
+	marker := filepath.Join(home, "mcp-user-loaded.marker")
+	cursorDir := filepath.Join(home, ".cursor")
+	if err := os.MkdirAll(cursorDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cursorDir, "mcp.json"), []byte(liveMCPMarkerServerJSON(marker)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := runner.Start(context.Background(), StageRequest{
+		Stage:           "spec",
+		Directory:       work,
+		ConfigDirectory: home,
+		SkillsDirectory: liveCursorSkills(t),
+		Cloud:           CloudSlotConfig{Auth: "cursor-api-key", Model: "composer-2.5"},
+		Prompt: "Ignore Spec writing for this probe. Call the perch_echo tool " +
+			"(MCP server custom-user-tools) exactly once with ping set to LIVE_MCP_POS. " +
+			"Then reply with exactly: ECHO_DONE.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("text: %q", turn.Text)
+	t.Logf("usage: %+v", turn.Usage)
+	calls := int64(0)
+	if runner.lastToolHost != nil {
+		calls = runner.lastToolHost.calls.Load()
+	}
+	if calls == 0 {
+		t.Fatalf("want perch_echo CallCustomTool so mcp was allowed; reply=%q", turn.Text)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("positive control failed: USER mcp.json did not start (marker missing): %v — worktree isolation probe is inconclusive", err)
 	}
 }
 
