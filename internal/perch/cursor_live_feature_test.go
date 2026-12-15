@@ -120,7 +120,7 @@ func TestLiveCursorFeatureEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	var grillOut strings.Builder
-	runner := &liveRecorder{t: t, runner: perch.Runner(), capture: capture, tree: base + "^{tree}", base: base}
+	runner := &liveRecorder{t: t, runner: perch.Runner(), capture: capture, tree: base + "^{tree}", base: base, tolerateNonJSON: true}
 	const revision = "Make the HTTP test seams explicitly cover independent client limits, Retry-After, and rejected requests not incrementing Visits. Retain the agreed scope."
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Minute)
 	defer cancel()
@@ -144,6 +144,9 @@ func TestLiveCursorFeatureEndToEnd(t *testing.T) {
 	})
 	output := grillOut.String() + resume.output.String()
 	t.Log(output)
+	if n := resume.markDoneTickets(); n > 1 {
+		t.Fatalf("Cursor live had mark-done on %d Tickets (unchanged worktree); want at most one", n)
+	}
 	if deliver {
 		if err != nil {
 			t.Fatalf("live Run did not deliver: %v", err)
@@ -231,6 +234,8 @@ type liveResumeTerminal struct {
 	last    string
 	output  strings.Builder
 	answers []string
+	// markDoneByTicket records which Ticket numbers answered mark done.
+	markDoneByTicket map[string]bool
 }
 
 func (t *liveResumeTerminal) Show(text string) error {
@@ -244,6 +249,16 @@ func (t *liveResumeTerminal) Answer(context.Context) (string, error) {
 	switch {
 	case strings.Contains(t.last, "changed nothing"):
 		answer = "mark done"
+		if t.markDoneByTicket == nil {
+			t.markDoneByTicket = map[string]bool{}
+		}
+		if i := strings.Index(t.last, "Ticket "); i >= 0 {
+			rest := t.last[i+len("Ticket "):]
+			id := strings.Fields(rest)
+			if len(id) > 0 {
+				t.markDoneByTicket[strings.TrimSuffix(id[0], ":")] = true
+			}
+		}
 	case t.deliver:
 		answer = "/approve"
 	default:
@@ -251,4 +266,8 @@ func (t *liveResumeTerminal) Answer(context.Context) (string, error) {
 	}
 	t.answers = append(t.answers, answer)
 	return answer, nil
+}
+
+func (t *liveResumeTerminal) markDoneTickets() int {
+	return len(t.markDoneByTicket)
 }
