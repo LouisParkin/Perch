@@ -122,15 +122,18 @@ func newStageFixtureWith(t *testing.T, tier string, developer []string, answers 
 	record, _ := newRunRepo(t)
 	f := &stageFixture{ledgerFixture: l, worktree: record.dir, start: head(t, record.dir),
 		runner: &fakeRunner{t: t, clock: l.clock, answers: answers}}
-	var local *localEndpoint
+	var local *localRun
 	l.state.Tier = tier
 	if tier != tierCloudOnly {
 		server := httptest.NewServer(http.HandlerFunc(f.serve))
 		t.Cleanup(server.Close)
 		l.state.Local = &tierMeasurement{localMeasurement: localMeasurement{URL: server.URL, Model: "qwen3-coder-30b",
 			Context: 131072, Prefill: 2000, Decode: 50, Tier: tier}}
-		local = &localEndpoint{config: &localConfig{URL: server.URL, TimeBudget: duration{time.Minute}}, adapter: f,
+		binding := localSlotBinding{Endpoint: defaultLocalEndpoint, Model: "qwen3-coder-30b"}
+		ep := &localEndpoint{name: defaultLocalEndpoint, config: &localConfig{URL: server.URL, TimeBudget: duration{time.Minute}}, adapter: f,
 			state: l.state, terminal: l.terminal, clock: l.clock, redact: redactor("PERCH_TEST_API_KEY")}
+		local = &localRun{general: binding, coder: binding, byName: map[string]*localEndpoint{defaultLocalEndpoint: ep}, state: l.state}
+		ep.run = local
 	}
 	f.stages = newStages(f.runner, l.ledger, local, l.config,
 		StageRequest{Directory: f.worktree, ConfigDirectory: filepath.Join(l.runDir, "claude"), SkillsDirectory: "/fixture/skills"},
@@ -513,7 +516,7 @@ func TestALostLocalEndpointMovesTheStageRunToTheCloud(t *testing.T) {
 	t.Run("an Attempt runs nothing", func(t *testing.T) {
 		f := newStageFixture(t, tierFull)
 		f.lost = errors.New("colibri exited")
-		r := route(Call{Stage: "implement", Ticket: "01", Difficulty: "easy"}, f.stages.local.routing())
+		r := route(Call{Stage: "implement", Ticket: "01", Difficulty: "easy"}, f.stages.local.routingImplement())
 
 		a, err := f.stages.Attempt(ctx, r, Skill{Stage: "implement", Ticket: "01", Checkpoint: f.start})
 

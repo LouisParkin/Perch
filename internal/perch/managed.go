@@ -51,10 +51,18 @@ func openLocal(config *machineConfig, options Options) error {
 			}
 		}
 	}
-	if config.Local == nil || config.Local.Mode != "managed" {
+	if config.Local == nil {
 		return nil
 	}
-	return openManaged(config.Local, options.Colibri, options.Clock)
+	for _, ep := range config.localEndpoints {
+		if ep.Mode != "managed" {
+			continue
+		}
+		if err := openManaged(ep, options.Colibri, options.Clock); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // stopOrphan stops the colibri machine state records when the Perch that
@@ -87,13 +95,21 @@ func processAlive(pid int) bool {
 // closeLocal stops the managed colibri this Perch started. It runs even when
 // ctx is cancelled: Perch must not exit leaving colibri's memory held.
 func closeLocal(ctx context.Context, config machineConfig) error {
-	if config.Local == nil || config.Local.managed == nil {
+	if config.Local == nil {
 		return nil
 	}
-	m := config.Local.managed
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.stopNow(ctx)
+	var err error
+	for _, ep := range config.localEndpoints {
+		if ep.managed == nil {
+			continue
+		}
+		m := ep.managed
+		m.mu.Lock()
+		stop := m.stopNow(ctx)
+		m.mu.Unlock()
+		err = errors.Join(err, stop)
+	}
+	return err
 }
 
 func (l *localConfig) name() string {

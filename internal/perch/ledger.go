@@ -414,6 +414,12 @@ func (l *Ledger) runLines() string {
 		fmt.Fprintf(&b, "Local endpoint: %d calls, %d input tokens, %d output tokens.\n",
 			l.state.LocalCalls, l.state.LocalUsage.Input, l.state.LocalUsage.Output)
 	}
+	if tiers := l.localEndpointTiers(); len(tiers) > 0 {
+		b.WriteString("Local endpoint Tiers:\n")
+		for _, line := range tiers {
+			b.WriteString(line + "\n")
+		}
+	}
 	b.WriteString("Run report:\n")
 	escalations := map[[2]string]int{}
 	for _, f := range l.state.Escalations {
@@ -438,4 +444,28 @@ func (l *Ledger) runLines() string {
 	// Four decimals: a few short Local calls avoid well under a cent.
 	fmt.Fprintf(&b, "Avoided spend: $%.4f (Local tokens at workhorse rates)\n", avoided)
 	return b.String()
+}
+
+func (l *Ledger) localEndpointTiers() []string {
+	if len(l.state.LocalEndpoints) < 2 {
+		return nil
+	}
+	names := make([]string, 0, len(l.state.LocalEndpoints))
+	for name := range l.state.LocalEndpoints {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		m := l.state.LocalEndpoints[name]
+		if m == nil {
+			continue
+		}
+		tier := m.Tier
+		if m.Unavailable != "" {
+			tier = tierCloudOnly + " (lost)"
+		}
+		lines = append(lines, fmt.Sprintf("  %s: Tier %s", name, tier))
+	}
+	return lines
 }

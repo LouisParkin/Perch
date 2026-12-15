@@ -148,7 +148,7 @@ func implementStage(ctx context.Context, s *stages, questions *questionLog, stat
 		if p := state.Position; p != nil && p.Ticket == ticket.number {
 			call.At = &attemptPosition{Ticket: ticket.number, Slot: p.Slot, Attempt: p.Attempt - 1}
 		}
-		r := route(call, local.routing())
+		r := route(call, local.routingImplement())
 		if r.Note != "" && !noted {
 			noted = true
 			if err := s.options.Terminal.Show(r.Note + "\n"); err != nil {
@@ -160,12 +160,12 @@ func implementStage(ctx context.Context, s *stages, questions *questionLog, stat
 				return err
 			}
 			call.At = &attemptPosition{Ticket: ticket.number, Slot: e.Slot, Attempt: e.Attempt}
-			r = route(call, local.routing())
+			r = route(call, local.routingImplement())
 		}
 		pause := state.Pause
 		if pause != nil && pause.Ticket == ticket.number {
 			call.At = &attemptPosition{Ticket: ticket.number, Slot: pause.Slot, Attempt: pause.Attempt - 1}
-			r = route(call, local.routing())
+			r = route(call, local.routingImplement())
 		} else {
 			pause = nil
 		}
@@ -253,7 +253,7 @@ func implementStage(ctx context.Context, s *stages, questions *questionLog, stat
 					return err
 				}
 				call.At = &attemptPosition{Ticket: ticket.number, Slot: left.Slot, Attempt: left.Attempt}
-				r = route(call, local.routing())
+				r = route(call, local.routingImplement())
 			}
 		}
 	}

@@ -6,11 +6,12 @@ import (
 	"errors"
 )
 
-// RunTier exposes a Run's Lease interface to the tests in perch_test, which
-// hold the Colibri, Local endpoint and Clock fakes.
+// RunTier exposes a Run's Local routing to the tests in perch_test, which hold
+// the Colibri, Local endpoint and Clock fakes.
 type RunTier struct {
 	config   machineConfig
 	state    runState
+	local    *localRun
 	endpoint *localEndpoint
 }
 
@@ -30,14 +31,21 @@ func OpenRunTier(ctx context.Context, options Options, state string) (*RunTier, 
 			return tier, err
 		}
 	}
-	tier.endpoint, err = openTier(ctx, config, options, config.redactor(), &tier.state)
+	tier.local, err = openTier(ctx, config, options, config.redactor(), &tier.state)
+	if tier.local != nil {
+		general, _, _ := config.localSlots()
+		tier.endpoint = tier.local.byName[general.Endpoint]
+	}
 	return tier, err
 }
 
 func (t *RunTier) Close(ctx context.Context) error { return closeLocal(ctx, t.config) }
 
 func (t *RunTier) Lease(ctx context.Context) (*LocalLease, func(), error) {
-	return t.endpoint.lease(ctx)
+	if t.local == nil {
+		return nil, func() {}, nil
+	}
+	return t.local.lease(ctx, "rate")
 }
 
 // LocalCall is a short call's outcome; Lost says the endpoint was lost.
@@ -49,14 +57,29 @@ type LocalCall struct {
 }
 
 func (t *RunTier) Call(ctx context.Context, prompt string, maxTokens int) (LocalCall, error) {
-	call, err := t.endpoint.call(ctx, prompt, maxTokens)
+	if t.local == nil {
+		return LocalCall{Lost: true}, nil
+	}
+	call, err := t.local.call(ctx, prompt, maxTokens)
 	return LocalCall{Text: call.reply.Text, Sent: call.sent, Lost: errors.Is(call.failure, errLocalUnavailable), Failure: call.failure}, err
 }
 
 // LocalRouting mirrors localRouting.
 type LocalRouting = localRouting
 
-func (t *RunTier) Routing() LocalRouting { return t.endpoint.routing() }
+func (t *RunTier) Routing() LocalRouting {
+	if t.local == nil {
+		return localRouting{Tier: tierCloudOnly}
+	}
+	return t.local.routing()
+}
+
+func (t *RunTier) RoutingImplement() LocalRouting {
+	if t.local == nil {
+		return localRouting{Tier: tierCloudOnly}
+	}
+	return t.local.routingImplement()
+}
 
 // State is the Run's state.json.
 func (t *RunTier) State() string {
