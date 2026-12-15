@@ -270,7 +270,8 @@ func (r *liveRecorder) record(request perch.StageRequest, turn perch.Turn) {
 		}
 		var event map[string]any
 		if err := json.Unmarshal(line, &event); err != nil {
-			r.t.Fatal(err)
+			// Cursor Connect frames are not Claude Code NDJSON; keep patches only.
+			continue
 		}
 		// Keep the actual init/result contract, not upstream Skill text or tool bodies.
 		if event["type"] != "result" && !(event["type"] == "system" && event["subtype"] == "init") {
