@@ -119,7 +119,7 @@ func TestLiveCursorFeatureEndToEnd(t *testing.T) {
 	if err := os.Chmod(editor, 0700); err != nil {
 		t.Fatal(err)
 	}
-	var output strings.Builder
+	var grillOut strings.Builder
 	runner := &liveRecorder{t: t, runner: perch.Runner(), capture: capture, tree: base + "^{tree}", base: base}
 	const revision = "Make the HTTP test seams explicitly cover independent client limits, Retry-After, and rejected requests not incrementing Visits. Retain the agreed scope."
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Minute)
@@ -128,47 +128,45 @@ func TestLiveCursorFeatureEndToEnd(t *testing.T) {
 	runner.interrupt = interrupt
 	err := perch.Execute(first, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &output, editor), Clock: perch.WallClock{},
+		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &grillOut, editor), Clock: perch.WallClock{},
 		Forge: forge, Colibri: colibri,
 	})
 	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
-		t.Fatalf("live Run was not interrupted at implement: %v\n%s", err, output.String())
+		t.Fatalf("live Run was not interrupted at implement: %v\n%s", err, grillOut.String())
 	}
-	approval := "/quit\n"
-	if deliver {
-		approval = "/approve\n"
-	}
+	resume := &liveResumeTerminal{deliver: deliver}
 	err = perch.Execute(ctx, []string{"resume"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: perch.NewConsole(strings.NewReader(approval), &output, editor), Clock: perch.WallClock{},
+		Terminal: resume, Clock: perch.WallClock{},
 		Forge: forge, Colibri: colibri,
 	})
-	t.Log(output.String())
+	output := grillOut.String() + resume.output.String()
+	t.Log(output)
 	if deliver {
 		if err != nil {
 			t.Fatalf("live Run did not deliver: %v", err)
 		}
-		if !regexp.MustCompile(`https://github\.com/LouisParkin/perch-demo-api/pull/\d+`).MatchString(output.String()) {
+		if !regexp.MustCompile(`https://github\.com/LouisParkin/perch-demo-api/pull/\d+`).MatchString(output) {
 			t.Fatal("live Run reported no draft PR")
 		}
 	} else {
 		if err == nil || !strings.Contains(err.Error(), "deliver stopped without approval") {
-			t.Fatalf("live Run did not stop at deliver: %v", err)
+			t.Fatalf("live Run did not stop at deliver: %v\n%s", err, output)
 		}
 		if git(t, project, "ls-remote", "origin", "refs/heads/perch/*") != "" {
 			t.Fatal("live Run delivered without approval")
 		}
 	}
 	if local {
-		if !regexp.MustCompile(`\w+: local \S+, [1-9]\d* calls?`).MatchString(output.String()) {
+		if !regexp.MustCompile(`\w+: local \S+, [1-9]\d* calls?`).MatchString(output) {
 			t.Fatal("live Run on the Local endpoint shows no Local/Cloud split")
 		}
-		if deliver && regexp.MustCompile(`Avoided spend: \$0\.0000`).MatchString(output.String()) {
+		if deliver && regexp.MustCompile(`Avoided spend: \$0\.0000`).MatchString(output) {
 			t.Fatal("live Run on the Local endpoint reports no avoided spend")
 		}
 	}
 	for _, want := range []string{"Resuming Run perch/add-per-client-rate-limiting", "Run report:", "Cloud cost: $", "Avoided spend: $"} {
-		if !strings.Contains(output.String(), want) && (deliver || want == "Resuming Run perch/add-per-client-rate-limiting") {
+		if !strings.Contains(output, want) && (deliver || want == "Resuming Run perch/add-per-client-rate-limiting") {
 			t.Fatalf("live Run output lacks %q", want)
 		}
 	}
@@ -200,14 +198,14 @@ func TestLiveCursorFeatureEndToEnd(t *testing.T) {
 		}
 	}
 	spec := git(t, worktree, "show", "HEAD:.scratch/add-per-client-rate-limiting/spec.md")
-	if !strings.Contains(spec, "Retry-After") || !strings.Contains(output.String(), spec) {
+	if !strings.Contains(spec, "Retry-After") || !strings.Contains(output, spec) {
 		t.Fatal("live revised Spec was not shown and committed")
 	}
 	metadata, err := json.MarshalIndent(map[string]any{
-		"description": "add per-client rate limiting (cursor)", "answers": []string{answer, "/approve", revision, "/approve", "/approve", "(interrupted, resumed)", strings.TrimSpace(approval)},
+		"description": "add per-client rate limiting (cursor)", "answers": []string{answer, "/approve", revision, "/approve", "/approve", "(interrupted, resumed)", strings.Join(resume.answers, ", ")},
 		"source_repo": "LouisParkin/perch-demo-api", "source_commit": sourceCommit,
 		"auth": "cursor-api-key", "model": frontier, "workhorse": workhorse, "fast": fast,
-		"turns": runner.calls, "output": output.String(),
+		"turns": runner.calls, "output": output,
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -221,4 +219,34 @@ func envOr(t *testing.T, key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// liveResumeTerminal answers implement "changed nothing" pauses with mark done,
+// then /quit (or /approve) at deliver. Cursor Runs hit the pause more often than
+// the Bedrock fixture path.
+type liveResumeTerminal struct {
+	deliver bool
+	last    string
+	output  strings.Builder
+	answers []string
+}
+
+func (t *liveResumeTerminal) Show(text string) error {
+	t.last = text
+	t.output.WriteString(text)
+	return nil
+}
+
+func (t *liveResumeTerminal) Answer(context.Context) (string, error) {
+	var answer string
+	switch {
+	case strings.Contains(t.last, "changed nothing"):
+		answer = "mark done"
+	case t.deliver:
+		answer = "/approve"
+	default:
+		answer = "/quit"
+	}
+	t.answers = append(t.answers, answer)
+	return answer, nil
 }
