@@ -3,6 +3,7 @@ package perch
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -78,18 +79,66 @@ type machineConfig struct {
 		Directory string `toml:"directory"`
 	} `toml:"skills"`
 	// Local is nil when no Local endpoint is configured: the cloud-only Tier.
+	// After load it is the general Local slot's endpoint.
 	Local *localConfig `toml:"local"`
+
+	localEndpoints map[string]*localConfig `toml:"-"`
+	localSlotMap   struct {
+		general, coder localSlotBinding
+	} `toml:"-"`
+}
+
+const defaultLocalEndpoint = "default"
+
+type localSlotBinding struct {
+	Model    string `toml:"model"`
+	Endpoint string `toml:"endpoint"`
+}
+
+type localEndpointSettings struct {
+	Mode string `toml:"mode"`
+	// Model is the allowlisted model perch init installs for the managed
+	// colibri; empty means the default.
+	Model          string         `toml:"model"`
+	URL            string         `toml:"url"`
+	APIKeyEnv      string         `toml:"api_key_env"`
+	AllowPlainHTTP bool           `toml:"allow_plain_http"`
+	TimeBudget     duration       `toml:"time_budget"`
+	Thresholds     tierThresholds `toml:"thresholds"`
+}
+
+func (s localEndpointSettings) toLocalConfig() *localConfig {
+	return &localConfig{
+		Mode: s.Mode, Model: s.Model, URL: s.URL, APIKeyEnv: s.APIKeyEnv,
+		AllowPlainHTTP: s.AllowPlainHTTP, TimeBudget: s.TimeBudget, Thresholds: s.Thresholds,
+	}
+}
+
+func (l *localConfig) settings() localEndpointSettings {
+	if l == nil {
+		return localEndpointSettings{}
+	}
+	return localEndpointSettings{
+		Mode: l.Mode, Model: l.Model, URL: l.URL, APIKeyEnv: l.APIKeyEnv,
+		AllowPlainHTTP: l.AllowPlainHTTP, TimeBudget: l.TimeBudget, Thresholds: l.Thresholds,
+	}
 }
 
 type localConfig struct {
 	Mode string `toml:"mode"`
 	// Model is the allowlisted model perch init installs for the managed
 	// colibri; empty means the default.
-	Model      string         `toml:"model"`
-	URL        string         `toml:"url"`
-	APIKeyEnv  string         `toml:"api_key_env"`
-	TimeBudget duration       `toml:"time_budget"`
-	Thresholds tierThresholds `toml:"thresholds"`
+	Model          string                           `toml:"model"`
+	URL            string                           `toml:"url"`
+	APIKeyEnv      string                           `toml:"api_key_env"`
+	AllowPlainHTTP bool                             `toml:"allow_plain_http"`
+	TimeBudget     duration                         `toml:"time_budget"`
+	Thresholds     tierThresholds                   `toml:"thresholds"`
+	Endpoints      map[string]localEndpointSettings `toml:"endpoints"`
+	Slots          struct {
+		General localSlotBinding `toml:"general"`
+		Coder   localSlotBinding `toml:"coder"`
+	} `toml:"slots"`
 
 	// token is the managed colibri's API key, from machine state.
 	token   string
@@ -145,7 +194,7 @@ func loadConfig(path string) (machineConfig, error) {
 			return config, fmt.Errorf("slots.%s cache prices must not be negative", slot)
 		}
 	}
-	if err := config.Local.validate(); err != nil {
+	if err := config.normalizeLocal(); err != nil {
 		return config, err
 	}
 	switch config.Cloud.Auth {
@@ -412,6 +461,86 @@ func (c machineConfig) slotPoolHead(name string) string {
 	return c.Slots[name].Model
 }
 
+func (c *machineConfig) normalizeLocal() error {
+	if c.Local == nil {
+		return nil
+	}
+	root := c.Local
+	c.localEndpoints = map[string]*localConfig{}
+
+	if len(root.Endpoints) == 0 {
+		if root.Slots.General.Endpoint != "" || root.Slots.General.Model != "" ||
+			root.Slots.Coder.Endpoint != "" || root.Slots.Coder.Model != "" {
+			return fmt.Errorf("local.slots requires local.endpoints; use a legacy [local] block alone or define both")
+		}
+		cfg := root.settings().toLocalConfig()
+		if err := cfg.validate(); err != nil {
+			return err
+		}
+		c.localEndpoints[defaultLocalEndpoint] = cfg
+		model := root.Model
+		if cfg.Mode == "external" {
+			model = ""
+		}
+		c.localSlotMap.general = localSlotBinding{Endpoint: defaultLocalEndpoint, Model: model}
+		c.localSlotMap.coder = localSlotBinding{Endpoint: defaultLocalEndpoint, Model: model}
+		c.Local = cfg
+		return nil
+	}
+	if root.Mode != "" || root.URL != "" || root.Model != "" || root.APIKeyEnv != "" || root.AllowPlainHTTP ||
+		root.TimeBudget.Duration != 0 || root.Thresholds != (tierThresholds{}) {
+		return fmt.Errorf("local.endpoint fields belong under [local.endpoints.<name>] when local.endpoints is set")
+	}
+	managed := 0
+	for name, settings := range root.Endpoints {
+		cfg := settings.toLocalConfig()
+		if err := cfg.validate(); err != nil {
+			return fmt.Errorf("local.endpoints.%s: %w", name, err)
+		}
+		if cfg.Mode == "managed" {
+			managed++
+			if managed > 1 {
+				return fmt.Errorf("only one local.endpoints entry may use mode = \"managed\"; #57 swaps models on a single managed colibri")
+			}
+		}
+		c.localEndpoints[name] = cfg
+	}
+	// Fixed order so the first missing binding or bad endpoint name is stable.
+	for _, slot := range []struct {
+		name    string
+		binding localSlotBinding
+	}{
+		{"general", root.Slots.General},
+		{"coder", root.Slots.Coder},
+	} {
+		if slot.binding.Endpoint == "" {
+			return fmt.Errorf("local.slots.%s.endpoint is required", slot.name)
+		}
+		if _, ok := c.localEndpoints[slot.binding.Endpoint]; !ok {
+			return fmt.Errorf("local.slots.%s endpoint %q is not defined under local.endpoints", slot.name, slot.binding.Endpoint)
+		}
+		if slot.name == "general" {
+			c.localSlotMap.general = slot.binding
+		} else {
+			c.localSlotMap.coder = slot.binding
+		}
+	}
+	c.Local = c.localEndpoints[c.localSlotMap.general.Endpoint]
+	return nil
+}
+
+func (c machineConfig) localSlots() (general, coder localSlotBinding, err error) {
+	if c.Local == nil {
+		return localSlotBinding{}, localSlotBinding{}, fmt.Errorf("no Local endpoints configured")
+	}
+	return c.localSlotMap.general, c.localSlotMap.coder, nil
+}
+
+func (c machineConfig) localEndpoint(name string) (*localConfig, bool) {
+	ep, ok := c.localEndpoints[name]
+	return ep, ok
+}
+
 func (l *localConfig) validate() error {
 	if l == nil {
 		return nil
@@ -424,6 +553,9 @@ func (l *localConfig) validate() error {
 			return fmt.Errorf("local.url must be an http or https URL without credentials, such as http://gpu-box:8000")
 		}
 		l.URL = strings.TrimSuffix(l.URL, "/")
+		if endpoint.Scheme == "http" && !isLoopbackHost(endpoint.Hostname()) && !l.AllowPlainHTTP {
+			return fmt.Errorf("local.url %s sends plain HTTP to a remote host; set allow_plain_http = true to opt in, or use https or an SSH tunnel", l.URL)
+		}
 		if l.APIKeyEnv != "" && !environmentName.MatchString(l.APIKeyEnv) {
 			return fmt.Errorf("local.api_key_env must be an environment variable name")
 		}
@@ -464,11 +596,30 @@ func (l *localConfig) validate() error {
 	return nil
 }
 
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // redactor scrubs the configured credentials and key-like strings.
 func (c machineConfig) redactor() func(string) string {
 	names := []string{c.Cloud.APIKeyEnv}
 	var secrets []string
-	if c.Local != nil {
+	for _, ep := range c.localEndpoints {
+		if ep == nil {
+			continue
+		}
+		if ep.APIKeyEnv != "" {
+			names = append(names, ep.APIKeyEnv)
+		}
+		if ep.token != "" {
+			secrets = append(secrets, ep.token)
+		}
+	}
+	if len(c.localEndpoints) == 0 && c.Local != nil {
 		if c.Local.APIKeyEnv != "" {
 			names = append(names, c.Local.APIKeyEnv)
 		}

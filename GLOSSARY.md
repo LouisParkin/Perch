@@ -77,12 +77,16 @@ _Avoid_: host, remote, code host
 A model answered on hardware the developer controls: their own machine or one on their local network.
 _Avoid_: offline model, small model
 
+**Local slot**:
+A role a **Local model** fills (general or coder), so routing is stated in slots rather than model names.
+_Avoid_: Local role
+
 **Local endpoint**:
 The address **Perch** sends **Local model** calls to: either managed, started and stopped by **Perch** on the developer's machine, or external, one the developer points **Perch** at and runs themselves.
 _Avoid_: server, backend, colibri URL
 
 **Tier**:
-The measured capability of the **Local endpoint** (cloud-only, light or full), which decides what work **Local models** may take.
+The measured capability of a **Local endpoint** (cloud-only, light or full), which decides what work **Local models** may take.
 _Avoid_: hardware tier, routing tier, level
 
 **Cloud model**:

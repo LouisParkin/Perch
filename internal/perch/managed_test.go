@@ -386,7 +386,7 @@ func exitedPID(t *testing.T) int {
 func TestFeatureStopsTheColibriACrashedPerchLeftRunning(t *testing.T) {
 	for _, tt := range []struct{ name, local string }{
 		{"managed", ""},
-		{"since switched to an external endpoint", "mode = \"external\"\nurl = \"http://gpu-box:8000\"\n"},
+		{"since switched to an external endpoint", "mode = \"external\"\nurl = \"http://gpu-box:8000\"\nallow_plain_http = true\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newManagedMachine(t, tt.local)
@@ -413,7 +413,7 @@ func TestFeatureLeavesTheColibriOfAnotherRunningPerch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { other.Process.Kill(); other.Wait() })
-	m := newManagedMachine(t, "mode = \"external\"\nurl = \"http://gpu-box:8000\"\n")
+	m := newManagedMachine(t, "mode = \"external\"\nurl = \"http://gpu-box:8000\"\nallow_plain_http = true\n")
 	m.crashedPerch(other.Process.Pid)
 
 	m.featureAnswering("Add rate limiting", "/quit")
