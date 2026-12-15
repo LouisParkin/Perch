@@ -128,7 +128,9 @@ func TestLiveCursorFeatureEndToEnd(t *testing.T) {
 	runner.interrupt = interrupt
 	err := perch.Execute(first, []string{"feature", "add per-client rate limiting"}, perch.Options{
 		Directory: project, ConfigFile: config, Runner: runner,
-		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n"), &grillOut, editor), Clock: perch.WallClock{},
+		// Extra /approve lines cover grill/spec/plan turns that ask more than the
+		// Bedrock fixture path (Cursor often inserts an extra confirmation).
+		Terminal: perch.NewConsole(strings.NewReader("/edit\n/approve\n"+revision+"\n/approve\n/approve\n/approve\n/approve\n/approve\n"), &grillOut, editor), Clock: perch.WallClock{},
 		Forge: forge, Colibri: colibri,
 	})
 	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
