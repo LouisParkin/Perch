@@ -50,8 +50,8 @@ Shipped in [v0.2.0](https://github.com/LouisParkin/Perch/releases/tag/v0.2.0). T
 - Commands: `perch feature` unchanged; **`perch plan`** (grill → design → spec → plan, then stop); **`perch start`** (bootstrap); **`perch feature --prototype`**.
 
 **Build order:**
-1. **Workflow as a definition** (#132) — `Execute` and resume share one Stage list; `feature` behaviour unchanged.
-2. **Design Stage** (#32, retargeted).
+1. **Workflow as a definition** (#132) — done in this change: `Feature()` Workflow value; `Execute` and `nextStage` both read it; `feature` behaviour unchanged. `StopAfter` unlocks `perch plan` later.
+2. **Design Stage** (#32, retargeted) — next.
 3. **`perch plan`.**
 4. **`--prototype`**, scratch worktree that never merges.
 5. **`perch start` / bootstrap** (#2) — scaffold Stage; satisfies preflight on a new repository.
