@@ -678,6 +678,33 @@ about 14 minutes and $2.29. The capture directory must not exist. It receives:
 changes still meet Perch's Stage checks. Bumping the colibri pin requires a passing live
 check with `PERCH_LIVE_LOCAL=1`.
 
+### Cursor live end-to-end check
+
+`TestLiveCursorFeatureEndToEnd` is the same acceptance shape against
+`cloud.auth = "cursor-api-key"` (#123). Stage probes alone do not replace it.
+
+```sh
+PERCH_LIVE_CURSOR=1 \
+PERCH_LIVE_CURSOR_SKILLS=/absolute/path/to/pinned/skills \
+PERCH_LIVE_CAPTURE=/absolute/path/to/a-new-recording-directory \
+PERCH_LIVE_CAP=5 \
+go test ./internal/perch -run '^TestLiveCursorFeatureEndToEnd$' -count=1 -timeout 80m -v
+```
+
+Prerequisites:
+- `CURSOR_API_KEY` in the environment (`cloud.api_key_env` defaults to that name).
+- Skills at the same pinned commit as the Bedrock live check.
+- Optional `PERCH_LIVE_CURSOR_MODEL`, `PERCH_LIVE_CURSOR_WORKHORSE_MODEL`, and
+  `PERCH_LIVE_CURSOR_FAST_MODEL` (each defaults to `composer-2.5`; the fast slot sets
+  `fast = true`). Built-in Cursor list prices apply when slot prices are omitted.
+- `PERCH_LIVE_CAPTURE` must be absolute and must not already exist. Without it the
+  test skips, so Stage probes with only `PERCH_LIVE_CURSOR=1` stay cheap.
+- `PERCH_LIVE_LOCAL=1` and `PERCH_LIVE_DELIVER=1` behave as in the Bedrock check.
+
+A Cursor-advertising release or Skills/bridge pin bump that relies on one end-to-end
+gate should pass this check (or the Bedrock check plus the Cursor Stage probes) with
+the maintainer's spend go-ahead.
+
 ## Design
 
 - [Spec: Perch MVP](https://github.com/LouisParkin/Perch/issues/8)

@@ -242,6 +242,9 @@ type liveRecorder struct {
 	tree      string
 	base      string
 	calls     int
+	// tolerateNonJSON skips transcript lines that are not Claude Code NDJSON
+	// (Cursor Connect frames). Leave false for the Bedrock live check.
+	tolerateNonJSON bool
 }
 
 func (r *liveRecorder) Start(ctx context.Context, request perch.StageRequest) (perch.Turn, error) {
@@ -270,6 +273,10 @@ func (r *liveRecorder) record(request perch.StageRequest, turn perch.Turn) {
 		}
 		var event map[string]any
 		if err := json.Unmarshal(line, &event); err != nil {
+			if r.tolerateNonJSON {
+				// Cursor Connect frames are not Claude Code NDJSON; keep patches only.
+				continue
+			}
 			r.t.Fatal(err)
 		}
 		// Keep the actual init/result contract, not upstream Skill text or tool bodies.
