@@ -86,7 +86,11 @@ Add a line under the section it belongs in whenever a merged pull request change
 
 ### Safety
 
+- Plain `http://` Local endpoint URLs to a non-loopback host require `allow_plain_http = true` (named endpoints and legacy `[local]`). Existing v0.2.0 configs that used e.g. `url = "http://gpu-box:8000"` without the opt-in stop loading until updated (#57 Q13).
+
 ### Behaviour changes
+
+- Machine config may declare `[local.endpoints.*]` and `[local.slots.general]` / `[local.slots.coder]`. A legacy single `[local]` still fills both Local slots. At most one managed endpoint is allowed.
 
 ### Known issues
 
