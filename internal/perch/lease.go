@@ -176,13 +176,12 @@ func measureLocalEndpoints(ctx context.Context, config machineConfig, options Op
 			}
 			state.LocalEndpoints[name] = m
 		}
-		if name == general.Endpoint {
+		if name == general.Endpoint && m != nil {
 			state.Local, state.Tier = m, m.Tier
 		}
 	}
-	if state.Local == nil {
-		state.Local = &tierMeasurement{localMeasurement: localMeasurement{Tier: tierCloudOnly}}
-	}
+	// When the only endpoint was unavailable at start, leave Local nil (same as
+	// pre-#129) so resume does not probe an empty measurement and print a loss.
 	return nil
 }
 
@@ -197,8 +196,15 @@ func snapshotEndpoint(ctx context.Context, cfg *localConfig, options Options, mu
 		return nil, "", err
 	}
 	if acquired.Unavailable != nil {
-		m := &tierMeasurement{localMeasurement: localMeasurement{URL: cfg.URL, Managed: cfg.managed != nil, Tier: tierCloudOnly}}
 		status := acquired.unavailableStatus(cfg) + "; this Run uses the cloud-only Tier."
+		if !multi {
+			// Legacy single endpoint: match main — no state.Local until a real measure.
+			return nil, endpointNotice(name, multi, status), nil
+		}
+		m := &tierMeasurement{
+			localMeasurement: localMeasurement{URL: cfg.URL, Managed: cfg.managed != nil, Tier: tierCloudOnly},
+			Unavailable:      acquired.unavailableStatus(cfg),
+		}
 		return m, endpointNotice(name, multi, status), nil
 	}
 	m := &tierMeasurement{localMeasurement: acquired.localMeasurement}
@@ -238,11 +244,10 @@ func (lr *localRun) slotRouting(binding localSlotBinding) localRouting {
 	if ep == nil {
 		return localRouting{Tier: tierCloudOnly}
 	}
-	r := ep.routing()
-	if binding.Model != "" {
-		r.Model = binding.Model
-	}
-	return r
+	// Route on the model the endpoint actually serves (#55). Config slot models
+	// name what managed swap will load later (#57 Q7); until then they must not
+	// override the measured model or easy Tickets can hit a non-coder Local.
+	return ep.routing()
 }
 
 func (lr *localRun) lease(ctx context.Context, stage string) (*LocalLease, func(), error) {
