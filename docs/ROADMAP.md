@@ -2,22 +2,19 @@
 
 Where Perch stands and what comes next, in order. Update this file in the same pull request that changes the picture: a merge that finishes an item, a new decision, or a reordering the maintainer agreed to. How the work is done is in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-## Where things stand (2026-12-08, v0.1.2)
+## Where things stand (2026-12-14, v0.2.0)
 
 - **Goal:** Hackweek ended on 2026-12-07. The goal is now a daily driver, with the Local model on a remote GPU box (see [The GPU box](#the-gpu-box)).
-- **v0.1.2** is released and contains:
-  - the architecture refactor: Question log, Checkpoint record, Lease, Router, Ledger and Stage run, one module each (#75–#77, #80, #81, #87–#89);
-  - pull-request CI (#86);
-  - four safety fixes: git hooks (#84), PR mentions (#85), `.perch.toml` trust (#78), and the external endpoint's model check (#79).
-- **Live check:** the paid live check passed on the released commit.
-- **Open work:** #101 and #102 are merged. #98 Cursor: Stages, hardenings, and live carries (including MCP isolation + positive control) landed; tagged release that advertises Cursor is next (ask before tagging). Copilot CLI stays the reviewer.
+- **v0.2.0** is released and adds Cursor as a Cloud backend (`cloud.auth = "cursor-api-key"`, ADR-0006): pinned `cursor-sdk-bridge`, purpose pools, and every Stage through deliver. Claude Code (`api-key`/`bedrock`) and Local are unchanged. #98 is closed.
+- **Live check:** `TestLiveFeatureEndToEnd` with `PERCH_LIVE_LOCAL=1` passed on `cb51ec8` (1047 s, $2.20 list; one expected Escalation: rate Ticket 02 Local deadline → fast). Cursor Stages were also proven with `PERCH_LIVE_CURSOR=1` probes during #98.
+- **Open work:** next is more Workflows (grilling, then build), then the GPU-box daily driver. Copilot CLI stays the reviewer.
 - **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). The Local path is unchanged.
 
 ## Next, in order
 
-### 1. Cursor as a Cloud backend
+### 1. Cursor as a Cloud backend — done (v0.2.0)
 
-Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner. Ticket: #98.
+Shipped in [v0.2.0](https://github.com/LouisParkin/Perch/releases/tag/v0.2.0). Ticket: #98 (closed).
 
 - **Background:** SpaceX acquired Cursor in August 2026 and renamed it Grok Build on 2026-11-30. cursor.com/docs now redirects to docs.grok.com/build, and the old headless `cursor-agent -p` CLI is legacy.
 - **Decision (2026-12-08):** the maintainer chose the official **Cursor SDK bridge** (`cursor/sdk-bridge`, authenticated with `CURSOR_API_KEY`). It gives Cursor's own models, such as Composer, billed from the maintainer's Cursor plan. The Grok Build CLI (`grok -p` with an xAI API key) was considered and rejected.
@@ -39,7 +36,8 @@ Run Perch's Cloud slots on Cursor's models, alongside today's Claude Code runner
 - **Review (2026-12-14):** Cursor unlocks `review-standards` and `review-spec` with `[read, grep, glob, ls]` + `write_findings` (fixed scratch path, no built-in edit/write).
 - **Deliver (2026-12-14):** Cursor unlocks `deliver` with the same read-only built-ins + `write_pr_text` → `pr.md`.
 - **Pre-release hardenings (2026-12-14):** constant-time tool-callback Bearer; 1 MiB command-output truncate; SetToolCallback fail-closed tests; oversized `write_pr_text` test; deliver steering dedupe.
-- **Live carries (2026-12-14):** `write_findings`, `write_pr_text` (title check), and SetToolCallback-alone round-trip passed. Dropped `--tool-callback-*` from bridge argv (Bearer only via SetToolCallback). MCP isolation: worktree `.cursor/mcp.json` marker absent; USER HOME positive-control marker present (2026-12-14). **Next:** tagged release that advertises Cursor (still ask before tagging).
+- **Live carries (2026-12-14):** `write_findings`, `write_pr_text` (title check), and SetToolCallback-alone round-trip passed. Dropped `--tool-callback-*` from bridge argv (Bearer only via SetToolCallback). MCP isolation: worktree `.cursor/mcp.json` marker absent; USER HOME positive-control marker present (2026-12-14).
+- **Release (2026-12-14):** tagged **v0.2.0** after the Bedrock live check on `cb51ec8`.
 - **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
 
 ### 2. More Workflows: a grilling round, then the build
@@ -81,13 +79,7 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 - **Workflow candidates:** #31, #33, #34, #50, and #32, which is `ready-for-human`.
 - **Workflow backlog:** #1–#7.
 
-## Release notes owed since v0.1.2
-
-### Behaviour changes
-
-- `perch init` with `cloud.auth = "cursor-api-key"` installs the pinned `cursor-sdk-bridge` if needed and verifies the API key with `Me` / `ListModels` (configured slot models fail closed).
-- Cursor Cloud slots accept an ordered `models` list (sticky-until-fail purpose pools); bare `model` stays a one-element pool. Hard provider/limit failures advance within the slot; exhausted pools fail closed. The Ledger prices the sticky head that ran.
-- Cursor Cloud runs every Stage through `deliver` (`write_findings` / `write_pr_text` for review and deliver scratch paths; implement/fix get `run_project_command` / `git_status`; `mcp` when custom tools are selected). Live write_findings / write_pr_text / mcp isolation / SetToolCallback-alone passed 2026-12-14; bridge argv no longer carries the tool-callback Bearer.
+## Release notes owed since v0.2.0
 
 Add a line here, under the release-note section it belongs in, whenever a merged pull request changes behaviour a user would notice.
 
