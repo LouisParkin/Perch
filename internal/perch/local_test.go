@@ -627,11 +627,12 @@ func TestFeatureRejectsUnsupportedOrUnsafeLocalConfiguration(t *testing.T) {
 		{"a URL for the managed colibri", "[local]\nurl = \"http://gpu-box:8000\"\n", `local.url and local.api_key_env are for local.mode = "external"`},
 		{"a key for the managed colibri", "[local]\nmode = \"managed\"\napi_key_env = \"LAN_COLI\"\n", `local.url and local.api_key_env are for local.mode = "external"`},
 		{"unknown mode", "[local]\nmode = \"lan\"\n", "local.mode must be managed or external"},
-		{"credentials in the URL", "[local]\nmode = \"external\"\nurl = \"http://user:secret@gpu-box:8000\"\n", "local.url must be an http or https URL without credentials"},
+		{"plain HTTP to a remote host", "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\n", "allow_plain_http"},
+		{"credentials in the URL", "[local]\nmode = \"external\"\nurl = \"http://user:secret@gpu-box:8000\"\nallow_plain_http = true\n", "local.url must be an http or https URL without credentials"},
 		{"not HTTP", "[local]\nmode = \"external\"\nurl = \"gpu-box:8000\"\n", "local.url must be an http or https URL"},
-		{"key value instead of a variable", "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\napi_key_env = \"coli-key-value\"\n", "local.api_key_env must be an environment variable name"},
-		{"unknown key", "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\napi_key = \"x\"\n", "machine config"},
-		{"bad time budget", "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\ntime_budget = \"soon\"\n", "machine config"},
+		{"key value instead of a variable", "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\nallow_plain_http = true\napi_key_env = \"coli-key-value\"\n", "local.api_key_env must be an environment variable name"},
+		{"unknown key", "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\nallow_plain_http = true\napi_key = \"x\"\n", "machine config"},
+		{"bad time budget", "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\nallow_plain_http = true\ntime_budget = \"soon\"\n", "machine config"},
 		{"negative price", "[slots.workhorse]\nmodel = \"claude-sonnet-5-5\"\ninput_price = -1\n", "slots.workhorse prices must not be negative"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -64,9 +64,10 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 
 ### 3. Daily driver on the GPU box
 
-1. **SSH tunnel** to a colibri the maintainer installs by hand on the box. This is the connect half of #57, whose comments hold the agreed decisions. No plain HTTP between hosts.
-2. **Win back a lost Local endpoint.** Re-check it at each Stage start and return to Local when it answers again. Today the rest of the Run stays cloud-only.
-3. **Provision the box over SSH** (#58), later.
+1. **Local slots in machine config** (#57, first slice): named `local.endpoints.<name>`, `local.slots.general` / `coder`, and `allow_plain_http`; legacy `[local]` still means one endpoint for both slots. Wizard, recommended setup, model swap, and per-endpoint Tier routing are later slices.
+2. **SSH tunnel** to a colibri the maintainer installs by hand on the box. This is the connect half of #57, whose comments hold the agreed decisions. No plain HTTP between hosts.
+3. **Win back a lost Local endpoint.** Re-check it at each Stage start and return to Local when it answers again. Today the rest of the Run stays cloud-only.
+4. **Provision the box over SSH** (#58), later.
 
 ## Follow-ups waiting for triage
 
