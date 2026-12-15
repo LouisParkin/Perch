@@ -2,13 +2,14 @@
 
 Where Perch stands and what comes next, in order. Update this file in the same pull request that changes the picture: a merge that finishes an item, a new decision, or a reordering the maintainer agreed to. How the work is done is in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-## Where things stand (2026-12-14, v0.2.0)
+## Where things stand (2026-12-15, v0.2.0)
 
 - **Goal:** Hackweek ended on 2026-12-07. The goal is now a daily driver, with the Local model on a remote GPU box (see [The GPU box](#the-gpu-box)).
 - **v0.2.0** is released and adds Cursor as a Cloud backend (`cloud.auth = "cursor-api-key"`, ADR-0006): pinned `cursor-sdk-bridge`, purpose pools, and every Stage through deliver. Claude Code (`api-key`/`bedrock`) and Local are unchanged. #98 is closed.
-- **Live check:** `TestLiveFeatureEndToEnd` with `PERCH_LIVE_LOCAL=1` passed on `cb51ec8` (1047 s, $2.20 list; one expected Escalation: rate Ticket 02 Local deadline → fast). Cursor Stages were also proven with `PERCH_LIVE_CURSOR=1` probes during #98.
-- **Open work:** next is more Workflows (grilling, then build), then the GPU-box daily driver. Copilot CLI stays the reviewer.
-- **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). The Local path is unchanged.
+- **Live check:** `TestLiveFeatureEndToEnd` with `PERCH_LIVE_LOCAL=1` passed on `cb51ec8` (1047 s, $2.20 list; one expected Escalation: rate Ticket 02 Local deadline → fast). Cursor Stages were also proven with `PERCH_LIVE_CURSOR=1` probes during #98. Cursor full live harness is in tree (#128); a green paid run still closes #123.
+- **Open work:** Workflows build (#132 first), GPU-box daily driver, Copilot Cloud backend (#125, grilled). Copilot CLI stays the PR reviewer.
+- **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). Copilot (`cloud.auth = "copilot"`) is the next backend (#125). The Local path is unchanged.
+- **Local slots (2026-12-15):** machine config named endpoints/slots + `allow_plain_http` (#127) and per-endpoint Tier routing (#129) are on `main`. Wizard, recommended setup, model swap, and SSH tunnel remain.
 
 ## Next, in order
 
@@ -40,46 +41,40 @@ Shipped in [v0.2.0](https://github.com/LouisParkin/Perch/releases/tag/v0.2.0). T
 - **Release (2026-12-14):** tagged **v0.2.0** after the Bedrock live check on `cb51ec8`.
 - **Local path:** no change. Claude Code pointed at colibri makes no calls to Anthropic.
 
-### 2. More Workflows: a grilling round, then the build
+### 2. More Workflows: grilled (2026-12-15), then the build
 
-The maintainer's idea:
-- `perch start` (or `create`) for new projects;
-- a design ("deepen") Stage on by default;
-- a short prototype variant, for example `perch feature --prototype`;
-- `perch plan`, which stops after plan, after which `perch resume` builds the work.
+**Settled on #2 / #125 companion grill:**
+- Design-it-twice = **Perch Stage calls** (two Attempts, developer picks, both charged, frontier), not opaque sub-agents.
+- Stage order: **grill → design → spec** … ; former #32 critique is absorbed into design (no default Stage between spec and plan).
+- Design **on by default**; `--skip-design` for thin changes. Done-check: developer-approved design artefact at a fixed path.
+- Commands: `perch feature` unchanged; **`perch plan`** (grill → design → spec → plan, then stop); **`perch start`** (bootstrap); **`perch feature --prototype`**.
 
-**Decisions to grill first:**
-1. **Design-it-twice inside a Stage.** Either let Claude Code's sub-agents do it, which is opaque to the Ledger and the Router, or have Perch run the parallel designer calls as its own Stage calls. Perch running them is the recommendation: cost stays visible, the designers can be routed, and it fits ADR-0004.
-2. **Where the design Stage goes.** grill → design → spec is the recommendation, so `to-spec` records the chosen interfaces directly. The alternative is after spec, as #32 proposes.
-3. **Command names.**
-
-**Proposed build order:**
-1. Make the Workflow a definition: an ordered list of Stages that `Execute` and resume both read. Today `app.go`'s `Execute` and `resume.go`'s Stage list hard-code it. Behaviour stays unchanged. Design it twice first.
-2. The design Stage (#32).
-3. `perch plan`.
-4. `--prototype`, using a scratch worktree that never merges.
-5. `bootstrap` (#2), which adds a scaffold Stage and has to satisfy preflight's preconditions on a new repository.
-
-After the grilling, record the outcome on #2 and #32 and file the Workflow-definition ticket.
+**Build order:**
+1. **Workflow as a definition** (#132) — `Execute` and resume share one Stage list; `feature` behaviour unchanged.
+2. **Design Stage** (#32, retargeted).
+3. **`perch plan`.**
+4. **`--prototype`**, scratch worktree that never merges.
+5. **`perch start` / bootstrap** (#2) — scaffold Stage; satisfies preflight on a new repository.
 
 ### 3. Daily driver on the GPU box
 
-1. **Local slots in machine config** (#57, first slice): named `local.endpoints.<name>`, `local.slots.general` / `coder`, and `allow_plain_http`; legacy `[local]` still means one endpoint for both slots. Wizard, recommended setup, model swap, and per-endpoint Tier routing are later slices.
+1. **Local slots in machine config** (#57): named endpoints/slots + `allow_plain_http` (#127) and per-endpoint Tier routing (#129) are done. Still open under #57: wizard, recommended setup, and managed model swap.
 2. **SSH tunnel** to a colibri the maintainer installs by hand on the box. This is the connect half of #57, whose comments hold the agreed decisions. No plain HTTP between hosts.
 3. **Win back a lost Local endpoint.** Re-check it at each Stage start and return to Local when it answers again. Today the rest of the Run stays cloud-only.
 4. **Provision the box over SSH** (#58), later.
 
 ## Follow-ups waiting for triage
 
-- **#123: Cursor variant of `TestLiveFeatureEndToEnd`.** `TestLiveCursorFeatureEndToEnd` mirrors the Bedrock live Run on `cursor-api-key` (interrupt/resume, Checkpoints, deliver stop). Land and a passing paid run close the gap; Bedrock live checks remain intentional for Claude/work Projects.
-- **#125: Copilot Cloud backend.** Research in flight; grill before build.
+- **#123: Cursor variant of `TestLiveFeatureEndToEnd`.** Harness landed (#128, Part of #123). A green paid Cursor run still required to close #123; Bedrock live checks remain intentional for Claude/work Projects.
+- **#125: Copilot Cloud backend.** Grilled; `ready-for-agent` brief on the issue. Research: #126 / `docs/research/copilot-backend.md`.
+- **#130 / #131:** Cursor plan Ticket-format reliability; unknown-error / init reject for bad Cursor model ids.
 
 - #94: the model can change the `[budget]` spending cap in `.perch.toml`, and the change takes effect after a resume. Its comments hold the test plan; #95 was closed as its duplicate.
 - #96: gh's own git calls, and git config includes that point at tracked files, bypass the git overrides from #84.
 - #82: Ledger counting quirks.
 - #83: normalise Stage failure handling.
-- **Workflow candidates:** #31, #33, #34, #50, and #32, which is `ready-for-human`.
-- **Workflow backlog:** #1–#7.
+- **Workflow candidates:** #31, #33, #34, #50. #32 is now the design Stage ticket (`ready-for-agent`, blocked by #132).
+- **Workflow backlog:** #1–#7 (#2 retargeted to `perch start` / bootstrap).
 
 ## Release notes owed since v0.2.0
 
