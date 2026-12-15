@@ -469,6 +469,10 @@ func (c *machineConfig) normalizeLocal() error {
 	c.localEndpoints = map[string]*localConfig{}
 
 	if len(root.Endpoints) == 0 {
+		if root.Slots.General.Endpoint != "" || root.Slots.General.Model != "" ||
+			root.Slots.Coder.Endpoint != "" || root.Slots.Coder.Model != "" {
+			return fmt.Errorf("local.slots requires local.endpoints; use a legacy [local] block alone or define both")
+		}
 		cfg := root.settings().toLocalConfig()
 		if err := cfg.validate(); err != nil {
 			return err
@@ -487,27 +491,38 @@ func (c *machineConfig) normalizeLocal() error {
 		root.TimeBudget.Duration != 0 || root.Thresholds != (tierThresholds{}) {
 		return fmt.Errorf("local.endpoint fields belong under [local.endpoints.<name>] when local.endpoints is set")
 	}
+	managed := 0
 	for name, settings := range root.Endpoints {
 		cfg := settings.toLocalConfig()
 		if err := cfg.validate(); err != nil {
 			return fmt.Errorf("local.endpoints.%s: %w", name, err)
 		}
+		if cfg.Mode == "managed" {
+			managed++
+			if managed > 1 {
+				return fmt.Errorf("only one local.endpoints entry may use mode = \"managed\"; #57 swaps models on a single managed colibri")
+			}
+		}
 		c.localEndpoints[name] = cfg
 	}
-	for slot, binding := range map[string]localSlotBinding{
-		"general": root.Slots.General,
-		"coder":   root.Slots.Coder,
+	// Fixed order so the first missing binding or bad endpoint name is stable.
+	for _, slot := range []struct {
+		name    string
+		binding localSlotBinding
+	}{
+		{"general", root.Slots.General},
+		{"coder", root.Slots.Coder},
 	} {
-		if binding.Endpoint == "" {
-			return fmt.Errorf("local.slots.%s.endpoint is required", slot)
+		if slot.binding.Endpoint == "" {
+			return fmt.Errorf("local.slots.%s.endpoint is required", slot.name)
 		}
-		if _, ok := c.localEndpoints[binding.Endpoint]; !ok {
-			return fmt.Errorf("local.slots.%s endpoint %q is not defined under local.endpoints", slot, binding.Endpoint)
+		if _, ok := c.localEndpoints[slot.binding.Endpoint]; !ok {
+			return fmt.Errorf("local.slots.%s endpoint %q is not defined under local.endpoints", slot.name, slot.binding.Endpoint)
 		}
-		if slot == "general" {
-			c.localSlotMap.general = binding
+		if slot.name == "general" {
+			c.localSlotMap.general = slot.binding
 		} else {
-			c.localSlotMap.coder = binding
+			c.localSlotMap.coder = slot.binding
 		}
 	}
 	c.Local = c.localEndpoints[c.localSlotMap.general.Endpoint]

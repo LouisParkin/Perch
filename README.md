@@ -232,7 +232,7 @@ managed colibri; an external endpoint rejects it.
 ```toml
 [local]
 mode = "external"              # omit for the managed colibri, with no url or api_key_env
-url = "http://gpu-box:8000"
+url = "http://127.0.0.1:8000"  # loopback (e.g. SSH tunnel); https also needs no opt-in
 api_key_env = "COLI_API_KEY"   # optional: the variable holding colibri's --api-key
 time_budget = "60s"            # expected prefill time a short call may use
 
@@ -246,6 +246,34 @@ full_min_context = 65536       # tokens
 model = "claude-sonnet-5-5"
 input_price = 2                # USD per million tokens
 output_price = 10
+```
+
+Plain `http://` to a non-loopback host (for example a LAN GPU box) is refused unless you
+set `allow_plain_http = true` on that endpoint. That breaks v0.2.0 configs that used
+`url = "http://gpu-box:8000"` without the opt-in; prefer `https` or an SSH tunnel to
+loopback.
+
+**Local slots** (optional): name endpoints under `[local.endpoints.<name>]` and bind
+`general` / `coder` under `[local.slots.*]`. At most one endpoint may be
+`mode = "managed"`. A legacy single `[local]` block still means one endpoint that fills
+both slots.
+
+```toml
+[local.endpoints.home]
+mode = "managed"
+model = "qwen36-35b"
+
+[local.endpoints.gpu]
+mode = "external"
+url = "https://gpu-box:8000"
+
+[local.slots.general]
+model = "qwen36-35b"
+endpoint = "home"
+
+[local.slots.coder]
+model = "qwen3-coder-30b"
+endpoint = "gpu"
 ```
 
 `perch init` checks the endpoint's identity (`/health` answers and `/v1/models` serves

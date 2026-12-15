@@ -132,9 +132,85 @@ mode = "managed"
 [local.slots.general]
 model = "qwen36-35b"
 endpoint = "missing"
+
+[local.slots.coder]
+model = "qwen36-35b"
+endpoint = "home"
 `)
 	_, err := loadConfig(file)
 	if err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("want unknown endpoint error, got %v", err)
+	}
+}
+
+func TestLoadConfigRejectsNamedEndpointPlainHTTPWithoutOptIn(t *testing.T) {
+	file := writeTestConfig(t, testConfigBase(t)+`
+[local.endpoints.gpu]
+mode = "external"
+url = "http://gpu-box:8000"
+
+[local.slots.general]
+endpoint = "gpu"
+
+[local.slots.coder]
+endpoint = "gpu"
+`)
+	_, err := loadConfig(file)
+	if err == nil || !strings.Contains(err.Error(), "allow_plain_http") || !strings.Contains(err.Error(), "local.endpoints.gpu") {
+		t.Fatalf("want named-endpoint allow_plain_http error, got %v", err)
+	}
+}
+
+func TestLoadConfigRejectsRootFieldsWithNamedEndpoints(t *testing.T) {
+	file := writeTestConfig(t, testConfigBase(t)+`
+[local]
+mode = "managed"
+
+[local.endpoints.home]
+mode = "managed"
+
+[local.slots.general]
+endpoint = "home"
+
+[local.slots.coder]
+endpoint = "home"
+`)
+	_, err := loadConfig(file)
+	if err == nil || !strings.Contains(err.Error(), "local.endpoint fields belong under [local.endpoints") {
+		t.Fatalf("want root-fields rejection, got %v", err)
+	}
+}
+
+func TestLoadConfigRejectsSecondManagedEndpoint(t *testing.T) {
+	file := writeTestConfig(t, testConfigBase(t)+`
+[local.endpoints.a]
+mode = "managed"
+
+[local.endpoints.b]
+mode = "managed"
+
+[local.slots.general]
+endpoint = "a"
+
+[local.slots.coder]
+endpoint = "b"
+`)
+	_, err := loadConfig(file)
+	if err == nil || !strings.Contains(err.Error(), "only one") || !strings.Contains(err.Error(), "managed") {
+		t.Fatalf("want single-managed rejection, got %v", err)
+	}
+}
+
+func TestLoadConfigRejectsLegacySlotsWithoutEndpoints(t *testing.T) {
+	file := writeTestConfig(t, testConfigBase(t)+`
+[local]
+mode = "managed"
+
+[local.slots.general]
+endpoint = "default"
+`)
+	_, err := loadConfig(file)
+	if err == nil || !strings.Contains(err.Error(), "local.slots requires local.endpoints") {
+		t.Fatalf("want slots-without-endpoints rejection, got %v", err)
 	}
 }
