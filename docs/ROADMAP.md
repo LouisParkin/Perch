@@ -70,7 +70,7 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 
 ## Follow-ups waiting for triage
 
-- **The live check runs only on Bedrock.** `TestLiveFeatureEndToEnd` writes `auth = "bedrock"`, and the Bedrock account used until now was the maintainer's employer's, which is no longer used for Perch. Before the next pin bump or release, either let the test take its Cloud auth from the environment (for example an Anthropic API key) or add a Cursor variant once #98 lands. File it as a ticket when it's picked up.
+- **#123: Cursor variant of `TestLiveFeatureEndToEnd`.** The full live Run still writes `auth = "bedrock"` only; Cursor Stages in v0.2.0 were proven with separate `PERCH_LIVE_CURSOR=1` probes. A Cursor end-to-end gate (and/or making the Bedrock check take Cloud auth from the environment) is still owed before the next pin bump or Cursor-advertising release relies on one check.
 
 - #94: the model can change the `[budget]` spending cap in `.perch.toml`, and the change takes effect after a resume. Its comments hold the test plan; #95 was closed as its duplicate.
 - #96: gh's own git calls, and git config includes that point at tracked files, bypass the git overrides from #84.
@@ -81,7 +81,15 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 
 ## Release notes owed since v0.2.0
 
-Add a line here, under the release-note section it belongs in, whenever a merged pull request changes behaviour a user would notice.
+Add a line under the section it belongs in whenever a merged pull request changes behaviour a user would notice.
+
+### Safety
+
+### Behaviour changes
+
+### Known issues
+
+### Internals
 
 ## The GPU box
 
