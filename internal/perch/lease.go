@@ -5,23 +5,38 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"time"
 )
 
-// tierMeasurement is the Tier a Run took when it started. state.Local is the
-// only copy of it, and localEndpoint the only writer of Unavailable.
+// tierMeasurement is the Tier a Run took when it started for one Local
+// endpoint. localEndpoint is the only writer of Unavailable.
 type tierMeasurement struct {
 	localMeasurement
 	// Unavailable is why the endpoint was lost; it stays set for the Run.
 	Unavailable string `json:"unavailable,omitempty"`
 }
 
-// localEndpoint is the Run's Local endpoint, held to the Tier measurement in
-// state.Local. Losing the endpoint moves the rest of the Run to the
-// cloud-only Tier, which is routing, not an error or an Escalation.
+// localEndpoint is one Local endpoint for the Run, held to its Tier
+// measurement. Losing it moves only the Local slots on that endpoint to Cloud
+// slots, which is routing, not an error or an Escalation.
 type localEndpoint struct {
+	name     string
 	config   *localConfig
 	adapter  endpointAdapter
+	state    *runState
+	run      *localRun
+	terminal Terminal
+	clock    Clock
+	redact   func(string) string
+}
+
+// localRun is the Run's Local endpoints and Local slot bindings.
+type localRun struct {
+	config   machineConfig
+	general  localSlotBinding
+	coder    localSlotBinding
+	byName   map[string]*localEndpoint
 	state    *runState
 	terminal Terminal
 	clock    Clock
@@ -72,15 +87,13 @@ func (a externalAdapter) probe(ctx context.Context, want *localMeasurement) erro
 	return nil
 }
 
-// openTier binds the Run to the Local endpoint. On a new Run it takes or
-// reloads the Tier measurement into state; on resume it checks state.Local
-// against the endpoint. It returns nil, the cloud-only Tier, when the machine
-// config has no Local endpoint.
-func openTier(ctx context.Context, config machineConfig, options Options, redact func(string) string, state *runState) (*localEndpoint, error) {
-	// A resumed Run keeps its Tier measurement; one that lost state.json takes a new one.
+// openTier binds the Run to its Local endpoints. On a new Run it snapshots
+// each endpoint's Tier; on resume it checks the measurements. It returns nil
+// when the machine config has no Local endpoint.
+func openTier(ctx context.Context, config machineConfig, options Options, redact func(string) string, state *runState) (*localRun, error) {
 	resumed := state.Tier != ""
 	if !resumed {
-		if err := measureTier(ctx, config, options, redact, state); err != nil {
+		if err := measureLocalEndpoints(ctx, config, options, redact, state); err != nil {
 			return nil, err
 		}
 	}
@@ -91,58 +104,221 @@ func openTier(ctx context.Context, config machineConfig, options Options, redact
 		state.Local.Unavailable = "the machine config no longer has a Local endpoint"
 		return nil, options.Terminal.Show("Local endpoint: " + state.Local.Unavailable + "; this Run uses the cloud-only Tier.\n")
 	}
-	e := &localEndpoint{config: config.Local, adapter: newEndpointAdapter(config.Local), state: state,
-		terminal: options.Terminal, clock: options.Clock, redact: redact}
-	if !resumed || !e.available() {
-		return e, nil
+	general, coder, err := config.localSlots()
+	if err != nil {
+		return nil, err
 	}
-	if err := e.adapter.probe(ctx, &state.Local.localMeasurement); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	lr := &localRun{
+		config: config, general: general, coder: coder, state: state,
+		terminal: options.Terminal, clock: options.Clock, redact: redact,
+		byName: map[string]*localEndpoint{},
+	}
+	for name, cfg := range config.localEndpoints {
+		lr.byName[name] = &localEndpoint{
+			name: name, config: cfg, adapter: newEndpointAdapter(cfg), state: state, run: lr,
+			terminal: options.Terminal, clock: options.Clock, redact: redact,
 		}
-		return e, e.lose(err, "this Run")
 	}
-	return e, nil
+	if !resumed {
+		return lr, nil
+	}
+	for _, ep := range lr.byName {
+		if !ep.available() {
+			continue
+		}
+		m := ep.measurement()
+		if m == nil {
+			continue
+		}
+		if err := ep.adapter.probe(ctx, &m.localMeasurement); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err := ep.lose(err, "this Run"); err != nil {
+				return lr, err
+			}
+		}
+	}
+	return lr, nil
 }
 
-// measureTier starts a Run's state with the Local endpoint's Tier, measured
-// now if the endpoint changed since perch init.
-func measureTier(ctx context.Context, config machineConfig, options Options, redact func(string) string, state *runState) error {
+// measureLocalEndpoints snapshots each Local endpoint's Tier at Run start.
+func measureLocalEndpoints(ctx context.Context, config machineConfig, options Options, redact func(string) string, state *runState) error {
 	state.Tier = tierCloudOnly
+	state.Local, state.LocalEndpoints = nil, nil
 	if config.Local == nil {
 		return nil
 	}
-	// A measured managed colibri starts when a Local call first needs it.
-	if saved, ok := loadMeasurement(); ok && saved.Managed && config.Local.managed != nil {
-		saved.URL, saved.Tier = "", config.Local.Thresholds.tier(saved)
-		state.Tier, state.Local = saved.Tier, &tierMeasurement{localMeasurement: saved}
-		return options.Terminal.Show(redact("Local endpoint: " + saved.String() + "\n"))
-	}
-	acquired, err := acquireLocal(ctx, config.Local, options.Clock, false)
+	general, coder, err := config.localSlots()
 	if err != nil {
 		return err
 	}
-	if acquired.Unavailable != nil {
-		return options.Terminal.Show(redact("Local endpoint: " + acquired.unavailableStatus(config.Local) + "; this Run uses the cloud-only Tier.\n"))
+	multi := len(config.localEndpoints) > 1 || general.Endpoint != coder.Endpoint
+	names := make([]string, 0, len(config.localEndpoints))
+	for name := range config.localEndpoints {
+		names = append(names, name)
 	}
-	state.Tier, state.Local = acquired.Tier, &tierMeasurement{localMeasurement: acquired.localMeasurement}
-	return options.Terminal.Show(redact("Local endpoint: " + acquired.String() + "\n"))
+	sort.Strings(names)
+	for _, name := range names {
+		cfg := config.localEndpoints[name]
+		m, notice, err := snapshotEndpoint(ctx, cfg, options, multi, name)
+		if err != nil {
+			return err
+		}
+		if notice != "" {
+			if err := options.Terminal.Show(redact(notice)); err != nil {
+				return err
+			}
+		}
+		if multi {
+			if state.LocalEndpoints == nil {
+				state.LocalEndpoints = map[string]*tierMeasurement{}
+			}
+			state.LocalEndpoints[name] = m
+		}
+		if name == general.Endpoint && m != nil {
+			state.Local, state.Tier = m, m.Tier
+		}
+	}
+	// When the only endpoint was unavailable at start, leave Local nil (same as
+	// pre-#129) so resume does not probe an empty measurement and print a loss.
+	return nil
+}
+
+func snapshotEndpoint(ctx context.Context, cfg *localConfig, options Options, multi bool, name string) (*tierMeasurement, string, error) {
+	if saved, ok := loadMeasurement(); ok && saved.Managed && cfg.managed != nil {
+		saved.URL, saved.Tier = "", cfg.Thresholds.tier(saved)
+		m := &tierMeasurement{localMeasurement: saved}
+		return m, endpointNotice(name, multi, saved.String()), nil
+	}
+	acquired, err := acquireLocal(ctx, cfg, options.Clock, false)
+	if err != nil {
+		return nil, "", err
+	}
+	if acquired.Unavailable != nil {
+		status := acquired.unavailableStatus(cfg) + "; this Run uses the cloud-only Tier."
+		if !multi {
+			// Legacy single endpoint: match main — no state.Local until a real measure.
+			return nil, endpointNotice(name, multi, status), nil
+		}
+		m := &tierMeasurement{
+			localMeasurement: localMeasurement{URL: cfg.URL, Managed: cfg.managed != nil, Tier: tierCloudOnly},
+			Unavailable:      acquired.unavailableStatus(cfg),
+		}
+		return m, endpointNotice(name, multi, status), nil
+	}
+	m := &tierMeasurement{localMeasurement: acquired.localMeasurement}
+	return m, endpointNotice(name, multi, acquired.String()), nil
+}
+
+func endpointNotice(name string, multi bool, body string) string {
+	if multi {
+		return fmt.Sprintf("Local endpoint %q: %s\n", name, body)
+	}
+	return "Local endpoint: " + body + "\n"
+}
+
+func (lr *localRun) singleEndpoint() bool {
+	return lr == nil || (len(lr.byName) == 1 && lr.general.Endpoint == lr.coder.Endpoint)
+}
+
+func (lr *localRun) routing() localRouting {
+	if lr == nil {
+		return localRouting{Tier: tierCloudOnly}
+	}
+	return lr.slotRouting(lr.general)
+}
+
+func (lr *localRun) routingImplement() localRouting {
+	if lr == nil {
+		return localRouting{Tier: tierCloudOnly}
+	}
+	return lr.slotRouting(lr.coder)
+}
+
+func (lr *localRun) slotRouting(binding localSlotBinding) localRouting {
+	if lr == nil {
+		return localRouting{Tier: tierCloudOnly}
+	}
+	ep := lr.byName[binding.Endpoint]
+	if ep == nil {
+		return localRouting{Tier: tierCloudOnly}
+	}
+	// Route on the model the endpoint actually serves (#55). Config slot models
+	// name what managed swap will load later (#57 Q7); until then they must not
+	// override the measured model or easy Tickets can hit a non-coder Local.
+	return ep.routing()
+}
+
+func (lr *localRun) lease(ctx context.Context, stage string) (*LocalLease, func(), error) {
+	if lr == nil {
+		return nil, func() {}, nil
+	}
+	ep := lr.byName[lr.general.Endpoint]
+	if stage == "implement" {
+		ep = lr.byName[lr.coder.Endpoint]
+	}
+	if ep == nil {
+		return nil, func() {}, nil
+	}
+	return ep.lease(ctx)
+}
+
+func (lr *localRun) call(ctx context.Context, prompt string, maxTokens int) (localCall, error) {
+	if lr == nil {
+		return localCall{failure: errLocalUnavailable}, nil
+	}
+	ep := lr.byName[lr.general.Endpoint]
+	if ep == nil {
+		return localCall{failure: errLocalUnavailable}, nil
+	}
+	return ep.call(ctx, prompt, maxTokens)
+}
+
+func (e *localEndpoint) measurement() *tierMeasurement {
+	if e == nil || e.state == nil {
+		return nil
+	}
+	if e.state.LocalEndpoints != nil {
+		if m := e.state.LocalEndpoints[e.name]; m != nil {
+			return m
+		}
+	}
+	if e.run == nil || e.state.Local == nil {
+		return nil
+	}
+	if e.name == e.run.general.Endpoint || e.name == e.run.coder.Endpoint {
+		return e.state.Local
+	}
+	return nil
 }
 
 func (e *localEndpoint) available() bool {
-	return e != nil && e.state.Local != nil && e.state.Local.Unavailable == ""
+	m := e.measurement()
+	return e != nil && m != nil && m.Unavailable == ""
 }
 
-// lose moves the rest of the Run to the cloud-only Tier; rest names what
-// moves in the notice.
-func (e *localEndpoint) lose(err error, rest string) error {
-	e.state.Local.Unavailable = e.redact(err.Error())
+// lose moves this endpoint's Local slots to Cloud slots for the rest of the
+// Run; scope names what moves in the notice ("this Run" or "the rest of the
+// Run" on a single Local endpoint).
+func (e *localEndpoint) lose(err error, scope string) error {
+	msg := e.redact(err.Error())
+	if m := e.measurement(); m != nil {
+		m.Unavailable = msg
+	}
+	if e.state.Local != nil && e.run != nil && e.name == e.run.general.Endpoint {
+		e.state.Local.Unavailable = msg
+	}
+	if e.run == nil || e.run.singleEndpoint() {
+		return e.terminal.Show(e.redact(fmt.Sprintf(
+			"Local endpoint became unavailable (%s); %s uses the cloud-only Tier.\n", msg, scope)))
+	}
 	return e.terminal.Show(e.redact(fmt.Sprintf(
-		"Local endpoint became unavailable (%s); %s uses the cloud-only Tier.\n", e.state.Local.Unavailable, rest)))
+		`Local endpoint %q became unavailable (%s); Local slots on this endpoint use Cloud slots for the rest of the Run.`+"\n", e.name, msg)))
 }
 
 // lease holds the endpoint for one agent run until release. A nil lease is
-// the cloud-only Tier; release is never nil and must be called once.
+// when the slot routes to Cloud; release is never nil and must be called once.
 func (e *localEndpoint) lease(ctx context.Context) (*LocalLease, func(), error) {
 	none := func() {}
 	if r := e.routing(); !r.Available || r.Tier == tierCloudOnly {
@@ -159,12 +335,21 @@ func (e *localEndpoint) lease(ctx context.Context) (*LocalLease, func(), error) 
 	if token == "" && e.config.APIKeyEnv != "" {
 		token = os.Getenv(e.config.APIKeyEnv)
 	}
-	return &LocalLease{URL: e.config.URL, Model: e.state.Local.Model, Token: token}, release, nil
+	m := e.measurement()
+	model := ""
+	if m != nil {
+		model = m.Model
+	}
+	return &LocalLease{URL: e.config.URL, Model: model, Token: token}, release, nil
 }
 
 // hold holds the endpoint once it still serves the Tier measurement.
 func (e *localEndpoint) hold(ctx context.Context) (func(), error) {
-	measured := &e.state.Local.localMeasurement
+	m := e.measurement()
+	if m == nil {
+		return nil, fmt.Errorf("no Tier measurement for Local endpoint %q", e.name)
+	}
+	measured := &m.localMeasurement
 	release, err := e.adapter.hold(ctx, measured)
 	if err != nil {
 		return nil, err
@@ -194,7 +379,7 @@ func (e *localEndpoint) call(ctx context.Context, prompt string, maxTokens int) 
 	if !e.available() {
 		return localCall{failure: errLocalUnavailable}, nil
 	}
-	measured := &e.state.Local.localMeasurement
+	m := e.measurement()
 	release, err := e.hold(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -203,10 +388,10 @@ func (e *localEndpoint) call(ctx context.Context, prompt string, maxTokens int) 
 		return localCall{failure: fmt.Errorf("%w: %v", errLocalUnavailable, err)}, e.lose(err, "the rest of the Run")
 	}
 	defer release()
-	deadline := e.config.TimeBudget.Duration + time.Duration(float64(maxTokens)/measured.Decode*float64(time.Second))
+	deadline := e.config.TimeBudget.Duration + time.Duration(float64(maxTokens)/m.Decode*float64(time.Second))
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	start := e.clock.Now()
-	reply, failure := message(callCtx, e.config, measured.Model, prompt, maxTokens)
+	reply, failure := message(callCtx, e.config, m.Model, prompt, maxTokens)
 	result := localCall{reply: reply, elapsed: e.clock.Now().Sub(start), sent: true, failure: failure}
 	expired := errors.Is(callCtx.Err(), context.DeadlineExceeded) || result.elapsed > deadline
 	cancel()
@@ -224,8 +409,8 @@ func (e *localEndpoint) call(ctx context.Context, prompt string, maxTokens int) 
 	return result, nil
 }
 
-// localRouting is what the Router reads of the endpoint. Tier is the Run's
-// measured Tier; Available is false once the endpoint is lost.
+// localRouting is what the Router reads of one Local slot's endpoint. Tier is
+// that endpoint's measured Tier; Available is false once the endpoint is lost.
 type localRouting struct {
 	Tier       string
 	Available  bool
@@ -234,15 +419,22 @@ type localRouting struct {
 	Decode     float64
 	Context    int
 	TimeBudget time.Duration
+	// Endpoint names the Local endpoint when the Run has more than one.
+	Endpoint string
 }
 
 func (e *localEndpoint) routing() localRouting {
 	if e == nil {
 		return localRouting{Tier: tierCloudOnly}
 	}
-	r := localRouting{Tier: e.state.Tier, Available: e.available(), TimeBudget: e.config.TimeBudget.Duration}
-	if m := e.state.Local; m != nil {
-		r.Model, r.Prefill, r.Decode, r.Context = m.Model, m.Prefill, m.Decode, m.Context
+	r := localRouting{Available: e.available(), TimeBudget: e.config.TimeBudget.Duration, Endpoint: e.name}
+	if m := e.measurement(); m != nil {
+		r.Tier, r.Model, r.Prefill, r.Decode, r.Context = m.Tier, m.Model, m.Prefill, m.Decode, m.Context
+		if !e.available() {
+			r.Tier = tierCloudOnly
+		}
+	} else {
+		r.Tier = tierCloudOnly
 	}
 	return r
 }

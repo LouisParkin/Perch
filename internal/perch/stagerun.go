@@ -28,7 +28,7 @@ const (
 type stages struct {
 	runner  StageRunner
 	ledger  *Ledger
-	local   *localEndpoint
+	local   *localRun
 	config  machineConfig
 	base    StageRequest
 	options Options
@@ -38,7 +38,7 @@ type stages struct {
 // newStages takes base as the Run's request: its Directory and
 // SkillsDirectory, and in ConfigDirectory the directory that holds each
 // run's Claude configuration.
-func newStages(runner StageRunner, ledger *Ledger, local *localEndpoint, config machineConfig,
+func newStages(runner StageRunner, ledger *Ledger, local *localRun, config machineConfig,
 	base StageRequest, options Options, redact func(string) string) *stages {
 	return &stages{runner: runner, ledger: ledger, local: local, config: config, base: base, options: options, redact: redact}
 }
@@ -280,7 +280,7 @@ func (s *stages) try(ctx context.Context, r Route, k Skill) (ran, error) {
 	release := func() {}
 	if r.Slot == routeLocal {
 		var err error
-		if lease, release, err = s.local.lease(ctx); err != nil {
+		if lease, release, err = s.local.lease(ctx, k.Stage); err != nil {
 			return ran{}, err
 		}
 		if lease == nil {
