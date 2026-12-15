@@ -194,16 +194,5 @@ func answersSoFar(answers []exchange) string {
 
 // nextStage is the Stage a resumed Run continues with.
 func nextStage(progress history) string {
-	for _, stage := range []string{"grill", "spec", "plan"} {
-		if !progress.done(stage) {
-			return stage
-		}
-	}
-	if !progress.done("review") {
-		return "implement"
-	}
-	if !progress.done("fix") {
-		return "fix"
-	}
-	return "deliver"
+	return Feature().Next(progress)
 }

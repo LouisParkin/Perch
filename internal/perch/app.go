@@ -141,44 +141,57 @@ func Execute(ctx context.Context, args []string, options Options) (err error) {
 	if err != nil {
 		return err
 	}
-	if !progress.done("grill") {
-		prompt := "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(questions.Answered("grill"))
-		if err := interactiveStage(ctx, s, questions, "grill", prompt); err != nil {
-			return err
-		}
-	}
-	dialogue, err := json.MarshalIndent(questions.Answered("grill"), "", "  ")
-	if err != nil {
-		return err
-	}
-	if !progress.done("spec") {
-		prompt := fmt.Sprintf("Use /mattpocock-skills:to-spec to write %s with a Test seams section.\nFeature:\n%s\n\nApproved grill questions and answers:\n%s",
-			worktreeCheckpoints(worktree).scratch("spec.md"), run.description, dialogue) + answersSoFar(questions.Answered("spec"))
-		if err := interactiveStage(ctx, s, questions, "spec", prompt); err != nil {
-			return err
-		}
-	}
-	if !progress.done("plan") {
-		if err := planStage(ctx, s, questions); err != nil {
-			return err
-		}
-	}
-	if err := implementStage(ctx, s, questions, &state, progress); err != nil {
-		return err
-	}
-	for _, stage := range []struct {
-		name string
-		run  func() error
-	}{
-		{"review", func() error { return reviewStage(ctx, s) }},
-		{"fix", func() error { return fixStage(ctx, s, progress.Start) }},
-		{"deliver", func() error { return deliverStage(ctx, s, questions) }},
-	} {
-		if progress.done(stage.name) {
+	workflow := Feature()
+	for _, stage := range workflow.Stages {
+		if stage != "implement" && progress.done(stage) {
+			if workflow.StopAfter == stage {
+				break
+			}
 			continue
 		}
-		if err := stage.run(); err != nil {
-			return err
+		switch stage {
+		case "grill":
+			prompt := "Use /mattpocock-skills:grill-with-docs to design this feature:\n" + run.description + answersSoFar(questions.Answered("grill"))
+			if err := interactiveStage(ctx, s, questions, "grill", prompt); err != nil {
+				return err
+			}
+		case "spec":
+			dialogue, err := json.MarshalIndent(questions.Answered("grill"), "", "  ")
+			if err != nil {
+				return err
+			}
+			prompt := fmt.Sprintf("Use /mattpocock-skills:to-spec to write %s with a Test seams section.\nFeature:\n%s\n\nApproved grill questions and answers:\n%s",
+				worktreeCheckpoints(worktree).scratch("spec.md"), run.description, dialogue) + answersSoFar(questions.Answered("spec"))
+			if err := interactiveStage(ctx, s, questions, "spec", prompt); err != nil {
+				return err
+			}
+		case "plan":
+			if err := planStage(ctx, s, questions); err != nil {
+				return err
+			}
+		case "implement":
+			// Always enter implementStage (Ticket Checkpoints); same as before
+			// the Workflow definition when review was already done.
+			if err := implementStage(ctx, s, questions, &state, progress); err != nil {
+				return err
+			}
+		case "review":
+			if err := reviewStage(ctx, s); err != nil {
+				return err
+			}
+		case "fix":
+			if err := fixStage(ctx, s, progress.Start); err != nil {
+				return err
+			}
+		case "deliver":
+			if err := deliverStage(ctx, s, questions); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("Workflow Stage %q has no runner", stage)
+		}
+		if workflow.StopAfter == stage {
+			break
 		}
 	}
 	return options.Terminal.Show(ledger.Report(Scope{}).Lines)
