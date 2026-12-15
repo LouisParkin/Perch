@@ -198,7 +198,7 @@ func TestLedgerReports(t *testing.T) {
 					"  Ticket 01, workhorse Attempt 2: tests failed; escalated to frontier\n"},
 		},
 		{
-			name: "the Local share before the run report", config: listPricedConfig + "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\n",
+			name: "the Local share before the run report", config: listPricedConfig + "[local]\nmode = \"external\"\nurl = \"http://gpu-box:8000\"\nallow_plain_http = true\n",
 			steps: []step{
 				charged(onLocal("rate", tokens(1000, 100), time.Second).asShort()),
 				charged(onLocal("deliver", tokens(3000, 200), time.Second).asShort()),

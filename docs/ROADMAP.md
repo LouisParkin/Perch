@@ -64,9 +64,10 @@ After the grilling, record the outcome on #2 and #32 and file the Workflow-defin
 
 ### 3. Daily driver on the GPU box
 
-1. **SSH tunnel** to a colibri the maintainer installs by hand on the box. This is the connect half of #57, whose comments hold the agreed decisions. No plain HTTP between hosts.
-2. **Win back a lost Local endpoint.** Re-check it at each Stage start and return to Local when it answers again. Today the rest of the Run stays cloud-only.
-3. **Provision the box over SSH** (#58), later.
+1. **Local slots in machine config** (#57, first slice): named `local.endpoints.<name>`, `local.slots.general` / `coder`, and `allow_plain_http`; legacy `[local]` still means one endpoint for both slots. Wizard, recommended setup, model swap, and per-endpoint Tier routing are later slices.
+2. **SSH tunnel** to a colibri the maintainer installs by hand on the box. This is the connect half of #57, whose comments hold the agreed decisions. No plain HTTP between hosts.
+3. **Win back a lost Local endpoint.** Re-check it at each Stage start and return to Local when it answers again. Today the rest of the Run stays cloud-only.
+4. **Provision the box over SSH** (#58), later.
 
 ## Follow-ups waiting for triage
 
@@ -86,7 +87,11 @@ Add a line under the section it belongs in whenever a merged pull request change
 
 ### Safety
 
+- Plain `http://` Local endpoint URLs to a non-loopback host require `allow_plain_http = true` (named endpoints and legacy `[local]`). Existing v0.2.0 configs that used e.g. `url = "http://gpu-box:8000"` without the opt-in stop loading until updated (#57 Q13).
+
 ### Behaviour changes
+
+- Machine config may declare `[local.endpoints.*]` and `[local.slots.general]` / `[local.slots.coder]`. A legacy single `[local]` still fills both Local slots. At most one managed endpoint is allowed.
 
 ### Known issues
 
