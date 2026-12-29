@@ -288,7 +288,7 @@ func TestFeatureStartsEasyTicketsOnWorkhorseWhenTheLocalModelIsNotQwen3Coder(t *
 		t.Fatal(run.err)
 	}
 	out := run.terminal.output.String()
-	note := "The Local endpoint serves Qwen3.6-35B-A3B, not Qwen3-Coder-30B-A3B; easy Tickets start on workhorse, which is routing, not Escalation.\n"
+	note := "The Local endpoint serves Qwen3.6-35B-A3B, not Qwen3-Coder-30B-A3B or Qwen4-35B-A3B; easy Tickets start on workhorse, which is routing, not Escalation.\n"
 	if strings.Count(out, note) != 1 {
 		t.Fatalf("want one note that easy Tickets start on workhorse:\n%s", out)
 	}

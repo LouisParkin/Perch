@@ -10,6 +10,7 @@ Where Perch stands and what comes next, in order. Update this file in the same p
 - **Open work:** Workflows build (#132 first), GPU-box daily driver, Copilot Cloud backend (#125, grilled). Copilot CLI stays the PR reviewer.
 - **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). Copilot (`cloud.auth = "copilot"`) is the next backend (#125). The Local path is unchanged.
 - **Local slots (2026-12-15):** machine config named endpoints/slots + `allow_plain_http` (#127) and per-endpoint Tier routing (#129) are on `main`. Wizard, recommended setup, model swap, and SSH tunnel remain.
+- **Local models (#136):** colibri v2.5.0; managed default `qwen4-35b`. Skill Stages that go Local (plan, review-standards) use the general slot. Easy Tickets on the full Tier run Local on Qwen4 or Qwen3-Coder.
 
 ## Next, in order
 
@@ -87,18 +88,21 @@ Add a line under the section it belongs in whenever a merged pull request change
 ### Behaviour changes
 
 - Machine config may declare `[local.endpoints.*]` and `[local.slots.general]` / `[local.slots.coder]`. A legacy single `[local]` still fills both Local slots. At most one managed endpoint is allowed.
+- The managed Local default is `qwen4-35b` (Qwen4-35B-A3B). Easy Tickets on the full Tier start on Local when the endpoint serves Qwen4-35B-A3B or Qwen3-Coder-30B-A3B.
 
 ### Known issues
 
 ### Internals
+
+- colibri pin is v2.5.0, mirrored on LouisParkin/colibri.
 
 ## The GPU box
 
 The first remote Local endpoint, recorded on #57. The maintainer's SSH config holds its address; use its wired Ethernet address rather than its Wi-Fi one.
 
 - **Hardware:** Dell XPS 15 9520 on Ubuntu 26.04, 32 GB RAM, RTX 3050 Ti Laptop GPU with 4 GB of VRAM. It is always on.
-- **CUDA:** NVIDIA driver 595.99.02 is installed, but nvcc is not. The maintainer must install the CUDA toolkit before colibri can be built with CUDA support.
-- **Model:** `qwen3-coder-30b`, already on the allowlist. Expected decode speed is about 25–31 tok/s, which is borderline for the full Tier.
+- **CUDA:** NVIDIA userspace and the loaded kernel module can disagree until the driver is reloaded. nvcc is not installed. Colibri's prebuilt Vulkan/CUDA archives can serve without a local CUDA toolkit.
+- **Model:** `qwen3-coder-30b` on the coder slot. The laptop managed default is `qwen4-35b` on the general slot, so Skill Stages that go Local run on Qwen4.
 - **Decisions:**
   - Tier thresholds stay at their defaults.
   - grill, spec and review-spec stay frontier-only.

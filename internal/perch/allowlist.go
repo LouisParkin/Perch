@@ -5,11 +5,23 @@ package perch
 // LFS object's SHA256, or git's blob id for a file outside LFS. The ids are
 // colibri's catalog ids, so `coli setup --model` finds the files in place.
 //
-// Qwen3.6-35B-A3B is the community conversion colibri's catalog names, which
-// Perch pins rather than reviews. colibri's catalog still names the Coder
-// repository Justvugg/Qwen3-Coder-30B-A3B-colibri-int4, which Hugging Face
-// redirects to Colibri-Engine.
+// Qwen4-35B-A3B is colibri's catalog GGUF of the Apache-2.0 official
+// weights. Qwen3.6-35B-A3B is the community conversion colibri's catalog
+// names, which Perch pins rather than reviews. colibri's catalog still
+// names the Coder repository Justvugg/Qwen3-Coder-30B-A3B-colibri-int4,
+// which Hugging Face redirects to Colibri-Engine.
 var allowlistedModels = []LocalModel{
+	// Apache-2.0, based on Qwen/Qwen4-35B-A3B. Catalog id qwen4-35b.
+	// Re-review on every pin bump.
+	{
+		ID: "qwen4-35b", Name: "Qwen4-35B-A3B",
+		Repo: "unsloth/Qwen4-35B-A3B-GGUF", Revision: "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda",
+		Files: []ModelFile{
+			{Path: "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", Size: 25096552544, SHA256: "a890a0e126b81d9718d67d35f848c6e92d63d25e34984d4d2d663cedb40fd9ce"},
+			{Path: "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", Size: 11520258240, SHA256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"},
+			{Path: "mmproj-F16.gguf", Size: 899283200, SHA256: "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"},
+		},
+	},
 	// Reviewed and accepted on #22: Apache-2.0, based on Qwen/Qwen3.6-35B-A3B,
 	// and colibri's own catalog default. Re-review on every pin bump.
 	{

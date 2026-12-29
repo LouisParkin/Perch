@@ -2,7 +2,7 @@
 
 These fixtures are the JSON and text the `coli` CLI prints for the commands
 Perch's Colibri adapter runs. They are **derived from source** at the pinned
-colibri commit `e479104ae01bdc40ce81e675299b1d230891b321` (upstream v2.2.0),
+colibri commit `250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca` (upstream v2.5.0),
 not captured from a live colibri: a live server holds about 20 GB of RAM.
 Paths, pids and timestamps are illustrative.
 

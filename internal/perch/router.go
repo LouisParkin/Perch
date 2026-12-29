@@ -116,9 +116,9 @@ func route(c Call, e localRouting) Route {
 		case c.Difficulty == "hard":
 			r.rungs = implementLadder[2:]
 		case c.Difficulty == "easy" && column == tierFull:
-			// Easy Tickets run on Local only on the allowlisted coder model (#20).
-			if name := localModels[e.Model]; name != coderModel {
-				r.Note = fmt.Sprintf("The Local endpoint serves %s, not %s; easy Tickets start on workhorse, which is routing, not Escalation.", name, coderModel)
+			// Easy Tickets run on Local on Qwen3-Coder or Qwen4 (#20, #136).
+			if !takesEasyTickets(e.Model) {
+				r.Note = fmt.Sprintf("The Local endpoint serves %s, not %s or %s; easy Tickets start on workhorse, which is routing, not Escalation.", localModels[e.Model], coderModel, qwen4Model)
 			} else {
 				r.rungs = implementLadder
 			}

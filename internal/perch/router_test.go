@@ -25,7 +25,7 @@ func with(e localRouting, change func(*localRouting)) localRouting {
 // small fits every Tier's time budget.
 var small = &Prompt{Chars: 3000, MaxTokens: 128}
 
-const coderNote = "The Local endpoint serves Qwen3.6-35B-A3B, not Qwen3-Coder-30B-A3B; easy Tickets start on workhorse, which is routing, not Escalation."
+const coderNote = "The Local endpoint serves Qwen3.6-35B-A3B, not Qwen3-Coder-30B-A3B or Qwen4-35B-A3B; easy Tickets start on workhorse, which is routing, not Escalation."
 
 func TestTheRouterRoutesEachCallUpItsEscalationLadder(t *testing.T) {
 	rows := []struct {
@@ -110,11 +110,19 @@ func TestTheRouterRoutesEachCallUpItsEscalationLadder(t *testing.T) {
 		{name: "lost/implement easy", call: Call{Stage: "implement", Difficulty: "easy"}, endpoint: lostEndpoint, want: "workhorse:1", label: "workhorse"},
 		{name: "lost/review Standards", call: Call{Stage: "review-standards"}, endpoint: lostEndpoint, want: "fast:1", top: true, label: "fast"},
 
-		// Easy Tickets take Local only on Qwen3-Coder.
+		// Easy Tickets take Local on Qwen3-Coder or Qwen4; Qwen3.6 still goes to workhorse.
 		{name: "model mismatch/implement easy", call: Call{Stage: "implement", Difficulty: "easy"},
 			endpoint: with(fullEndpoint, func(e *localRouting) { e.Model = "qwen36-35b" }), want: "workhorse:1", label: "workhorse", note: coderNote},
+		{name: "Qwen4/implement easy", call: Call{Stage: "implement", Difficulty: "easy"},
+			endpoint: with(fullEndpoint, func(e *localRouting) { e.Model = "qwen4-35b" }), want: "local:1", label: "local qwen4-35b"},
+		{name: "Qwen4 registry id/implement easy", call: Call{Stage: "implement", Difficulty: "easy"},
+			endpoint: with(fullEndpoint, func(e *localRouting) { e.Model = "qwen4-35b-a3b-colibri" }), want: "local:1", label: "local qwen4-35b-a3b-colibri"},
 		{name: "model mismatch/plan split", call: Call{Stage: "plan"},
 			endpoint: with(fullEndpoint, func(e *localRouting) { e.Model = "qwen36-35b" }), want: "local:1", label: "local qwen36-35b"},
+		{name: "Qwen4/plan split", call: Call{Stage: "plan"},
+			endpoint: with(fullEndpoint, func(e *localRouting) { e.Model = "qwen4-35b" }), want: "local:1", label: "local qwen4-35b"},
+		{name: "Qwen4/review Standards", call: Call{Stage: "review-standards"},
+			endpoint: with(fullEndpoint, func(e *localRouting) { e.Model = "qwen4-35b" }), want: "local:1", label: "local qwen4-35b"},
 
 		// The implement ladder: two Attempts at each rung.
 		{name: "implement climbs the ladder", call: Call{Stage: "implement", Ticket: "01", Difficulty: "easy"}, endpoint: fullEndpoint,
