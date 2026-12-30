@@ -92,7 +92,7 @@ func TestLiveCursorFeatureEndToEnd(t *testing.T) {
 	local := os.Getenv("PERCH_LIVE_LOCAL") == "1"
 	var colibri perch.Colibri
 	if local {
-		write(t, config, read(t, config)+"[local]\n")
+		write(t, config, read(t, config)+liveLocalConfig)
 		colibri = &perch.ColiCLI{}
 	}
 	var setup strings.Builder

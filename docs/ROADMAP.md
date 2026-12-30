@@ -10,7 +10,7 @@ Where Perch stands and what comes next, in order. Update this file in the same p
 - **Open work:** Workflows build (#132 first), GPU-box daily driver, Copilot Cloud backend (#125, grilled). Copilot CLI stays the PR reviewer.
 - **Cloud backends:** Perch routes Cloud slots through `Runner()`: `api-key`/`bedrock` → Claude Code (ADR-0003), `cursor-api-key` → the unexported Cursor SDK bridge backend (ADR-0006). Copilot (`cloud.auth = "copilot"`) is the next backend (#125). The Local path is unchanged.
 - **Local slots (2026-12-15):** machine config named endpoints/slots + `allow_plain_http` (#127) and per-endpoint Tier routing (#129) are on `main`. Wizard, recommended setup, model swap, and SSH tunnel remain.
-- **Local models (#136):** colibri v2.5.0; managed default `qwen4-35b`. Skill Stages that go Local (plan, review-standards) use the general slot. Easy Tickets on the full Tier run Local on Qwen4 or Qwen3-Coder.
+- **Local models (#136):** colibri v2.5.0; managed default `qwen4-35b`. Skill Stages that go Local (plan, review-standards) use the general slot, and only on the full Tier. Easy Tickets on the full Tier run Local on Qwen4 or Qwen3-Coder.
 
 ## Next, in order
 
@@ -95,6 +95,7 @@ Add a line under the section it belongs in whenever a merged pull request change
 ### Internals
 
 - colibri pin is v2.5.0, mirrored on LouisParkin/colibri.
+- The paid live Local check uses `local.time_budget = "8m"` so light-Tier short calls can fit a laptop whose prefill is tens of tok/s. The product default remains 60s.
 
 ## The GPU box
 

@@ -205,7 +205,9 @@ colibri that `perch init` installs, with no URL in the config:
   ask. Only these allowlisted models are accepted, each pinned to
   a repository commit and the hash of every file; a file that does not match is
   refused. Declining leaves the machine on the cloud-only Tier. Qwen4-35B-A3B is
-  unsloth's GGUF of the Apache-2.0 official weights. Qwen3.6-35B-A3B is the
+  unsloth's GGUF of the Apache-2.0 official weights. colibri's catalog lists
+  `qwen4-35b` as not its own default pick until its speed off the card is
+  measured; Perch passes `--model` explicitly. Qwen3.6-35B-A3B is the
   community conversion colibri's catalog uses, pinned but not reviewed by Perch.
 - Perch then runs `coli setup` once, in its own colibri setup home: colibri's hardware
   detection picks the backend (CUDA, Vulkan or CPU) and finds the model already in
@@ -640,9 +642,11 @@ SSH, and the Run opens a real draft PR into that branch. `main` is never touched
 the PR and delete both branches afterwards. With `PERCH_LIVE_LOCAL=1` the Run also uses
 the managed colibri that `perch init` installed and measured on this machine. It then
 checks that at least one Stage ran on the Local model, and, when delivering, that avoided
-spend is non-zero. colibri holds about 20 GB of RAM while it serves. On the light Tier this
-proves Local short calls, such as the Ticket ratings, not Local agent runs; those need an
-endpoint measured at the full Tier.
+spend is non-zero. colibri holds about 28 GB of RAM while it serves the default `qwen4-35b`.
+On the light Tier this proves Local short calls, such as the Ticket ratings, not Local agent
+runs; those need an endpoint measured at the full Tier. The live check sets
+`local.time_budget = "8m"` so those ratings still fit when prefill is tens of tok/s; the
+product default remains 60s.
 
 ```sh
 PERCH_LIVE=1 \

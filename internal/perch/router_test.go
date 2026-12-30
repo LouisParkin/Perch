@@ -103,6 +103,24 @@ func TestTheRouterRoutesEachCallUpItsEscalationLadder(t *testing.T) {
 			endpoint: with(lightEndpoint, func(e *localRouting) { e.Context = 0 }), want: "local:1", short: true, label: "local qwen36-35b"},
 		{name: "zero time budget", call: Call{Stage: "rate", Prompt: &Prompt{Chars: 1, MaxTokens: 1}},
 			endpoint: with(lightEndpoint, func(e *localRouting) { e.TimeBudget = 0 }), want: "fast:1", top: true, label: "fast"},
+		// A live demo rating includes the approved Spec (~13,600 chars). At
+		// Qwen4's laptop prefill that misses the 60 s default and fits 4 m.
+		{name: "Qwen4 laptop rating misses 60 s", call: Call{Stage: "rate", Prompt: &Prompt{Chars: 13600, MaxTokens: 128}},
+			endpoint: localRouting{Tier: tierLight, Available: true, Model: "qwen4-35b-a3b-colibri",
+				Prefill: 27, Decode: 8, Context: 65536, TimeBudget: time.Minute},
+			want: "fast:1", top: true, label: "fast"},
+		{name: "Qwen4 laptop rating fits 4 m", call: Call{Stage: "rate", Prompt: &Prompt{Chars: 13600, MaxTokens: 128}},
+			endpoint: localRouting{Tier: tierLight, Available: true, Model: "qwen4-35b-a3b-colibri",
+				Prefill: 27, Decode: 8, Context: 65536, TimeBudget: 4 * time.Minute},
+			want: "local:1", short: true, label: "local qwen4-35b-a3b-colibri"},
+		{name: "Qwen4 live Spec rating misses 4 m", call: Call{Stage: "rate", Prompt: &Prompt{Chars: 17057, MaxTokens: 128}},
+			endpoint: localRouting{Tier: tierLight, Available: true, Model: "qwen4-35b-a3b-colibri",
+				Prefill: 27, Decode: 8, Context: 65536, TimeBudget: 4 * time.Minute},
+			want: "fast:1", top: true, label: "fast"},
+		{name: "Qwen4 live Spec rating fits 8 m", call: Call{Stage: "rate", Prompt: &Prompt{Chars: 17057, MaxTokens: 128}},
+			endpoint: localRouting{Tier: tierLight, Available: true, Model: "qwen4-35b-a3b-colibri",
+				Prefill: 27, Decode: 8, Context: 65536, TimeBudget: 8 * time.Minute},
+			want: "local:1", short: true, label: "local qwen4-35b-a3b-colibri"},
 
 		// A lost endpoint is the cloud-only column, whatever Tier was measured.
 		{name: "lost/rate", call: Call{Stage: "rate", Prompt: small}, endpoint: lostEndpoint, want: "fast:1", top: true, label: "fast"},
