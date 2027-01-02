@@ -246,7 +246,7 @@ func (lr *localRun) slotRouting(binding localSlotBinding) localRouting {
 	}
 	// Route on the model the endpoint actually serves (#55). Config slot models
 	// name what managed swap will load later (#57 Q7); until then they must not
-	// override the measured model or easy Tickets can hit a non-coder Local.
+	// override the measured model or easy Tickets can hit a Local model that does not take them.
 	return ep.routing()
 }
 

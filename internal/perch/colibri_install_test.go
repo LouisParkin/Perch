@@ -148,7 +148,7 @@ func newModelServer(t *testing.T) *modelServer {
 		"model-00000.safetensors": strings.Repeat("weights ", 1000),
 		"model-00001.safetensors": strings.Repeat("experts ", 2000),
 	}}
-	model := perch.LocalModel{ID: "qwen36-35b", Name: "Qwen3.6-35B-A3B", Repo: "fixture/qwen36", Revision: "0123456789abcdef0123456789abcdef01234567"}
+	model := perch.LocalModel{ID: "qwen4-35b", Name: "Qwen4-35B-A3B", Repo: "fixture/qwen36", Revision: "0123456789abcdef0123456789abcdef01234567"}
 	for _, path := range []string{"config.json", "model-00000.safetensors", "model-00001.safetensors"} {
 		body := m.files[path]
 		file := perch.ModelFile{Path: path, Size: int64(len(body))}
@@ -252,10 +252,10 @@ func TestInitInstallsColibriAndTheLocalModelThenPrintsTheTier(t *testing.T) {
 
 	out := m.terminal.output.String()
 	setups := fake.setupCalls()
-	if len(setups) != 1 || setups[0].Model != "qwen36-35b" {
-		t.Fatalf("want one coli setup of qwen36-35b, got %+v", setups)
+	if len(setups) != 1 || setups[0].Model != "qwen4-35b" {
+		t.Fatalf("want one coli setup of qwen4-35b, got %+v", setups)
 	}
-	modelDir := filepath.Join(setups[0].ModelsDir, "qwen36-35b")
+	modelDir := filepath.Join(setups[0].ModelsDir, "qwen4-35b")
 	if got := read(t, filepath.Join(modelDir, "model-00001.safetensors")); got != m.models.files["model-00001.safetensors"] {
 		t.Fatal("model shard not downloaded")
 	}
@@ -373,7 +373,7 @@ func TestInitAsksBeforeDownloadingTheModelShowingItsSize(t *testing.T) {
 	}
 
 	out := m.terminal.output.String()
-	if !strings.Contains(out, "Download Qwen3.6-35B-A3B (fixture/qwen36 at 0123456, 23.0 GB) from Hugging Face") ||
+	if !strings.Contains(out, "Download Qwen4-35B-A3B (fixture/qwen36 at 0123456, 23.0 GB) from Hugging Face") ||
 		!strings.Contains(out, "(23.0 GB needed, 100.0 GB free)? [y/N]") {
 		t.Fatalf("the download was not offered with its size and the free space:\n%s", out)
 	}
@@ -396,10 +396,10 @@ func TestInitRefusesTheModelDownloadWithoutAskingWhenTheDiskIsTooFull(t *testing
 	}
 
 	out := m.terminal.output.String()
-	if !strings.Contains(out, "Local model: not downloaded: Qwen3.6-35B-A3B needs 23.0 GB but only 5.0 GB is free in ") {
+	if !strings.Contains(out, "Local model: not downloaded: Qwen4-35B-A3B needs 23.0 GB but only 5.0 GB is free in ") {
 		t.Fatalf("missing the needed and free space:\n%s", out)
 	}
-	if strings.Contains(out, "Download Qwen3.6-35B-A3B") || m.models.count() != 0 || len(fake.setupCalls()) != 0 {
+	if strings.Contains(out, "Download Qwen4-35B-A3B") || m.models.count() != 0 || len(fake.setupCalls()) != 0 {
 		t.Fatal("offered or started a download that cannot fit")
 	}
 	if !strings.Contains(out, "Local endpoint: managed colibri is not installed; Tier cloud-only.") {
@@ -432,7 +432,7 @@ func TestInitRefusesAModelFileThatDoesNotMatchItsPin(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "config.json") || !strings.Contains(err.Error(), "tampered") {
 		t.Fatalf("want the tampered file refused, got %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(m.colibriData(), "models/qwen36-35b/config.json")); statErr == nil {
+	if _, statErr := os.Stat(filepath.Join(m.colibriData(), "models/qwen4-35b/config.json")); statErr == nil {
 		t.Fatal("kept a file that failed its pin")
 	}
 	if len(fake.setupCalls()) != 0 {
@@ -460,7 +460,7 @@ func TestInitRerunSkipsTheInstalledEngineModelAndSetup(t *testing.T) {
 	}
 	out := m.terminal.output.String()
 	for _, want := range []string{"colibri: LouisParkin/colibri v9.9.9 " + hostPlatform(t) + " already verified",
-		"Local model: Qwen3.6-35B-A3B (fixture/qwen36 at 0123456, 0.0 GB) already verified", "Tier light."} {
+		"Local model: Qwen4-35B-A3B (fixture/qwen36 at 0123456, 0.0 GB) already verified", "Tier light."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rerun output lacks %q:\n%s", want, out)
 		}
@@ -483,7 +483,7 @@ func TestInitRedownloadsAShardThatKeptItsSizeAcrossAPinBump(t *testing.T) {
 		t.Fatalf("%v\n%s", err, m.terminal.output.String())
 	}
 
-	if got := read(t, filepath.Join(m.colibriData(), "models/qwen36-35b", shard)); got != requantised {
+	if got := read(t, filepath.Join(m.colibriData(), "models/qwen4-35b", shard)); got != requantised {
 		t.Fatal("kept the old pin's shard because it has the new pin's size")
 	}
 	if n := m.models.fetched("model-00000.safetensors"); n != 1 {
@@ -509,7 +509,7 @@ func TestInitResumesAnInterruptedModelDownloadKeepingTheFilesThatMatchThePin(t *
 		t.Fatalf("%v\n%s", err, m.terminal.output.String())
 	}
 
-	if got := read(t, filepath.Join(m.colibriData(), "models/qwen36-35b", last)); got != body {
+	if got := read(t, filepath.Join(m.colibriData(), "models/qwen4-35b", last)); got != body {
 		t.Fatal("the resumed download did not finish the model")
 	}
 	for _, path := range []string{"config.json", "model-00000.safetensors"} {
@@ -545,7 +545,7 @@ func TestInitDoesNotTrustAnOldPinsRecordAfterAnInterruptedPinBump(t *testing.T) 
 		t.Fatalf("%v\n%s", err, m.terminal.output.String())
 	}
 
-	if got := read(t, filepath.Join(m.colibriData(), "models/qwen36-35b", shard)); got != weights {
+	if got := read(t, filepath.Join(m.colibriData(), "models/qwen4-35b", shard)); got != weights {
 		t.Fatal("reported the original pin verified over the interrupted bump's shard")
 	}
 }
@@ -611,11 +611,11 @@ func TestColiCLIRunsTheColiPerchInitInstalledWithItsOwnSetupHome(t *testing.T) {
 	}
 	models := filepath.Join(m.colibriData(), "models")
 
-	if err := (&perch.ColiCLI{}).Setup(context.Background(), perch.ColibriSetup{Model: "qwen36-35b", ModelsDir: models}); err != nil {
+	if err := (&perch.ColiCLI{}).Setup(context.Background(), perch.ColibriSetup{Model: "qwen4-35b", ModelsDir: models}); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := read(t, filepath.Join(m.home, "coli-calls")); got != "setup --model qwen36-35b --dir "+models+" --yes --no-start --no-browser --json\n" {
+	if got := read(t, filepath.Join(m.home, "coli-calls")); got != "setup --model qwen4-35b --dir "+models+" --yes --no-start --no-browser --json\n" {
 		t.Fatalf("coli setup arguments = %q", got)
 	}
 	if env := read(t, filepath.Join(m.home, "coli-env")); !strings.Contains(env, "COLI_SETUP_HOME="+filepath.Join(m.colibriData(), "home")+"\n") {

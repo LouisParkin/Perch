@@ -28,14 +28,28 @@ const (
 // serve` announces colibri's registry id unless started with --model-id, and
 // the catalog id is what the coli launcher and Perch's own setup pass there.
 var localModels = map[string]string{
+	"qwen4-35b":                   "Qwen4-35B-A3B",
+	"qwen4-35b-a3b-colibri":       "Qwen4-35B-A3B",
 	"qwen36-35b":                  "Qwen3.6-35B-A3B",
 	"qwen3.6-colibri":             "Qwen3.6-35B-A3B",
 	"qwen3-coder-30b":             "Qwen3-Coder-30B-A3B",
 	"qwen3-coder-30b-a3b-colibri": "Qwen3-Coder-30B-A3B",
 }
 
-// coderModel is the allowlisted model for easy Tickets on the full Tier.
-const coderModel = "Qwen3-Coder-30B-A3B"
+// coderModel is the coding-specialist Local model. qwen4Model is the
+// managed default. Easy Tickets on the full Tier run Local on either.
+const (
+	coderModel = "Qwen3-Coder-30B-A3B"
+	qwen4Model = "Qwen4-35B-A3B"
+)
+
+func takesEasyTickets(served string) bool {
+	switch localModels[served] {
+	case coderModel, qwen4Model:
+		return true
+	}
+	return false
+}
 
 const (
 	identityTimeout  = 10 * time.Second
@@ -348,7 +362,7 @@ func message(ctx context.Context, config *localConfig, model, prompt string, max
 	request, err := json.Marshal(map[string]any{
 		"model": model, "max_tokens": maxTokens,
 		"messages": []any{map[string]any{"role": "user", "content": prompt}},
-		// Qwen3.6 thinks by default on colibri unless thinking is disabled.
+		// Qwen thinks by default on colibri unless thinking is disabled.
 		"thinking": map[string]any{"type": "disabled"},
 	})
 	if err != nil {

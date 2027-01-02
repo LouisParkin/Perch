@@ -9,7 +9,7 @@ Perch is a CLI that runs end-to-end software development Workflows on your Proje
 > external) and the Project, and `perch feature` runs the whole Workflow: **grill, spec,
 > plan, implement, review, fix and deliver**, ending in a draft PR, within a spending cap.
 > Ticket ratings, the Standards review and the PR text are Local short calls, and on the
-> full Tier the Ticket split, easy Tickets (when it serves Qwen3-Coder-30B-A3B) and the
+> full Tier the Ticket split, easy Tickets (when it serves Qwen3-Coder-30B-A3B or Qwen4-35B-A3B) and the
 > Standards review are Local agent runs;
 > `perch resume` continues an interrupted Run.
 
@@ -188,7 +188,7 @@ Without a `[local]` table Perch uses the cloud-only Tier. With `[local]` and no
 `mode` (or `mode = "managed"`), the Local endpoint is **managed**: Perch runs the
 colibri that `perch init` installs, with no URL in the config:
 
-- **colibri**: Perch downloads upstream colibri v2.2.0's release archive for this
+- **colibri**: Perch downloads upstream colibri v2.5.0's release archive for this
   machine (`linux-x86_64`, which needs AVX2, or `linux-aarch64`) from the
   [LouisParkin/colibri](https://github.com/LouisParkin/colibri/releases) mirror and
   accepts it only if its SHA256 matches upstream's, then unpacks it into
@@ -196,14 +196,18 @@ colibri that `perch init` installs, with no URL in the config:
   the machine, Perch shows the exact `sudo` command for your distribution's build
   packages (openSUSE: `sudo zypper install gcc make vulkan-devel shaderc`) and asks
   before running it; it then fetches the fork at commit
-  `e479104ae01bdc40ce81e675299b1d230891b321` and `coli setup` builds the engine.
+  `250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca` and `coli setup` builds the engine.
   Declining leaves the machine on the cloud-only Tier.
-- **Local model**: Perch downloads `local.model` (default `qwen36-35b`, Qwen3.6-35B-A3B,
-  23.0 GB; or `qwen3-coder-30b`, Qwen3-Coder-30B-A3B, 19.4 GB) from Hugging Face after
+- **Local model**: Perch downloads `local.model` (default `qwen4-35b`, Qwen4-35B-A3B,
+  37.5 GB; or `qwen36-35b`, Qwen3.6-35B-A3B, 23.0 GB; or `qwen3-coder-30b`,
+  Qwen3-Coder-30B-A3B, 19.4 GB) from Hugging Face after
   asking, showing its size; when the disk lacks the space, it reports that and does not
   ask. Only these allowlisted models are accepted, each pinned to
   a repository commit and the hash of every file; a file that does not match is
-  refused. Declining leaves the machine on the cloud-only Tier. Qwen3.6-35B-A3B is the
+  refused. Declining leaves the machine on the cloud-only Tier. Qwen4-35B-A3B is
+  unsloth's GGUF of the Apache-2.0 official weights. colibri's catalog lists
+  `qwen4-35b` as not its own default pick until its speed off the card is
+  measured; Perch passes `--model` explicitly. Qwen3.6-35B-A3B is the
   community conversion colibri's catalog uses, pinned but not reviewed by Perch.
 - Perch then runs `coli setup` once, in its own colibri setup home: colibri's hardware
   detection picks the backend (CUDA, Vulkan or CPU) and finds the model already in
@@ -277,7 +281,7 @@ endpoint = "gpu"
 ```
 
 `perch init` checks the endpoint's identity (`/health` answers and `/v1/models` serves
-`qwen36-35b`/`qwen3.6-colibri` or `qwen3-coder-30b`/`qwen3-coder-30b-a3b-colibri`, matched
+`qwen4-35b`/`qwen4-35b-a3b-colibri`, `qwen36-35b`/`qwen3.6-colibri` or `qwen3-coder-30b`/`qwen3-coder-30b-a3b-colibri`, matched
 exactly), then times an ~8k-token prompt and a 128-token reply to measure prefill and
 decode speed and assign the Tier: **cloud-only** (unavailable, or decode below
 `light_min_decode`), **full** (all three `full_min_*` met), otherwise **light**. The
@@ -317,7 +321,7 @@ Code process like a Cloud run but pointed at the Local endpoint:
 
 - **plan's Ticket split** (`to-tickets`); a Local run that fails its check is retried once
   on `workhorse` from a clean worktree.
-- **easy Tickets**, when the endpoint serves Qwen3-Coder-30B-A3B: they start on Local and
+- **easy Tickets**, when the endpoint serves Qwen3-Coder-30B-A3B or Qwen4-35B-A3B: they start on Local and
   climb Local → `workhorse` → `frontier`, two Attempts per level; a Refusal on Local
   escalates at once. When the endpoint serves Qwen3.6-35B-A3B instead, easy Tickets start
   on `workhorse` and Perch says so; that is routing, not Escalation.
@@ -399,7 +403,7 @@ plan Checkpoint.
 The implement Stage then works through the Tickets one at a time, in dependency order,
 with `tdd` and the approved test seams. A Ticket rated `easy` or `medium` starts on
 `workhorse` (`easy` starts on Local on the full Tier when the endpoint serves
-Qwen3-Coder-30B-A3B), `hard` on `frontier`. After each Attempt Perch runs the Project's test
+Qwen3-Coder-30B-A3B or Qwen4-35B-A3B), `hard` on `frontier`. After each Attempt Perch runs the Project's test
 command itself; green commits `Perch-Checkpoint: implement/NN`. A red run, a runner
 failure, an exceeded deadline (see [Deadlines](#deadlines)) or a final reply line
 `PERCH-REFUSAL: <reason>` fails the Attempt, and the next Attempt starts again from the
@@ -606,14 +610,14 @@ pinned upstream release unchanged. Create the mirror once per pin bump, and chec
 that the checksums match upstream's:
 
 ```sh
-mkdir colibri-v2.2.0 && cd colibri-v2.2.0
-gh release download v2.2.0 --repo JustVugg/colibri
+mkdir colibri-v2.5.0 && cd colibri-v2.5.0
+gh release download v2.5.0 --repo JustVugg/colibri
 sha256sum --check SHA256SUMS.txt
-gh release create v2.2.0 --repo LouisParkin/colibri --verify-tag \
-  --title 'colibri v2.2.0 (upstream mirror)' \
-  --notes 'Unchanged upstream JustVugg/colibri v2.2.0 release assets (Apache-2.0).' \
+gh release create v2.5.0 --repo LouisParkin/colibri --verify-tag \
+  --title 'colibri v2.5.0 (upstream mirror)' \
+  --notes 'Unchanged upstream JustVugg/colibri v2.5.0 release assets (Apache-2.0).' \
   ./*
-gh release view v2.2.0 --repo LouisParkin/colibri --json assets \
+gh release view v2.5.0 --repo LouisParkin/colibri --json assets \
   --jq '.assets[] | "\(.digest) \(.name)"'
 ```
 
@@ -638,9 +642,11 @@ SSH, and the Run opens a real draft PR into that branch. `main` is never touched
 the PR and delete both branches afterwards. With `PERCH_LIVE_LOCAL=1` the Run also uses
 the managed colibri that `perch init` installed and measured on this machine. It then
 checks that at least one Stage ran on the Local model, and, when delivering, that avoided
-spend is non-zero. colibri holds about 20 GB of RAM while it serves. On the light Tier this
-proves Local short calls, such as the Ticket ratings, not Local agent runs; those need an
-endpoint measured at the full Tier.
+spend is non-zero. colibri holds about 28 GB of RAM while it serves the default `qwen4-35b`.
+On the light Tier this proves Local short calls, such as the Ticket ratings, not Local agent
+runs; those need an endpoint measured at the full Tier. The live check sets
+`local.time_budget = "8m"` so those ratings still fit when prefill is tens of tok/s; the
+product default remains 60s.
 
 ```sh
 PERCH_LIVE=1 \

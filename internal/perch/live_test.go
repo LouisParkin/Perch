@@ -16,6 +16,12 @@ import (
 	"github.com/LouisParkin/Perch/internal/perch"
 )
 
+// liveLocalConfig is the managed Local section for paid live checks. Eight
+// minutes lets a light-Tier laptop whose prefill is tens of tok/s still fit
+// the demo Ticket ratings, including a long approved Spec; the product
+// default remains 60s.
+const liveLocalConfig = "[local]\ntime_budget = \"8m\"\n"
+
 // This paid acceptance check runs every Stage, is interrupted before implement
 // and resumed. With PERCH_LIVE_DELIVER=1 it pushes a throwaway base branch and
 // the Run to LouisParkin/perch-demo-api and opens a real draft PR; otherwise it
@@ -98,7 +104,7 @@ func TestLiveFeatureEndToEnd(t *testing.T) {
 	local := os.Getenv("PERCH_LIVE_LOCAL") == "1"
 	var colibri perch.Colibri
 	if local {
-		write(t, config, read(t, config)+"[local]\n")
+		write(t, config, read(t, config)+liveLocalConfig)
 		colibri = &perch.ColiCLI{}
 	}
 	// perch init sets up the machine and the Project for real: Claude Code,

@@ -68,21 +68,21 @@ const colibriRepository = "LouisParkin/colibri"
 
 var pinnedColibri = ColibriRelease{
 	URL: "https://github.com/LouisParkin/colibri/releases/download",
-	Tag: "v2.2.0",
-	// GitHub's asset digests of upstream JustVugg/colibri v2.2.0, built from
+	Tag: "v2.5.0",
+	// GitHub's asset digests of upstream JustVugg/colibri v2.5.0, built from
 	// SourceCommit; the mirror must serve these bytes unchanged.
 	Assets: map[string]string{
-		"linux-x86_64":  "b1e2bc8a650b2b216e17357614cfcb4355a83fb9d3077d61f8e1d63beea14d72",
-		"linux-aarch64": "1e340e5bda50863303e7d2b3e2cd530f48926967c1bb390049c2df4dd43af602",
+		"linux-x86_64":  "9e635d31f80cbd93cd5d1f5b73489fe7310ba355ee7fcba6651f08e5513b7dae",
+		"linux-aarch64": "f3ac113354a269daf2ab3e8a8e67383c835f784359ee8dbeba996e2c96067148",
 	},
 	SourceURL:    "https://github.com/LouisParkin/colibri.git",
-	SourceCommit: "e479104ae01bdc40ce81e675299b1d230891b321",
-	NoticeURL:    "https://raw.githubusercontent.com/LouisParkin/colibri/e479104ae01bdc40ce81e675299b1d230891b321/NOTICE",
+	SourceCommit: "250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca",
+	NoticeURL:    "https://raw.githubusercontent.com/LouisParkin/colibri/250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca/NOTICE",
 	NoticeSHA256: "c8a3ae98b85c30294ac8adeea94360dc25264dea0786a3d1ab0b48a4bc31b001",
 }
 
 const (
-	defaultLocalModel     = "qwen36-35b"
+	defaultLocalModel     = "qwen4-35b"
 	huggingFaceURL        = "https://huggingface.co"
 	maxEngineArchiveBytes = 256 << 20
 	maxEngineTreeBytes    = 1 << 30
